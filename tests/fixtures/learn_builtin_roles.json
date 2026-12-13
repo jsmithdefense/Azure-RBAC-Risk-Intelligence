@@ -1,0 +1,372 @@
+[
+  {
+    "roleName": "Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/general",
+    "permissions": [
+      {
+        "actions": [
+          "*/read"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Owner",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged",
+    "permissions": [
+      {
+        "actions": [
+          "*"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Contributor",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged",
+    "permissions": [
+      {
+        "actions": [
+          "*"
+        ],
+        "notActions": [
+          "Microsoft.Authorization/*/Delete",
+          "Microsoft.Authorization/*/Write",
+          "Microsoft.Authorization/elevateAccess/Action",
+          "Microsoft.Blueprint/blueprintAssignments/write",
+          "Microsoft.Blueprint/blueprintAssignments/delete",
+          "Microsoft.Compute/galleries/share/action",
+          "Microsoft.Purview/consents/write",
+          "Microsoft.Purview/consents/delete",
+          "Microsoft.Resources/deploymentStacks/manageDenySetting/action",
+          "Microsoft.Subscription/cancel/action",
+          "Microsoft.Subscription/enable/action"
+        ],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "User Access Administrator",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged",
+    "permissions": [
+      {
+        "actions": [
+          "*/read",
+          "Microsoft.Authorization/*",
+          "Microsoft.Support/*"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Role Based Access Control Administrator",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Authorization/roleAssignments/write",
+          "Microsoft.Authorization/roleAssignments/delete",
+          "*/read",
+          "Microsoft.Support/*"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Reservations Administrator",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Capacity/*/read",
+          "Microsoft.Capacity/*/action",
+          "Microsoft.Capacity/*/write",
+          "Microsoft.Authorization/roleAssignments/read",
+          "Microsoft.Authorization/roleDefinitions/read",
+          "Microsoft.Authorization/roleAssignments/write",
+          "Microsoft.Authorization/roleAssignments/delete"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Monitoring Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/monitor",
+    "permissions": [
+      {
+        "actions": [
+          "*/read",
+          "Microsoft.OperationalInsights/workspaces/search/action",
+          "Microsoft.Support/*"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Log Analytics Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/monitor",
+    "permissions": [
+      {
+        "actions": [
+          "*/read",
+          "Microsoft.OperationalInsights/workspaces/analytics/query/action",
+          "Microsoft.OperationalInsights/workspaces/search/action",
+          "Microsoft.Support/*"
+        ],
+        "notActions": [
+          "Microsoft.OperationalInsights/workspaces/sharedKeys/read"
+        ],
+        "dataActions": [
+          "Microsoft.OperationalInsights/workspaces/jobs/export/action"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Security Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Authorization/*/read",
+          "Microsoft.Insights/alertRules/read",
+          "Microsoft.operationalInsights/workspaces/*/read",
+          "Microsoft.Resources/deployments/*/read",
+          "Microsoft.Resources/subscriptions/resourceGroups/read",
+          "Microsoft.Security/*/read",
+          "Microsoft.IoTSecurity/*/read",
+          "Microsoft.Support/*/read",
+          "Microsoft.Security/iotDefenderSettings/packageDownloads/action",
+          "Microsoft.Security/iotDefenderSettings/downloadManagerActivation/action",
+          "Microsoft.Security/iotSensors/downloadResetPassword/action",
+          "Microsoft.IoTSecurity/defenderSettings/packageDownloads/action",
+          "Microsoft.IoTSecurity/defenderSettings/downloadManagerActivation/action",
+          "Microsoft.Management/managementGroups/read"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Cost Management Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/management-and-governance",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Consumption/*/read",
+          "Microsoft.CostManagement/*/read",
+          "Microsoft.Billing/billingPeriods/read",
+          "Microsoft.Resources/subscriptions/read",
+          "Microsoft.Resources/subscriptions/resourceGroups/read",
+          "Microsoft.Support/*",
+          "Microsoft.Advisor/configurations/read",
+          "Microsoft.Advisor/recommendations/read",
+          "Microsoft.Management/managementGroups/read",
+          "Microsoft.Billing/billingProperty/read"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Storage Account Key Operator Service Role",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Storage/storageAccounts/listkeys/action",
+          "Microsoft.Storage/storageAccounts/regeneratekey/action"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Tag Contributor",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/management-and-governance",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Authorization/*/read",
+          "Microsoft.Resources/subscriptions/resourceGroups/read",
+          "Microsoft.Resources/subscriptions/resourceGroups/resources/read",
+          "Microsoft.Resources/subscriptions/resources/read",
+          "Microsoft.Resources/deployments/*",
+          "Microsoft.Insights/alertRules/*",
+          "Microsoft.Support/*",
+          "Microsoft.Resources/tags/*"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Storage Blob Data Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Storage/storageAccounts/blobServices/containers/read",
+          "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"
+        ],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Storage Blob Data Contributor",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Storage/storageAccounts/blobServices/containers/delete",
+          "Microsoft.Storage/storageAccounts/blobServices/containers/read",
+          "Microsoft.Storage/storageAccounts/blobServices/containers/write",
+          "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"
+        ],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete",
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write",
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/move/action",
+          "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Storage Queue Data Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Storage/storageAccounts/queueServices/queues/read"
+        ],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.Storage/storageAccounts/queueServices/queues/messages/read"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Storage Queue Data Contributor",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Storage/storageAccounts/queueServices/queues/delete",
+          "Microsoft.Storage/storageAccounts/queueServices/queues/read",
+          "Microsoft.Storage/storageAccounts/queueServices/queues/write"
+        ],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.Storage/storageAccounts/queueServices/queues/messages/delete",
+          "Microsoft.Storage/storageAccounts/queueServices/queues/messages/read",
+          "Microsoft.Storage/storageAccounts/queueServices/queues/messages/write",
+          "Microsoft.Storage/storageAccounts/queueServices/queues/messages/process/action"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Storage Table Data Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Storage/storageAccounts/tableServices/tables/read"
+        ],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.Storage/storageAccounts/tableServices/tables/entities/read"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Storage Table Data Contributor",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Storage/storageAccounts/tableServices/tables/read",
+          "Microsoft.Storage/storageAccounts/tableServices/tables/write",
+          "Microsoft.Storage/storageAccounts/tableServices/tables/delete"
+        ],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.Storage/storageAccounts/tableServices/tables/entities/read",
+          "Microsoft.Storage/storageAccounts/tableServices/tables/entities/write",
+          "Microsoft.Storage/storageAccounts/tableServices/tables/entities/delete",
+          "Microsoft.Storage/storageAccounts/tableServices/tables/entities/add/action",
+          "Microsoft.Storage/storageAccounts/tableServices/tables/entities/update/action"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Key Vault Reader",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.Authorization/*/read",
+          "Microsoft.Insights/alertRules/*",
+          "Microsoft.Resources/subscriptions/resourceGroups/read",
+          "Microsoft.Support/*",
+          "Microsoft.KeyVault/checkNameAvailability/read",
+          "Microsoft.KeyVault/deletedVaults/read",
+          "Microsoft.KeyVault/locations/*/read",
+          "Microsoft.KeyVault/vaults/*/read",
+          "Microsoft.KeyVault/operations/read"
+        ],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.KeyVault/vaults/*/read",
+          "Microsoft.KeyVault/vaults/secrets/readMetadata/action"
+        ],
+        "notDataActions": []
+      }
+    ]
+  }
+]

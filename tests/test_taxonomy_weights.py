@@ -29,7 +29,7 @@ _KNOWN_WRITE_BUCKETS = (
     "privilege_escalation",
     "resource_control_broad",
     "resource_control_narrow",
-    "data_access",
+    "data_write",
 )
 
 
@@ -53,6 +53,19 @@ def test_unknown_scores_below_every_known_write_classification() -> None:
             f"{bucket} ({weights[bucket]}). A role that the tool cannot read "
             "must not outrank a role that can write."
         )
+
+
+def test_data_buckets_are_split() -> None:
+    # The old data_access classification is now data_read and data_write.
+    weights = load_risk_config().role_weights
+    assert "data_access" not in weights, "data_access must be removed from the weights"
+    assert "data_read" in weights and "data_write" in weights, (
+        f"data_read and data_write must have weights, got {sorted(weights)}"
+    )
+    assert weights["data_read"] < weights["data_write"], (
+        f"data_read ({weights['data_read']}) must weigh less than "
+        f"data_write ({weights['data_write']})"
+    )
 
 
 def test_unknown_scores_above_read_only() -> None:
@@ -85,6 +98,7 @@ def test_read_only_is_the_lowest() -> None:
 if __name__ == "__main__":
     test_every_classification_has_a_weight()
     test_unknown_scores_below_every_known_write_classification()
+    test_data_buckets_are_split()
     test_unknown_scores_above_read_only()
     test_privilege_escalation_is_the_highest()
     test_read_only_is_the_lowest()

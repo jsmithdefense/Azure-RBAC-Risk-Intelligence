@@ -4,10 +4,15 @@ Generate the analyst-editable RBAC role taxonomy by inspecting Azure role defini
 permissions.
 
 Process:
-1. Enumerate role definitions from the Azure RBAC API.
-2. Inspect each role's control-plane `actions` and data-plane `data_actions`.
+1. Get the role definitions. By default, enumerate them from the Azure RBAC API.
+   With --from-file, read them from a JSON export. No Azure call occurs then.
+2. Inspect each role's actions, notActions, dataActions and notDataActions.
 3. Infer a capability bucket.
 4. Write the resulting role -> bucket mapping to the taxonomy file used at runtime.
+
+Usage:
+    python -m src.build_taxonomy
+    python -m src.build_taxonomy --from-file data/azure_builtin_roles.json
 
 Output:
 config/role_taxonomy.json
@@ -20,23 +25,29 @@ Notes:
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
+from typing import Dict
 
-from azure.identity import DefaultAzureCredential
-from azure.mgmt.authorization import AuthorizationManagementClient
-
-from .rbac_collector import get_subscription_id
 from .role_taxonomy_generator import (
+    build_role_taxonomy_from_definitions,
     build_role_taxonomy_template,
+    load_role_definitions_file,
     write_role_taxonomy_template,
 )
 
 
-def main() -> None:
+def _build_live() -> Dict[str, str]:
     """
-    Generate the runtime taxonomy file by inspecting permissions of all roles
-    in the subscription.
+    Enumerate the role definitions of the subscription and classify them.
+
+    The Azure imports are here, so the --from-file path does not need them.
     """
+    from azure.identity import DefaultAzureCredential
+    from azure.mgmt.authorization import AuthorizationManagementClient
+
+    from .rbac_collector import get_subscription_id
+
     subscription_id = get_subscription_id()
 
     credential = DefaultAzureCredential(
@@ -44,7 +55,31 @@ def main() -> None:
     )
     authz = AuthorizationManagementClient(credential, subscription_id)
 
-    taxonomy = build_role_taxonomy_template(authz, subscription_id)
+    return build_role_taxonomy_template(authz, subscription_id)
+
+
+def main() -> None:
+    """
+    Generate the runtime taxonomy file by inspecting permissions of all roles,
+    from the subscription (default) or from a JSON export (--from-file).
+    """
+    parser = argparse.ArgumentParser(description="Build config/role_taxonomy.json")
+    parser.add_argument(
+        "--from-file",
+        type=Path,
+        metavar="PATH",
+        help=(
+            "Read role definitions from a JSON export (a list of roles, as "
+            "'az role definition list' gives) and do not call Azure."
+        ),
+    )
+    args = parser.parse_args()
+
+    if args.from_file:
+        roles = load_role_definitions_file(args.from_file)
+        taxonomy = build_role_taxonomy_from_definitions(roles)
+    else:
+        taxonomy = _build_live()
 
     output_path = (
         Path(__file__).resolve().parents[1]

@@ -423,6 +423,40 @@ def classify_role_definition(role: dict) -> str:
     return bucket
 
 
+def _role_name(role: Any) -> str:
+    """Return the role name from an export dict or an Azure SDK object."""
+    if isinstance(role, Mapping):
+        name = role.get("roleName")
+    else:
+        name = getattr(role, "role_name", None)
+    return (name or "").strip()
+
+
+def build_role_taxonomy_from_definitions(roles: Iterable[Any]) -> Dict[str, str]:
+    """
+    Classify each role definition and return role_name -> bucket.
+
+    Each role can be an export dict or an Azure SDK RoleDefinition. A role
+    without a name is skipped. ROLE_NAME_OVERRIDES applies after the
+    inference.
+    """
+    taxonomy: Dict[str, str] = {}
+
+    for role in roles:
+        role_name = _role_name(role)
+        if not role_name:
+            continue
+
+        if role_name in ROLE_NAME_OVERRIDES:
+            taxonomy[role_name] = ROLE_NAME_OVERRIDES[role_name]
+            continue
+
+        bucket, _ = explain_role_definition(role)
+        taxonomy[role_name] = bucket
+
+    return dict(sorted(taxonomy.items(), key=lambda item: item[0].lower()))
+
+
 def build_role_taxonomy_template(
     authz: AuthorizationManagementClient,
     subscription_id: str,
@@ -436,23 +470,23 @@ def build_role_taxonomy_template(
     Unknown or ambiguous roles fall back to custom_or_unknown.
     """
     scope = f"/subscriptions/{subscription_id}"
-    taxonomy: Dict[str, str] = {}
+    return build_role_taxonomy_from_definitions(authz.role_definitions.list(scope))
 
-    for rd in authz.role_definitions.list(scope):
-        role_name = getattr(rd, "role_name", None)
-        if not role_name:
-            continue
 
-        role_name = role_name.strip()
+def load_role_definitions_file(path: Path) -> List[Dict[str, Any]]:
+    """
+    Read role definitions from a JSON file in the Azure export shape.
 
-        if role_name in ROLE_NAME_OVERRIDES:
-            taxonomy[role_name] = ROLE_NAME_OVERRIDES[role_name]
-            continue
+    The file must hold a list of roles, as "az role definition list" gives.
+    This function does not call Azure.
+    """
+    with path.open("r", encoding="utf-8") as f:
+        roles = json.load(f)
 
-        bucket, _ = explain_role_definition(rd)
-        taxonomy[role_name] = bucket
+    if not isinstance(roles, list):
+        raise ValueError(f"{path} must hold a JSON list of role definitions")
 
-    return dict(sorted(taxonomy.items(), key=lambda item: item[0].lower()))
+    return roles
 
 
 def write_role_taxonomy_template(

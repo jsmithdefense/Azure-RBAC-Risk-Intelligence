@@ -285,6 +285,45 @@ def _write_provider_families(actions: List[str]) -> Set[str]:
     return providers
 
 
+# These providers hold security and monitoring telemetry. A role that reads
+# them can see the detection coverage and the alerts.
+TELEMETRY_PROVIDERS = frozenset({
+    "microsoft.security",
+    "microsoft.securityinsights",
+    "microsoft.operationalinsights",
+    "microsoft.insights",
+    "microsoft.monitor",
+})
+
+# Most built-in roles copy these entries, also the reader roles. A write on
+# them does not change a resource:
+# - Microsoft.Support/* opens support tickets.
+# - Microsoft.Insights/alertRules/* manages classic alert rules.
+# - Microsoft.Resources/deployments/* starts a template deployment. The
+#   deployment can only make the changes that the role can already make.
+# Thus a write on these entries is not resource control.
+HOUSEKEEPING_PREFIXES = (
+    "microsoft.support/",
+    "microsoft.insights/alertrules/",
+    "microsoft.resources/deployments/",
+)
+
+
+def _names_telemetry_provider(action: str) -> bool:
+    """
+    Return True if a segment of the action is a telemetry provider.
+
+    The test reads each segment, because some actions name a second
+    provider. Example:
+    microsoft.web/sites/providers/microsoft.insights/diagnosticsettings/read
+    """
+    return any(segment in TELEMETRY_PROVIDERS for segment in action.split("/"))
+
+
+def _is_housekeeping(action: str) -> bool:
+    return action.startswith(HOUSEKEEPING_PREFIXES)
+
+
 def _not_removed(actions: Iterable[str], not_actions: Iterable[str]) -> List[str]:
     """
     Return the actions that the notActions do not remove fully.
@@ -327,8 +366,10 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
     # config/risk_weights.json, the highest first. Thus a role that matches
     # two rules gets the riskier bucket.
 
-    write_actions = [a for a in actions if _is_write_style_action(a)]
-    providers = _write_provider_families(actions)
+    write_actions = [
+        a for a in actions if _is_write_style_action(a) and not _is_housekeeping(a)
+    ]
+    providers = _write_provider_families(write_actions)
 
     # 2) Broad resource control. A wildcard provider ("*") writes to every
     #    provider. Thus it is broad.
@@ -345,24 +386,20 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
         if _is_credential_action(a):
             return "data_write", a
 
-    # 4) Data plane read. Every data action that is left only reads.
-    if data_actions:
-        return "data_read", data_actions[0]
+    # 4) Data plane read. A read of telemetry data, for example a log query
+    #    export, is not stored business data. Rule 5 handles it.
+    for a in data_actions:
+        if not _names_telemetry_provider(a):
+            return "data_read", a
 
-    # 5) Security / monitoring visibility
-    security_keywords = [
-        "microsoft.security",
-        "microsoft.securityinsights",
-        "microsoft.operationalinsights",
-        "microsoft.insights",
-        "microsoft.monitor",
-    ]
-
-    if actions and all(_is_read_style(a) for a in actions):
-        for a in actions:
-            if any(keyword in a for keyword in security_keywords):
+    # 5) Read-style roles. The role makes no write, apart from the
+    #    housekeeping entries. It is security_visibility if it names a
+    #    telemetry provider, and read_only if not.
+    if not write_actions:
+        for a in actions + data_actions:
+            if _names_telemetry_provider(a):
                 return "security_visibility", a
-        return "read_only", actions[0]
+        return "read_only", (actions + data_actions)[0]
 
     # 6) Narrow resource control
     if write_actions:

@@ -12,6 +12,7 @@ class RiskConfig:
     scope_weights: Dict[str, int]
     principal_modifiers: Dict[str, int]
     severity_thresholds: Dict[str, int]
+    cumulative_severity_thresholds: Dict[str, int]
     role_taxonomy: Dict[str, str]
 
 
@@ -85,6 +86,7 @@ def load_risk_config(project_root: Path | None = None) -> RiskConfig:
         "scope_weights",
         "principal_modifiers",
         "severity_thresholds",
+        "cumulative_severity_thresholds",
     ]
 
     for k in required_keys:
@@ -96,5 +98,8 @@ def load_risk_config(project_root: Path | None = None) -> RiskConfig:
         scope_weights={k: int(v) for k, v in weights["scope_weights"].items()},
         principal_modifiers={k: int(v) for k, v in weights["principal_modifiers"].items()},
         severity_thresholds={k: int(v) for k, v in weights["severity_thresholds"].items()},
+        cumulative_severity_thresholds={
+            k: int(v) for k, v in weights["cumulative_severity_thresholds"].items()
+        },
         role_taxonomy=taxonomy_map,
     )

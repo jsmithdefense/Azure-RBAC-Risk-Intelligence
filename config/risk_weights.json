@@ -22,8 +22,13 @@
     "Unknown": 0
   },
   "severity_thresholds": {
-    "critical": 80,
+    "critical": 75,
     "high": 60,
     "medium": 40
+  },
+  "cumulative_severity_thresholds": {
+    "critical": 150,
+    "high": 120,
+    "medium": 80
   }
 }

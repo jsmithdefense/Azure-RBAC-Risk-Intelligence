@@ -92,23 +92,52 @@ def score_assignment(record: RoleAssignmentRecord, cfg: RiskConfig) -> int:
     return int(role_weight + scope_weight + principal_mod)
 
 
-def severity_from_score(score: int, cfg: RiskConfig) -> str:
+SEVERITY_ORDER = ("Low", "Medium", "High", "Critical")
+
+
+def _severity(score: int, thresholds: Dict[str, int]) -> str:
     """
-    Converts a numeric score into a severity label based on thresholds.
+    Converts a numeric score into a severity label.
 
     Thresholds are minimum scores.
     """
-    crit = cfg.severity_thresholds.get("critical", 80)
-    high = cfg.severity_thresholds.get("high", 60)
-    med = cfg.severity_thresholds.get("medium", 40)
-
-    if score >= crit:
+    if score >= thresholds["critical"]:
         return "Critical"
-    if score >= high:
+    if score >= thresholds["high"]:
         return "High"
-    if score >= med:
+    if score >= thresholds["medium"]:
         return "Medium"
     return "Low"
+
+
+def severity_from_score(score: int, cfg: RiskConfig) -> str:
+    """
+    Converts the score of ONE assignment into a severity label.
+
+    Use severity_thresholds. Do not use this function for the cumulative
+    score of a principal. Use cumulative_severity() for that.
+    """
+    return _severity(score, cfg.severity_thresholds)
+
+
+def cumulative_severity(
+    cumulative_score: int,
+    highest_severity: str,
+    cfg: RiskConfig,
+) -> str:
+    """
+    Converts the cumulative score of a principal into a severity label.
+
+    The cumulative score is a sum of many assignments. Thus it has its own,
+    higher thresholds (cumulative_severity_thresholds). Before, the
+    thresholds for one assignment applied to the sum, and several small
+    assignments added up to Critical.
+
+    The result is never lower than the severity of the worst single
+    assignment. A principal with one Critical assignment is Critical.
+    """
+    by_sum = _severity(cumulative_score, cfg.cumulative_severity_thresholds)
+    return max(by_sum, highest_severity, key=SEVERITY_ORDER.index)
 
 
 @dataclass(frozen=True)
@@ -176,14 +205,14 @@ def summarize_principal_risk(
         assignments.sort(key=lambda x: x.score, reverse=True)
         highest = assignments[0]
         cumulative_score = sum(a.score for a in assignments)
-        cumulative_severity = severity_from_score(cumulative_score, cfg)
+        principal_severity = cumulative_severity(cumulative_score, highest.severity, cfg)
 
         summaries.append(
             PrincipalRiskSummary(
                 principal_id=principal_id,
                 principal_type=principal_type,
                 cumulative_score=cumulative_score,
-                cumulative_severity=cumulative_severity,
+                cumulative_severity=principal_severity,
                 highest_assignment=highest,
                 risky_assignments=assignments,
             )

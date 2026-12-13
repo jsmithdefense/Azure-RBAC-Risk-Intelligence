@@ -11,17 +11,13 @@ from azure.mgmt.authorization import AuthorizationManagementClient
 
 from .risk_model import DEFAULT_BUCKET
 
+# A name override applies only when the inference gives a wrong bucket. Keep
+# one line of reason with each entry. The inference must not depend on this
+# list for Owner, Contributor, Reader or User Access Administrator.
 ROLE_NAME_OVERRIDES: Dict[str, str] = {
-    "Owner": "privilege_escalation",
-    "User Access Administrator": "privilege_escalation",
-    "Role Based Access Control Administrator": "privilege_escalation",
-
-    "Security Reader": "security_visibility",
+    # dataConnectorsCheckRequirements/action only checks the prerequisites of
+    # a data connector, but its name does not start with a read-style word.
     "Microsoft Sentinel Reader": "security_visibility",
-    "Microsoft Sentinel Responder - READ ONLY": "security_visibility",
-    "Workbook Reader": "security_visibility",
-
-    "Reader": "read_only",
 }
 
 # A role that can do one of these operations can give access to itself or to

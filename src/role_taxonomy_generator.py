@@ -142,23 +142,113 @@ def permission_blocks(permissions: Iterable[Any] | None) -> List[PermissionBlock
     return blocks
 
 
+# An "/action" operation is not always a write. These names start the
+# operations that only read, query or check. They do not change a resource.
+# Examples: workspaces/search/action runs a log query, and
+# checkNameAvailability/action tests a name.
+READ_STYLE_ACTION_PREFIXES = (
+    "read",
+    "get",
+    "list",
+    "search",
+    "query",
+    "check",
+    "validate",
+    "export",
+)
+
+# These "/action" operations return or reset a key, a secret, a password, a
+# SAS or a token. With that credential, a caller can read and change the data
+# of the resource, and no data action is necessary. Thus they count as
+# data_write. The names come from the 1000 built-in roles in
+# data/azure_builtin_roles.json. Add a name here when a new one appears.
+CREDENTIAL_ACTION_NAMES = frozenset({
+    "listkeys",
+    "listaccesskeys",
+    "listadminkeys",
+    "listapikeys",
+    "listauthkeys",
+    "readonlykeys",
+    "sharedkeys",
+    "showfullkey",
+    "regeneratekey",
+    "regeneratekeys",
+    "regenerateauthkeys",
+    "listcredential",
+    "listcredentials",
+    "listusercredential",
+    "listclusteradmincredential",
+    "listclusterusercredential",
+    "listclusterusercredentials",
+    "listclustermonitoringusercredential",
+    "listingressgatewaycredentials",
+    "listadminkubeconfig",
+    "listuserkubeconfig",
+    "listsecrets",
+    "listwithsecrets",
+    "listconnectionstrings",
+    "listaccountsas",
+    "listservicesas",
+    "generatesastoken",
+    "begingetaccess",
+    "generateaccesstoken",
+    "getaccesstoken",
+    "listaccesstoken",
+})
+
+
+def _action_name(action: str) -> str | None:
+    """
+    Return the name of an "/action" operation, or None for other operations.
+
+    Example: microsoft.storage/storageaccounts/listkeys/action -> listkeys
+    """
+    parts = action.split("/")
+    if len(parts) < 2 or parts[-1] != "action":
+        return None
+    return parts[-2]
+
+
+def _is_credential_action(action: str) -> bool:
+    """Return True if the action returns or resets a credential."""
+    return _action_name(action) in CREDENTIAL_ACTION_NAMES
+
+
+def _is_read_style(action: str) -> bool:
+    """
+    Return True if the action only reads.
+
+    - An operation that ends in "/read" reads.
+    - An "/action" operation reads if its name starts with a word in
+      READ_STYLE_ACTION_PREFIXES, or if it downloads a file. A credential
+      action is never read-style, because the credential gives write access.
+    - All other operations count as writes. That includes "/write",
+      "/delete" and each pattern that ends in a wildcard ("*"), because the
+      wildcard can include writes.
+    """
+    if action.endswith("/read"):
+        return True
+
+    name = _action_name(action)
+    if name is None or name in CREDENTIAL_ACTION_NAMES:
+        return False
+
+    return name.startswith(READ_STYLE_ACTION_PREFIXES) or "download" in name
+
+
 def _is_write_style_action(action: str) -> bool:
-    return (
-        action.endswith("*")
-        or "/write" in action
-        or "/delete" in action
-        or "/action" in action
-    )
+    return not _is_read_style(action)
 
 
 def _is_data_write(data_action: str) -> bool:
     """
     Return True if a data action can change or delete stored data.
 
-    Only a data action that ends in "/read" is a read. "/write", "/delete",
-    a wildcard ("*") and each "/action" count as a write.
+    A data action uses the same test as a control-plane action. Example:
+    secrets/getSecret/action reads a secret, but messages/send/action
+    changes a queue.
     """
-    return not data_action.endswith("/read")
+    return not _is_read_style(data_action)
 
 
 def _extract_provider_family(action: str) -> str | None:
@@ -245,9 +335,14 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
     if write_actions and ("*" in providers or len(providers) >= 3):
         return "resource_control_broad", write_actions[0]
 
-    # 3) Data plane write. The role can change or delete stored data.
+    # 3) Data plane write. The role can change or delete stored data, or it
+    #    can get a credential that gives that access.
     for a in data_actions:
         if _is_data_write(a):
+            return "data_write", a
+
+    for a in actions:
+        if _is_credential_action(a):
             return "data_write", a
 
     # 4) Data plane read. Every data action that is left only reads.
@@ -263,7 +358,7 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
         "microsoft.monitor",
     ]
 
-    if actions and all("/read" in a for a in actions):
+    if actions and all(_is_read_style(a) for a in actions):
         for a in actions:
             if any(keyword in a for keyword in security_keywords):
                 return "security_visibility", a

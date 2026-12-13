@@ -50,7 +50,7 @@ from .risk_model import (
     score_records,
     summarize_principal_risk,
 )
-from .role_taxonomy_generator import ROLE_NAME_OVERRIDES, infer_bucket_from_actions
+from .role_taxonomy_generator import ROLE_NAME_OVERRIDES, explain_role_definition
 
 
 @contextlib.contextmanager
@@ -370,10 +370,7 @@ def explain_role(
 
     # Classify exactly as the analyzer does: analyst override first, then
     # inference from the permission set.
-    inferred_bucket, triggering_action = infer_bucket_from_actions(
-        [a.lower() for a in actions],
-        [a.lower() for a in data_actions],
-    )
+    inferred_bucket, triggering_action = explain_role_definition(match)
     override = ROLE_NAME_OVERRIDES.get(match.role_name.strip())
     classification = override or inferred_bucket
 

@@ -24,7 +24,7 @@ from .rbac_collector import (
 from .risk_model import score_records, summarize_principal_risk
 from .scope_utils import extract_scope_display_name
 from .report_writer import write_report
-from .role_taxonomy_generator import infer_bucket_from_actions
+from .role_taxonomy_generator import explain_role_definition
 
 
 def build_runtime_taxonomy(records, authz, subscription_id, analyst_taxonomy):
@@ -37,7 +37,7 @@ def build_runtime_taxonomy(records, authz, subscription_id, analyst_taxonomy):
 
     Returns:
         runtime_taxonomy: role_name -> bucket
-        runtime_actions: role_name -> triggering_action_suffix
+        runtime_actions: role_name -> triggering action pattern
     """
     scope = f"/subscriptions/{subscription_id}"
 
@@ -58,14 +58,9 @@ def build_runtime_taxonomy(records, authz, subscription_id, analyst_taxonomy):
             actions_map[role] = ""
             continue
 
-        actions = []
-        data_actions = []
-
-        for perm in getattr(rd, "permissions", []) or []:
-            actions.extend([a.lower() for a in getattr(perm, "actions", []) or []])
-            data_actions.extend([a.lower() for a in getattr(perm, "data_actions", []) or []])
-
-        inferred_bucket, triggering_action = infer_bucket_from_actions(actions, data_actions)
+        # The inference reads actions, notActions, dataActions and
+        # notDataActions.
+        inferred_bucket, triggering_action = explain_role_definition(rd)
 
         taxonomy[role] = analyst_taxonomy.get(role, inferred_bucket)
         actions_map[role] = triggering_action

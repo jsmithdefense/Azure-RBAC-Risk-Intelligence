@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Iterable, List, Set
+from typing import Any, Dict, Iterable, List, Mapping, Set
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
@@ -21,11 +24,122 @@ ROLE_NAME_OVERRIDES: Dict[str, str] = {
     "Reader": "read_only",
 }
 
+# A role that can do one of these operations can give access to itself or to
+# other principals. Thus the role is privilege_escalation.
+# - roleAssignments/write assigns a role.
+# - roleDefinitions/write changes what a role permits.
+# - elevateAccess/action gives a Global Administrator the User Access
+#   Administrator role at root scope.
+ESCALATION_OPERATIONS = (
+    "microsoft.authorization/roleassignments/write",
+    "microsoft.authorization/roledefinitions/write",
+    "microsoft.authorization/elevateaccess/action",
+)
+
+
+@dataclass(frozen=True)
+class PermissionBlock:
+    """
+    One entry of the "permissions" list of a role definition.
+
+    All values are in lower case, because Azure compares operations without
+    case.
+    """
+
+    actions: tuple[str, ...] = ()
+    not_actions: tuple[str, ...] = ()
+    data_actions: tuple[str, ...] = ()
+    not_data_actions: tuple[str, ...] = ()
+
 
 def _normalize_actions(values: Iterable[str] | None) -> List[str]:
     if not values:
         return []
     return [v.strip().lower() for v in values if v and v.strip()]
+
+
+@lru_cache(maxsize=None)
+def _pattern_regex(pattern: str) -> re.Pattern[str]:
+    """
+    Convert an Azure action pattern to a regular expression.
+
+    In Azure, "*" matches any run of characters, and the run can include "/".
+    Thus "*" matches every operation, and "*/read" matches every read
+    operation. All other characters must match exactly.
+    """
+    parts = [re.escape(part) for part in pattern.split("*")]
+    return re.compile(".*".join(parts))
+
+
+def _matches(pattern: str, operation: str) -> bool:
+    """Return True if the action pattern includes the operation."""
+    return _pattern_regex(pattern).fullmatch(operation) is not None
+
+
+def _block_grants(block: PermissionBlock, operation: str) -> str | None:
+    """
+    Return the action pattern that lets this block do the operation.
+
+    The block can do the operation when one of its actions matches it and none
+    of its notActions match it. notActions remove operations from the actions
+    of the same block. Return None if the block cannot do the operation.
+    """
+    if any(_matches(n, operation) for n in block.not_actions):
+        return None
+
+    for action in block.actions:
+        if _matches(action, operation):
+            return action
+
+    return None
+
+
+def _role_grants(blocks: List[PermissionBlock], operation: str) -> str | None:
+    """
+    Return the action pattern that lets the role do the operation, or None.
+
+    A role can do an operation when one of its permission blocks can do it.
+    """
+    for block in blocks:
+        granted_by = _block_grants(block, operation)
+        if granted_by:
+            return granted_by
+    return None
+
+
+def _value(source: Any, export_key: str, sdk_key: str) -> Any:
+    """
+    Read one permission field from a dict or from an Azure SDK object.
+
+    The Azure export uses camelCase keys (notActions). The Azure SDK uses
+    snake_case attributes (not_actions). This function accepts both.
+    """
+    if isinstance(source, Mapping):
+        return source.get(export_key, source.get(sdk_key))
+    return getattr(source, sdk_key, None)
+
+
+def permission_blocks(permissions: Iterable[Any] | None) -> List[PermissionBlock]:
+    """
+    Convert a "permissions" list to PermissionBlock values.
+
+    A missing key or a missing list gives an empty tuple.
+    """
+    blocks: List[PermissionBlock] = []
+
+    for perm in permissions or []:
+        blocks.append(
+            PermissionBlock(
+                actions=tuple(_normalize_actions(_value(perm, "actions", "actions"))),
+                not_actions=tuple(_normalize_actions(_value(perm, "notActions", "not_actions"))),
+                data_actions=tuple(_normalize_actions(_value(perm, "dataActions", "data_actions"))),
+                not_data_actions=tuple(
+                    _normalize_actions(_value(perm, "notDataActions", "not_data_actions"))
+                ),
+            )
+        )
+
+    return blocks
 
 
 def _is_write_style_action(action: str) -> bool:
@@ -44,14 +158,20 @@ def _extract_provider_family(action: str) -> str | None:
     Example:
       microsoft.compute/virtualmachines/write -> microsoft.compute
       microsoft.network/* -> microsoft.network
+      * -> * (a wildcard provider includes every provider)
     """
-    if not action.startswith("microsoft."):
+    provider = action.split("/", 1)[0]
+
+    if provider.startswith("*"):
+        return "*"
+
+    if not provider.startswith("microsoft."):
         return None
 
-    return action.split("/", 1)[0]
+    return provider
 
 
-def _count_write_provider_families(actions: List[str]) -> int:
+def _write_provider_families(actions: List[str]) -> Set[str]:
     providers: Set[str] = set()
 
     for action in actions:
@@ -62,55 +182,50 @@ def _count_write_provider_families(actions: List[str]) -> int:
         if provider:
             providers.add(provider)
 
-    return len(providers)
+    return providers
 
 
-def _extract_action_suffix(action: str) -> str:
+def _not_removed(actions: Iterable[str], not_actions: Iterable[str]) -> List[str]:
     """
-    Extract the operation suffix from an Azure action string.
+    Return the actions that the notActions do not remove fully.
 
-    Example:
-      microsoft.compute/virtualmachines/write -> /write
-      microsoft.network/* -> *
+    A notAction removes an action fully when the notAction pattern includes all
+    of the action text. Example: "microsoft.authorization/*/write" removes
+    "microsoft.authorization/roleassignments/write". A notAction that removes
+    only a part of a wildcard action does not remove that action here.
     """
-    if action.endswith("*"):
-        return "*"
-
-    for suffix in ("/read", "/write", "/delete", "/action"):
-        if suffix in action:
-            return suffix
-
-    return ""
+    not_actions = list(not_actions)
+    return [a for a in actions if not any(_matches(n, a) for n in not_actions)]
 
 
-def infer_bucket_from_actions(actions: List[str], data_actions: List[str]) -> tuple[str, str]:
+def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
     """
-    Infer capability bucket from Azure control-plane and data-plane actions.
+    Infer the capability bucket from the permission blocks of a role.
 
     Returns:
-        (bucket, triggering_action_suffix)
+        (bucket, triggering_action). triggering_action is the action pattern
+        that decided the bucket, or "" if no action decided it.
     """
-    all_actions = actions + data_actions
+    actions: List[str] = []
+    data_actions: List[str] = []
 
-    if not all_actions:
+    for block in blocks:
+        actions.extend(_not_removed(block.actions, block.not_actions))
+        data_actions.extend(_not_removed(block.data_actions, block.not_data_actions))
+
+    if not actions and not data_actions:
         return DEFAULT_BUCKET, ""
 
-    # 1) Privilege escalation / IAM control
-    for a in actions:
-        if (
-            "microsoft.authorization/" in a
-            and (
-                "/write" in a
-                or "roleassignments/" in a
-                or "roledefinitions/" in a
-                or a.endswith("*")
-            )
-        ):
-            return "privilege_escalation", _extract_action_suffix(a)
+    # 1) Privilege escalation. Test the named operations. A read of IAM data
+    #    does not match, because each operation is a write or an elevation.
+    for operation in ESCALATION_OPERATIONS:
+        granted_by = _role_grants(blocks, operation)
+        if granted_by:
+            return "privilege_escalation", granted_by
 
     # 2) Data plane access
     if data_actions:
-        return "data_access", _extract_action_suffix(data_actions[0])
+        return "data_access", data_actions[0]
 
     # 3) Security / monitoring visibility
     security_keywords = [
@@ -124,22 +239,54 @@ def infer_bucket_from_actions(actions: List[str], data_actions: List[str]) -> tu
     if actions and all("/read" in a for a in actions):
         for a in actions:
             if any(keyword in a for keyword in security_keywords):
-                return "security_visibility", "/read"
-        return "read_only", "/read"
+                return "security_visibility", a
+        return "read_only", actions[0]
 
     # 4) Resource control
     write_actions = [a for a in actions if _is_write_style_action(a)]
 
     if write_actions:
-        provider_count = _count_write_provider_families(actions)
-        suffix = _extract_action_suffix(write_actions[0])
+        providers = _write_provider_families(actions)
 
-        if provider_count >= 3:
-            return "resource_control_broad", suffix
+        # A wildcard provider ("*") writes to every provider. Thus it is broad.
+        if "*" in providers or len(providers) >= 3:
+            return "resource_control_broad", write_actions[0]
 
-        return "resource_control_narrow", suffix
+        return "resource_control_narrow", write_actions[0]
 
     return DEFAULT_BUCKET, ""
+
+
+def explain_role_definition(role: Any) -> tuple[str, str]:
+    """
+    Classify one role definition and give the action that decided it.
+
+    The role can be a dict in the shape of the Azure export, or an Azure SDK
+    RoleDefinition object. This function does not read the role name.
+
+    Returns:
+        (bucket, triggering_action)
+    """
+    if isinstance(role, Mapping):
+        permissions = role.get("permissions")
+    else:
+        permissions = getattr(role, "permissions", None)
+
+    return classify_permissions(permission_blocks(permissions))
+
+
+def classify_role_definition(role: dict) -> str:
+    """
+    Return the capability bucket of one role definition.
+
+    The input has the shape of the Azure export:
+    {"roleName", "permissions": [{"actions", "notActions", "dataActions",
+    "notDataActions"}]}. Keys can be missing, and the case of the actions can
+    change. The result is a key of CAPABILITY_BUCKETS. This function does not
+    read roleName.
+    """
+    bucket, _ = explain_role_definition(role)
+    return bucket
 
 
 def build_role_taxonomy_template(
@@ -148,7 +295,7 @@ def build_role_taxonomy_template(
 ) -> Dict[str, str]:
     """
     Enumerate all role definitions visible at subscription level and classify them
-    by inspecting actions and data_actions.
+    by inspecting actions, notActions, dataActions and notDataActions.
 
     Roles can be forced into custom buckets via ROLE_NAME_OVERRIDES.
 
@@ -168,16 +315,7 @@ def build_role_taxonomy_template(
             taxonomy[role_name] = ROLE_NAME_OVERRIDES[role_name]
             continue
 
-        permissions = getattr(rd, "permissions", None) or []
-
-        actions: List[str] = []
-        data_actions: List[str] = []
-
-        for perm in permissions:
-            actions.extend(_normalize_actions(getattr(perm, "actions", None)))
-            data_actions.extend(_normalize_actions(getattr(perm, "data_actions", None)))
-
-        bucket, _ = infer_bucket_from_actions(actions, data_actions)
+        bucket, _ = explain_role_definition(rd)
         taxonomy[role_name] = bucket
 
     return dict(sorted(taxonomy.items(), key=lambda item: item[0].lower()))

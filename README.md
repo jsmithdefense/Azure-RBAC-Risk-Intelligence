@@ -128,24 +128,29 @@ AI output is parsed into structured, machine-executable actions. Each action is 
 
 ## Known Issues
 
-An audit on 2026-09-19 found 9 defects in the role classification and the scoring. Commit `8c1de93` corrected 1 defect. 8 defects are open.
+An audit on 2026-09-19 found 9 defects in the role classification and the scoring. Commit `8c1de93` corrected defect 9. The branch `stage-1-scoring` corrects defects 1 to 8.
 
-The scores are not validated. Do not use them as a final risk ranking. Examine each finding before you approve a remediation.
+The scores are not validated against a test lab. Do not use them as a final risk ranking. Examine each finding before you approve a remediation.
 
-| # | Defect | Result |
+| # | Defect | Status |
 |---|---|---|
-| 1 | The classifier finds no provider family in the wildcard action `*`. | `Contributor` gets `resource_control_narrow` (20). `Tag Contributor` gets `resource_control_broad` (35). At subscription scope, a user with `Tag Contributor` scores 60 (High). A user with `Contributor` scores 45 (Medium). |
-| 2 | The classifier does not read `notActions` or `notDataActions`. | `notActions` is the only difference between `Owner` and `Contributor`. `Owner` is correct only because it is in `ROLE_NAME_OVERRIDES`. |
-| 3 | The escalation rule matches `roleassignments/read`. It does not require a write. | Permission to read role assignments gets `privilege_escalation` (50). That is the same weight as `Owner`. |
-| 4 | The read-only rule requires `/read` in every action. | One support permission or one `/action` permission stops the rule. For example, `Monitoring Reader` gets `resource_control_narrow`. |
-| 5 | The `data_access` rule does not examine the verb. | Read access and write access to data get the same weight (40). `Storage Blob Data Reader` and `Storage Blob Data Contributor` get the same score. |
-| 6 | The classifier counts each `/action` permission as a write. | `listKeys/action` returns storage account keys, but the classifier puts it in `resource_control_narrow`, not with data access. |
-| 7 | The broad rule counts 3 or more provider families with write access. | The count measures the length of the role definition, not the risk. `Tag Contributor` passes the rule with its deployment, alert and support permissions. |
-| 8 | The severity thresholds are for one assignment, but the tool applies them to the cumulative score. | Several small assignments add up to `Critical`. One assignment to a user has a maximum score of 75, so a user is never `Critical` from one assignment. |
+| 1 | The classifier found no provider family in the wildcard action `*`. `Contributor` got `resource_control_narrow` (20), and `Tag Contributor` got `resource_control_broad` (35). | Fixed (`e227786`). Actions are wildcard patterns. `Contributor` is `resource_control_broad`. At subscription scope, a user with `Contributor` scores 60 (High). A user with `Tag Contributor` scores 45 (Medium). |
+| 2 | The classifier did not read `notActions` or `notDataActions`. `Owner` was correct only because it was in `ROLE_NAME_OVERRIDES`. | Fixed (`e227786`). `notActions` remove operations. `Owner` is `privilege_escalation` and `Contributor` is not, without a name override. |
+| 3 | The escalation rule matched `roleassignments/read`. | Fixed (`e227786`). Escalation needs `roleAssignments/write`, `roleDefinitions/write` or `elevateAccess/action`. A role that only reads IAM is `read_only`. |
+| 4 | The read-only rule required `/read` in every action. `Monitoring Reader` got `resource_control_narrow`. | Fixed (`cb8e213`). Support, classic alert rule and deployment entries do not stop the rule. `Monitoring Reader` is `security_visibility`. |
+| 5 | The `data_access` rule did not examine the verb. | Fixed (`9845c56`). `data_access` is now `data_read` (25) and `data_write` (30). |
+| 6 | The classifier counted each `/action` permission as a write. | Fixed (`96d7b97`). Query, search and other read-style actions are reads. Credential actions such as `listKeys/action` are `data_write`. |
+| 7 | The broad rule counted 3 or more provider families with write access. | Fixed (`7a320da`). A role is broad when it can write in 3 or more of 7 core service families. `Tag Contributor` is `resource_control_narrow`. |
+| 8 | The tool applied the thresholds for one assignment to the cumulative score. A user was never `Critical` from one assignment. | Fixed (`5dfc5b7`). The cumulative score has its own thresholds. One `Owner` assignment to a user at subscription scope (75) is `Critical`. |
+
+### Open limits
+
+- A credential action under a wildcard (for example `Microsoft.Storage/storageAccounts/*`) is not detected. `Storage Account Contributor` is `resource_control_narrow` (20), below `Storage Account Key Operator Service Role` (`data_write`, 30).
+- ABAC conditions on a role are not read. A role with a conditional `roleAssignments/write` is still `privilege_escalation`.
 
 ### Plan
 
-Each correction changes the scores. Thus the new scores must agree with known correct results. A Terraform test lab will supply identities with known access. The defects will be corrected after that lab is ready.
+Each correction changes the scores. Thus the new scores must agree with known correct results. A Terraform test lab will supply identities with known access. The corrected scores will be validated against that lab.
 
 ---
 

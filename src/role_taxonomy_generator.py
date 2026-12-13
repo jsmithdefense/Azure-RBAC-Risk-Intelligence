@@ -151,6 +151,16 @@ def _is_write_style_action(action: str) -> bool:
     )
 
 
+def _is_data_write(data_action: str) -> bool:
+    """
+    Return True if a data action can change or delete stored data.
+
+    Only a data action that ends in "/read" is a read. "/write", "/delete",
+    a wildcard ("*") and each "/action" count as a write.
+    """
+    return not data_action.endswith("/read")
+
+
 def _extract_provider_family(action: str) -> str | None:
     """
     Extract Azure provider family from action string.
@@ -223,11 +233,28 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
         if granted_by:
             return "privilege_escalation", granted_by
 
-    # 2) Data plane access
-    if data_actions:
-        return "data_access", data_actions[0]
+    # The rules below are in the order of the weights in
+    # config/risk_weights.json, the highest first. Thus a role that matches
+    # two rules gets the riskier bucket.
 
-    # 3) Security / monitoring visibility
+    write_actions = [a for a in actions if _is_write_style_action(a)]
+    providers = _write_provider_families(actions)
+
+    # 2) Broad resource control. A wildcard provider ("*") writes to every
+    #    provider. Thus it is broad.
+    if write_actions and ("*" in providers or len(providers) >= 3):
+        return "resource_control_broad", write_actions[0]
+
+    # 3) Data plane write. The role can change or delete stored data.
+    for a in data_actions:
+        if _is_data_write(a):
+            return "data_write", a
+
+    # 4) Data plane read. Every data action that is left only reads.
+    if data_actions:
+        return "data_read", data_actions[0]
+
+    # 5) Security / monitoring visibility
     security_keywords = [
         "microsoft.security",
         "microsoft.securityinsights",
@@ -242,16 +269,8 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
                 return "security_visibility", a
         return "read_only", actions[0]
 
-    # 4) Resource control
-    write_actions = [a for a in actions if _is_write_style_action(a)]
-
+    # 6) Narrow resource control
     if write_actions:
-        providers = _write_provider_families(actions)
-
-        # A wildcard provider ("*") writes to every provider. Thus it is broad.
-        if "*" in providers or len(providers) >= 3:
-            return "resource_control_broad", write_actions[0]
-
         return "resource_control_narrow", write_actions[0]
 
     return DEFAULT_BUCKET, ""

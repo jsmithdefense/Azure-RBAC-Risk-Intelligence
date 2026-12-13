@@ -34,9 +34,14 @@ CAPABILITY_BUCKETS: dict[str, str] = {
         "Can create, modify, and delete resources within a limited set of Azure "
         "service families. Real write power, but scoped to a service domain."
     ),
-    "data_access": (
-        "Can read or extract stored data through the data plane, not just "
-        "resource metadata. Relevant to data exfiltration risk."
+    "data_write": (
+        "Can change or delete stored data through the data plane, not just "
+        "resource metadata. Relevant to data tampering, destruction and "
+        "exfiltration risk."
+    ),
+    "data_read": (
+        "Can read stored data through the data plane, but cannot change it. "
+        "Relevant to data exfiltration risk."
     ),
     "security_visibility": (
         "Can view security or monitoring telemetry. Read-only, but reveals "

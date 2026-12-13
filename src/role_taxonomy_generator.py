@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Set
+from typing import Any, Dict, Iterable, List, Mapping
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
@@ -35,6 +35,24 @@ ESCALATION_OPERATIONS = (
     "microsoft.authorization/roledefinitions/write",
     "microsoft.authorization/elevateaccess/action",
 )
+
+
+# One write operation in each core service family. These families hold
+# most of the compute, network and data of a subscription. A role is
+# resource_control_broad when it can do the write in at least
+# BROAD_MIN_FAMILIES of them. Contributor ("*") can do all of them. Tag
+# Contributor can do none, because tags, deployments, alert rules and
+# support tickets are not in the list.
+BROAD_PROBE_OPERATIONS = (
+    "microsoft.compute/virtualmachines/write",
+    "microsoft.network/virtualnetworks/write",
+    "microsoft.storage/storageaccounts/write",
+    "microsoft.web/sites/write",
+    "microsoft.sql/servers/write",
+    "microsoft.keyvault/vaults/write",
+    "microsoft.containerservice/managedclusters/write",
+)
+BROAD_MIN_FAMILIES = 3
 
 
 @dataclass(frozen=True)
@@ -251,40 +269,6 @@ def _is_data_write(data_action: str) -> bool:
     return not _is_read_style(data_action)
 
 
-def _extract_provider_family(action: str) -> str | None:
-    """
-    Extract Azure provider family from action string.
-
-    Example:
-      microsoft.compute/virtualmachines/write -> microsoft.compute
-      microsoft.network/* -> microsoft.network
-      * -> * (a wildcard provider includes every provider)
-    """
-    provider = action.split("/", 1)[0]
-
-    if provider.startswith("*"):
-        return "*"
-
-    if not provider.startswith("microsoft."):
-        return None
-
-    return provider
-
-
-def _write_provider_families(actions: List[str]) -> Set[str]:
-    providers: Set[str] = set()
-
-    for action in actions:
-        if not _is_write_style_action(action):
-            continue
-
-        provider = _extract_provider_family(action)
-        if provider:
-            providers.add(provider)
-
-    return providers
-
-
 # These providers hold security and monitoring telemetry. A role that reads
 # them can see the detection coverage and the alerts.
 TELEMETRY_PROVIDERS = frozenset({
@@ -366,15 +350,11 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
     # config/risk_weights.json, the highest first. Thus a role that matches
     # two rules gets the riskier bucket.
 
-    write_actions = [
-        a for a in actions if _is_write_style_action(a) and not _is_housekeeping(a)
-    ]
-    providers = _write_provider_families(write_actions)
-
-    # 2) Broad resource control. A wildcard provider ("*") writes to every
-    #    provider. Thus it is broad.
-    if write_actions and ("*" in providers or len(providers) >= 3):
-        return "resource_control_broad", write_actions[0]
+    # 2) Broad resource control. Test one write in each core service family.
+    broad_grants = [_role_grants(blocks, op) for op in BROAD_PROBE_OPERATIONS]
+    broad_grants = [g for g in broad_grants if g]
+    if len(broad_grants) >= BROAD_MIN_FAMILIES:
+        return "resource_control_broad", broad_grants[0]
 
     # 3) Data plane write. The role can change or delete stored data, or it
     #    can get a credential that gives that access.
@@ -392,6 +372,11 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
         if not _names_telemetry_provider(a):
             return "data_read", a
 
+    # Writes that change a resource. Housekeeping entries do not count.
+    write_actions = [
+        a for a in actions if _is_write_style_action(a) and not _is_housekeeping(a)
+    ]
+
     # 5) Read-style roles. The role makes no write, apart from the
     #    housekeeping entries. It is security_visibility if it names a
     #    telemetry provider, and read_only if not.
@@ -401,11 +386,9 @@ def classify_permissions(blocks: List[PermissionBlock]) -> tuple[str, str]:
                 return "security_visibility", a
         return "read_only", (actions + data_actions)[0]
 
-    # 6) Narrow resource control
-    if write_actions:
-        return "resource_control_narrow", write_actions[0]
-
-    return DEFAULT_BUCKET, ""
+    # 6) Narrow resource control. The role writes, but not in enough core
+    #    service families to be broad.
+    return "resource_control_narrow", write_actions[0]
 
 
 def explain_role_definition(role: Any) -> tuple[str, str]:

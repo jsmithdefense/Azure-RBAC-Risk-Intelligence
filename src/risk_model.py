@@ -26,8 +26,9 @@ CAPABILITY_BUCKETS: dict[str, str] = {
         "class of assignment."
     ),
     "resource_control_broad": (
-        "Can create, modify, and delete infrastructure across three or more "
-        "Azure service families. Broad blast radius if the identity is "
+        "Can create, modify, and delete infrastructure in three or more core "
+        "Azure service families (compute, network, storage, web, SQL, Key "
+        "Vault, Kubernetes). Broad blast radius if the identity is "
         "compromised."
     ),
     "resource_control_narrow": (

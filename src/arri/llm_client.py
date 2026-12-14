@@ -175,13 +175,17 @@ def resolve_config(
     )
 
 
-def complete_json(
+def complete_json_with_usage(
     cfg: LLMConfig,
     system_prompt: str,
     user_content: str,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """
-    Ask the model for a JSON object. Return the object.
+    Ask the model for a JSON object. Return (the object, the usage object).
+
+    The usage object is the "usage" value of the reply, with no change. An
+    OpenAI-compatible endpoint puts the token counts there. It is None when
+    the endpoint sends no usage object.
 
     The request contains ``response_format``. Some endpoints obey this field and
     make only correct JSON. Other endpoints ignore the field. Thus the function
@@ -204,12 +208,33 @@ def complete_json(
         "response_format": {"type": "json_object"},
     }
 
-    text = _post_chat(cfg, body)
-    return _parse_json_reply(text)
+    reply = _post_chat(cfg, body)
+    data = _parse_json_reply(_extract_message_text(reply, cfg))
+    # _extract_message_text accepts only a JSON object. Thus reply is a dict.
+    usage = reply.get("usage")
+    return data, usage if isinstance(usage, dict) else None
 
 
-def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
-    """Send the request to /chat/completions. Return the text of the answer."""
+def complete_json(
+    cfg: LLMConfig,
+    system_prompt: str,
+    user_content: str,
+) -> dict[str, Any]:
+    """
+    Ask the model for a JSON object. Return the object.
+
+    This is complete_json_with_usage without the usage object. The request
+    and the errors are the same.
+    """
+    return complete_json_with_usage(cfg, system_prompt, user_content)[0]
+
+
+def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
+    """
+    Send the request to /chat/completions. Return the decoded JSON reply.
+
+    The reply is not examined here. _extract_message_text does that.
+    """
     url = f"{cfg.base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
     if cfg.api_key:
@@ -258,15 +283,13 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
         raise LLMError(f"The connection to {cfg.base_url} failed: {exc}") from exc
 
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise LLMError(
             f"{url} sent an answer that is not JSON. Make sure that base_url is "
             "an OpenAI-compatible API. These are the first 200 characters: "
             + raw[:200].decode("utf-8", errors="replace")
         ) from exc
-
-    return _extract_message_text(payload, cfg)
 
 
 def _read_error_body(exc: urllib.error.HTTPError) -> str:

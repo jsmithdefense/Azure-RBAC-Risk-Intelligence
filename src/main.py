@@ -24,20 +24,26 @@ from .rbac_collector import (
 from .risk_model import score_records, summarize_principal_risk
 from .scope_utils import extract_scope_display_name
 from .report_writer import write_report
-from .role_taxonomy_generator import explain_role_definition
+from .role_taxonomy_generator import resolve_role_classification
 
 
 def build_runtime_taxonomy(records, authz, subscription_id, analyst_taxonomy):
     """
     Build runtime classification data only for assigned roles.
 
-    Runtime behavior:
-    - If a role exists in the analyst taxonomy file, use that bucket.
-    - Otherwise, infer the bucket from role permissions.
+    Each role goes through resolve_role_classification. That is the same
+    code path as analysis_api.explain_role.
+    - A role with a definition gets the bucket that its permissions give.
+      The analyst taxonomy does not change it.
+    - A role without a definition gets the bucket of the analyst taxonomy
+      file, or custom_or_unknown.
 
     Returns:
         runtime_taxonomy: role_name -> bucket
         runtime_actions: role_name -> triggering action pattern
+        runtime_classifications: role_name -> the full
+            resolve_role_classification dict (bucket, trigger, basis,
+            source, classification_source)
     """
     scope = f"/subscriptions/{subscription_id}"
 
@@ -50,22 +56,40 @@ def build_runtime_taxonomy(records, authz, subscription_id, analyst_taxonomy):
     assigned_roles = {r.role_name for r in records}
     taxonomy = {}
     actions_map = {}
+    classifications = {}
 
     for role in assigned_roles:
-        rd = role_defs.get(role)
-        if not rd:
-            taxonomy[role] = "custom_or_unknown"
-            actions_map[role] = ""
+        out = resolve_role_classification(role_defs.get(role), role, analyst_taxonomy)
+        taxonomy[role] = out["bucket"]
+        actions_map[role] = out["trigger"]
+        classifications[role] = out
+
+    return taxonomy, actions_map, classifications
+
+
+def apply_classifications(scored: list, actions: dict, classifications: dict) -> list:
+    """
+    Copy the trigger, basis and source of each role onto its assignments.
+
+    score_records only knows the bucket. This step adds the rest of the
+    resolve_role_classification result.
+    """
+    out = []
+    for sa in scored:
+        info = classifications.get(sa.record.role_name)
+        if info is None:
+            out.append(replace(sa, triggering_action=actions.get(sa.record.role_name, "")))
             continue
-
-        # The inference reads actions, notActions, dataActions and
-        # notDataActions.
-        inferred_bucket, triggering_action = explain_role_definition(rd)
-
-        taxonomy[role] = analyst_taxonomy.get(role, inferred_bucket)
-        actions_map[role] = triggering_action
-
-    return taxonomy, actions_map
+        out.append(
+            replace(
+                sa,
+                triggering_action=info["trigger"],
+                basis=info["basis"],
+                source=info["source"],
+                classification_source=info["classification_source"],
+            )
+        )
+    return out
 
 
 def resolve_principal_name(
@@ -260,9 +284,13 @@ def analyze_subscription(
     subscription_name: str,
     credential: DefaultAzureCredential,
     cfg,
-) -> tuple[list, dict, dict]:
+) -> tuple[list, dict, dict, dict]:
     """
-    Analyze a single subscription and return records, taxonomy, and actions.
+    Analyze one subscription.
+
+    Returns:
+        (records, taxonomy, actions, classifications). See
+        build_runtime_taxonomy for the last three.
     """
     print(f"\nAnalyzing subscription: {subscription_name} ({subscription_id})")
     
@@ -270,7 +298,7 @@ def analyze_subscription(
     role_lookup = build_role_definition_lookup(authz, subscription_id)
     records = collect_role_assignments(authz, subscription_id, role_lookup)
     
-    runtime_taxonomy, runtime_actions = build_runtime_taxonomy(
+    runtime_taxonomy, runtime_actions, runtime_classifications = build_runtime_taxonomy(
         records,
         authz,
         subscription_id,
@@ -279,7 +307,7 @@ def analyze_subscription(
     
     print(f"  Found {len(records)} role assignments across {len(runtime_taxonomy)} roles")
     
-    return records, runtime_taxonomy, runtime_actions
+    return records, runtime_taxonomy, runtime_actions, runtime_classifications
 
 
 def main() -> None:
@@ -317,11 +345,12 @@ def main() -> None:
     all_records = []
     all_taxonomies = {}
     all_actions = {}
+    all_classifications = {}
     role_subscriptions = {}
     sub_id_to_name = {sub['id']: sub['name'] for sub in selected_subs}
 
     for sub in selected_subs:
-        records, taxonomy, actions = analyze_subscription(
+        records, taxonomy, actions, classifications = analyze_subscription(
             sub['id'],
             sub['name'],
             credential,
@@ -331,6 +360,7 @@ def main() -> None:
         all_records.extend(records)
         all_taxonomies.update(taxonomy)
         all_actions.update(actions)
+        all_classifications.update(classifications)
 
     for record in all_records:
         role_subscriptions.setdefault(record.role_name, set()).add(
@@ -341,10 +371,7 @@ def main() -> None:
     runtime_cfg = replace(cfg, role_taxonomy=all_taxonomies)
     scored = score_records(all_records, runtime_cfg)
     
-    scored = [
-        replace(sa, triggering_action=all_actions.get(sa.record.role_name, ""))
-        for sa in scored
-    ]
+    scored = apply_classifications(scored, all_actions, all_classifications)
     
     principal_summaries = summarize_principal_risk(scored, runtime_cfg)
     

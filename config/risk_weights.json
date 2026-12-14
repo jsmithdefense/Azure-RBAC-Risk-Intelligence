@@ -5,7 +5,6 @@
     "resource_control_narrow": 20,
     "data_write": 30,
     "data_read": 25,
-    "security_visibility": 15,
     "read_only": 5,
     "custom_or_unknown": 12
   },

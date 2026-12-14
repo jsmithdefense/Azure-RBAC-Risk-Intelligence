@@ -36,6 +36,7 @@ from azure.mgmt.authorization import AuthorizationManagementClient
 from .config_loader import load_risk_config
 from .main import (
     analyze_subscription,
+    apply_classifications,
     calculate_subscription_risk_scores,
     get_group_member_count,
     resolve_principal_name,
@@ -50,7 +51,7 @@ from .risk_model import (
     score_records,
     summarize_principal_risk,
 )
-from .role_taxonomy_generator import ROLE_NAME_OVERRIDES, explain_role_definition
+from .role_taxonomy_generator import resolve_role_classification
 
 
 @contextlib.contextmanager
@@ -122,6 +123,9 @@ def _assignment_to_dict(sa: ScoredAssignment) -> dict[str, Any]:
         "score": sa.score,
         "severity": sa.severity,
         "triggering_action": sa.triggering_action or None,
+        "basis": sa.basis,
+        "source": sa.source,
+        "classification_source": sa.classification_source,
         "scope": record.scope,
         "scope_type": record.scope_type,
         "scope_display_name": extract_scope_display_name(record.scope, record.scope_type),
@@ -226,11 +230,12 @@ def run_analysis(
     all_records: list = []
     all_taxonomies: dict[str, str] = {}
     all_actions: dict[str, str] = {}
+    all_classifications: dict[str, dict[str, Any]] = {}
 
     for sub in selected_subs:
         report(f"Analyzing {sub['name']}")
         with _silenced():
-            records, taxonomy, actions = analyze_subscription(
+            records, taxonomy, actions, classifications = analyze_subscription(
                 sub["id"],
                 sub["name"],
                 credential,
@@ -239,17 +244,16 @@ def run_analysis(
         all_records.extend(records)
         all_taxonomies.update(taxonomy)
         all_actions.update(actions)
+        all_classifications.update(classifications)
 
     report("Scoring assignments")
 
-    # Score against the runtime taxonomy (inferred + analyst overrides), not the
-    # static config taxonomy -- this is what main.py does.
+    # Score against the runtime taxonomy, not the static config taxonomy. Each
+    # role went through resolve_role_classification. This is what main.py
+    # does.
     runtime_cfg = replace(cfg, role_taxonomy=all_taxonomies)
     scored = score_records(all_records, runtime_cfg)
-    scored = [
-        replace(sa, triggering_action=all_actions.get(sa.record.role_name, ""))
-        for sa in scored
-    ]
+    scored = apply_classifications(scored, all_actions, all_classifications)
 
     principal_summaries = summarize_principal_risk(scored, runtime_cfg)
     top_principals = principal_summaries[:top_n]
@@ -277,6 +281,8 @@ def run_analysis(
                 "role_name": role,
                 "classification": bucket,
                 "triggering_action": all_actions.get(role) or None,
+                "basis": all_classifications.get(role, {}).get("basis"),
+                "source": all_classifications.get(role, {}).get("source"),
             }
             for role, bucket in sorted(all_taxonomies.items())
         ],
@@ -368,21 +374,22 @@ def explain_role(
         not_actions.extend(a for a in (getattr(perm, "not_actions", None) or []))
         not_data_actions.extend(a for a in (getattr(perm, "not_data_actions", None) or []))
 
-    # Classify exactly as the analyzer does: analyst override first, then
-    # inference from the permission set.
-    inferred_bucket, triggering_action = explain_role_definition(match)
-    override = ROLE_NAME_OVERRIDES.get(match.role_name.strip())
-    classification = override or inferred_bucket
-
+    # Classify exactly as the analyzer does. This is the same function that
+    # main.build_runtime_taxonomy calls. The definition is given, so the
+    # bucket comes from the permissions.
     cfg = load_risk_config()
+    resolved = resolve_role_classification(match, match.role_name, cfg.role_taxonomy)
+    classification = resolved["bucket"]
     role_weight = cfg.role_weights.get(classification)
 
     return {
         "role_name": match.role_name,
         "classification": classification,
-        "classification_source": "analyst_override" if override else "inferred_from_permissions",
+        "classification_source": resolved["classification_source"],
+        "basis": resolved["basis"],
+        "source": resolved["source"],
         "summary": CAPABILITY_BUCKETS.get(classification, CAPABILITY_BUCKETS[DEFAULT_BUCKET]),
-        "triggering_action": triggering_action or None,
+        "triggering_action": resolved["trigger"] or None,
         "role_weight": role_weight,
         "is_builtin": getattr(match, "role_type", None) == "BuiltInRole",
         "description": getattr(match, "description", None),

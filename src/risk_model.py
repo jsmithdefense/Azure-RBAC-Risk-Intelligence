@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict
+from typing import Dict, Optional
 
 from .config_loader import RiskConfig
 from .models import RoleAssignmentRecord
@@ -26,14 +26,15 @@ CAPABILITY_BUCKETS: dict[str, str] = {
         "class of assignment."
     ),
     "resource_control_broad": (
-        "Can create, modify, and delete infrastructure in three or more core "
-        "Azure service families (compute, network, storage, web, SQL, Key "
-        "Vault, Kubernetes). Broad blast radius if the identity is "
-        "compromised."
+        "Can create, modify, or delete resources of all types: the role keeps "
+        "'*', '*/write' or '*/delete' after its notActions, but cannot assign "
+        "roles. Microsoft lists these actions as privileged administrator "
+        "access. Broad blast radius if the identity is compromised."
     ),
     "resource_control_narrow": (
-        "Can create, modify, and delete resources within a limited set of Azure "
-        "service families. Real write power, but scoped to a service domain."
+        "Can create, modify, or delete some resource types, but not all types. "
+        "Real write power, but scoped to the providers or resource types in "
+        "the role."
     ),
     "data_write": (
         "Can change or delete stored data through the data plane, not just "
@@ -43,10 +44,6 @@ CAPABILITY_BUCKETS: dict[str, str] = {
     "data_read": (
         "Can read stored data through the data plane, but cannot change it. "
         "Relevant to data exfiltration risk."
-    ),
-    "security_visibility": (
-        "Can view security or monitoring telemetry. Read-only, but reveals "
-        "detection coverage and alerting posture."
     ),
     "read_only": (
         "Limited to metadata inspection. Cannot change resources or access "
@@ -148,6 +145,13 @@ class ScoredAssignment:
     severity: str
     bucket: str
     triggering_action: str
+    # Where the bucket comes from. See explain_role_basis in
+    # role_taxonomy_generator. The defaults are for a role without a
+    # definition: the bucket then comes from the taxonomy file, and that is
+    # tool judgment.
+    basis: str = "tool_judgment"
+    source: Optional[str] = None
+    classification_source: str = "taxonomy_file"
 
 
 @dataclass(frozen=True)
@@ -169,6 +173,7 @@ def score_records(records: list[RoleAssignmentRecord], cfg: RiskConfig) -> list[
     for r in records:
         bucket = classify_role(r.role_name, cfg)
         s = score_assignment(r, cfg)
+        in_taxonomy = r.role_name in cfg.role_taxonomy
 
         out.append(
             ScoredAssignment(
@@ -177,6 +182,7 @@ def score_records(records: list[RoleAssignmentRecord], cfg: RiskConfig) -> list[
                 severity=severity_from_score(s, cfg),
                 bucket=bucket,
                 triggering_action="",
+                classification_source="taxonomy_file" if in_taxonomy else "unknown",
             )
         )
 

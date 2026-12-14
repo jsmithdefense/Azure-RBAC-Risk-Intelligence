@@ -2,6 +2,7 @@
   "role_weights": {
     "privilege_escalation": 50,
     "resource_control_broad": 35,
+    "credential_access": 35,
     "resource_control_narrow": 20,
     "data_write": 30,
     "data_read": 25,

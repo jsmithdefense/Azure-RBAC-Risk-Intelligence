@@ -31,6 +31,22 @@ CAPABILITY_BUCKETS: dict[str, str] = {
         "roles. Microsoft lists these actions as privileged administrator "
         "access. Broad blast radius if the identity is compromised."
     ),
+    # Weight 35, the same as resource_control_broad. This is tool judgment.
+    # Two Microsoft sources rank this access high:
+    # - Microsoft Security Exposure Management, predefined classification
+    #   "Identity with Privileged Role" (criticality High). Its description
+    #   names "read access to storage accounts and keyvaults".
+    #   https://learn.microsoft.com/security-exposure-management/predefined-classification-rules-and-levels
+    # - Microsoft cloud security benchmark v2, IM-8 "Restrict the exposure of
+    #   credentials and secrets".
+    #   https://learn.microsoft.com/security/benchmark/azure/mcsb-v2-identity-management
+    "credential_access": (
+        "Can get or reset a credential or a secret: a key, a SAS, a token, a "
+        "connection string, an admin credential or a secret value. A "
+        "credential or a secret is a key to other resources. With it, a "
+        "caller can get access that the role itself does not show. Microsoft "
+        "Learn documents each operation that this classification counts."
+    ),
     "resource_control_narrow": (
         "Can create, modify, or delete some resource types, but not all types. "
         "Real write power, but scoped to the providers or resource types in "

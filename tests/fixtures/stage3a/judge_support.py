@@ -293,13 +293,24 @@ class FakeModel:
     A fake OpenAI-compatible model server on 127.0.0.1.
 
     fail_ids: principal ids that get HTTP 500.
+    reply_modes: principal id -> a bad reply (stage 3a F2). The modes are:
+      "non_json_body": HTTP 200 with a body that is not JSON;
+      "json_list_body": HTTP 200 with a JSON list as the body;
+      "choices_not_list": HTTP 200, "choices" is a string;
+      "choice_not_dict": HTTP 200, "choices" holds a string;
+      "content_list": HTTP 200, message content is a list;
+      "content_number": HTTP 200, message content is a number.
+    on_request: an optional function. The server calls it with the payload
+      before it answers.
     Each request goes into self.requests as a dict with the keys path,
     has_authorization, body (the parsed JSON) and payload (the parsed user
     message, or None).
     """
 
-    def __init__(self, fail_ids=()):
+    def __init__(self, fail_ids=(), reply_modes=None, on_request=None):
         self.fail_ids = set(fail_ids)
+        self.reply_modes = dict(reply_modes or {})
+        self.on_request = on_request
         self.requests: list[dict] = []
         self._lock = threading.Lock()
         self._server = None
@@ -358,8 +369,14 @@ class FakeModel:
                 if self.path != "/v1/chat/completions" or payload is None:
                     self._send(404, {"error": {"message": "judge fake: bad request"}})
                     return
+                if owner.on_request is not None:
+                    owner.on_request(payload)
                 if payload.get("principal_id") in owner.fail_ids:
                     self._send(500, {"error": {"message": "judge fake failure"}})
+                    return
+                mode = owner.reply_modes.get(payload.get("principal_id"))
+                if mode is not None:
+                    self._send_bad(mode)
                     return
                 reply = model_reply(payload)
                 self._send(
@@ -377,7 +394,33 @@ class FakeModel:
                     },
                 )
 
-            def _send(self, status: int, data: dict) -> None:
+            def _send_bad(self, mode: str) -> None:
+                if mode == "non_json_body":
+                    self._send_raw(200, b"<html>judge: this is not JSON</html>", "text/html")
+                    return
+                if mode == "json_list_body":
+                    self._send(200, [1, 2, 3])
+                    return
+                if mode == "choices_not_list":
+                    self._send(200, {"choices": "judge"})
+                    return
+                if mode == "choice_not_dict":
+                    self._send(200, {"choices": ["judge"]})
+                    return
+                content = {"content_list": [{"type": "text", "text": "{}"}], "content_number": 42}[mode]
+                self._send(
+                    200,
+                    {"choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]},
+                )
+
+            def _send_raw(self, status: int, out: bytes, ctype: str) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def _send(self, status: int, data) -> None:
                 out = json.dumps(data).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")

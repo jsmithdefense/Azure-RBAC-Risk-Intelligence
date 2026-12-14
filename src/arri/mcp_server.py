@@ -31,10 +31,12 @@ import os
 from typing import Annotated, Any, Optional
 
 from fastmcp import Context, FastMCP
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .analysis_api import explain_role as _explain_role
 from .analysis_api import get_high_risk_principals as _get_high_risk_principals
+from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
 from .config_loader import load_risk_config
 from .risk_model import CAPABILITY_BUCKETS
@@ -49,8 +51,16 @@ _VOCABULARY_NOTE = (
     "you need a role's classification."
 )
 
+# Each tool declares these hints. The tools only read, so they are not
+# destructive. They read Azure, an outside system, so the world is open.
+_READ_ONLY_TOOL = ToolAnnotations(
+    readOnlyHint=True,
+    destructiveHint=False,
+    openWorldHint=True,
+)
+
 mcp = FastMCP(
-    name="azure-rbac",
+    name="arri",
     instructions=(
         "Read-only Azure RBAC risk analysis. Enumerates role assignments, "
         "classifies roles by what their permissions actually allow, and scores "
@@ -106,10 +116,14 @@ def _default_subscription_ids(subscription_id: Optional[str]) -> Optional[list[s
 
     If the argument is empty, the function uses AZURE_SUBSCRIPTION_ID. Thus you
     can limit the server to one subscription with the configuration. None means
-    all the subscriptions that you can see.
+    all the subscriptions that you can see. Demo mode ignores
+    AZURE_SUBSCRIPTION_ID, because a real ID is not in the demo tenant.
     """
     if subscription_id and subscription_id.strip():
         return [subscription_id.strip()]
+
+    if _demo_mode():
+        return None
 
     env_sub = os.environ.get("AZURE_SUBSCRIPTION_ID", "").strip()
     return [env_sub] if env_sub else None
@@ -141,6 +155,7 @@ def _progress_reporter(ctx: Context):
 
 @mcp.tool(
     name="azure_rbac_analyze",
+    annotations=_READ_ONLY_TOOL,
     description=(
         "Run a full read-only RBAC risk analysis across Azure subscriptions. "
         "Returns tenant summary, per-subscription risk ranking, role "
@@ -184,6 +199,7 @@ async def azure_rbac_analyze(
 
 @mcp.tool(
     name="azure_rbac_get_high_risk",
+    annotations=_READ_ONLY_TOOL,
     description=(
         "Return the riskiest principals ranked by cumulative privilege across "
         "all accessible subscriptions. Use this to answer 'who has too much "
@@ -218,6 +234,7 @@ async def azure_rbac_get_high_risk(
 
 @mcp.tool(
     name="azure_rbac_explain_role",
+    annotations=_READ_ONLY_TOOL,
     description=(
         "Explain what a specific Azure role can actually do: its capability "
         "classification, full permission set, and a plain-English summary. "
@@ -257,7 +274,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="arri-mcp",
         description=(
-            "ARRI MCP server. It speaks MCP over stdio. The tools only read."
+            "ARRI MCP server. It speaks MCP over stdio. The tools only read. "
+            "Set ARRI_DEMO=1 to use the demo tenant. Then the tools make no "
+            "Azure call."
         ),
     )
     parser.parse_args()

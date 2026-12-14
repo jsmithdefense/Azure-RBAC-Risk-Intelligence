@@ -26,6 +26,7 @@ These are the design rules:
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 from dataclasses import replace
 from typing import Any, Callable, Iterator, Optional
@@ -33,6 +34,7 @@ from typing import Any, Callable, Iterator, Optional
 from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
+from . import demo as _demo
 from .config_loader import load_risk_config
 from .main import (
     analyze_subscription,
@@ -68,14 +70,35 @@ def _silenced() -> Iterator[None]:
         yield
 
 
-def _credential() -> DefaultAzureCredential:
+def demo_mode() -> bool:
+    """
+    Return True when ARRI_DEMO=1 is in the environment.
+
+    In demo mode, each function in this module reads the demo tenant of the
+    package. It builds no Azure credential and makes no Azure call. The
+    function reads the environment at each call, so a test can set it.
+    """
+    return os.environ.get(_demo.DEMO_ENV, "").strip() == "1"
+
+
+def _credential() -> Any:
     """
     Make the credential that the CLI uses.
 
     `exclude_interactive_browser_credential=True` is the same as in main.py, and
     it is necessary here. A caller without a user must never start a browser.
+    In demo mode, return the demo credential. It cannot get a token.
     """
+    if demo_mode():
+        return _demo.DemoCredential()
     return DefaultAzureCredential(exclude_interactive_browser_credential=True)
+
+
+def _client_factory() -> Any:
+    """Return the class that makes the authorization client."""
+    if demo_mode():
+        return _demo.DemoAuthorizationClient
+    return AuthorizationManagementClient
 
 
 def _resolve_target_subscriptions(
@@ -88,8 +111,9 @@ def _resolve_target_subscriptions(
     This function replaces `select_subscriptions_interactive`. If you give no
     ids, the function analyzes each enabled subscription that you can see.
     """
+    list_subscriptions = _demo.enumerate_subscriptions if demo_mode() else enumerate_subscriptions
     with _silenced():
-        available = enumerate_subscriptions(credential)
+        available = list_subscriptions(credential)
 
     if not available:
         raise RuntimeError(
@@ -165,6 +189,8 @@ def _enrich_principals(
     Graph permission does not stop the analysis.
     """
     out: list[dict[str, Any]] = []
+    name_lookup = _demo.principal_name if demo_mode() else resolve_principal_name
+    member_lookup = _demo.group_member_count if demo_mode() else get_group_member_count
 
     for principal in principals:
         display_name = principal.principal_id
@@ -172,13 +198,13 @@ def _enrich_principals(
 
         if resolve_names:
             with _silenced():
-                display_name = resolve_principal_name(
+                display_name = name_lookup(
                     credential,
                     principal.principal_id,
                     principal.principal_type,
                 )
                 if principal.principal_type == "Group":
-                    member_count = get_group_member_count(
+                    member_count = member_lookup(
                         credential,
                         principal.principal_id,
                     )
@@ -240,6 +266,7 @@ def run_analysis(
                 sub["name"],
                 credential,
                 cfg,
+                client_factory=_client_factory(),
             )
         all_records.extend(records)
         all_taxonomies.update(taxonomy)
@@ -341,7 +368,7 @@ def explain_role(
     )
     target_sub = selected[0]
 
-    authz = AuthorizationManagementClient(credential, target_sub["id"])
+    authz = _client_factory()(credential, target_sub["id"])
     scope = f"/subscriptions/{target_sub['id']}"
 
     match = None

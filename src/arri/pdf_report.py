@@ -35,6 +35,11 @@ def _footer(canvas, doc, timestamp: str) -> None:
     canvas.restoreState()
 
 
+# Rule: each string from the report goes into a Paragraph only through _p or
+# through escape(). A Paragraph reads its text as markup. Thus a name such as
+# <a href="..."> would otherwise make a link, and <img> would stop the export.
+
+
 def _p(text: str, style: ParagraphStyle) -> Paragraph:
     parts = re.split(r'\*\*(.+?)\*\*', str(text))
     xml = "".join(
@@ -118,13 +123,19 @@ def generate_pdf_report(report_path: str) -> str:
 
     # Title page
     story.append(_p("Azure RBAC Risk Report", title_style))
-    story.append(Paragraph(f"<b>{tenant_name}</b>", styles["Heading3"]))
+    story.append(Paragraph(f"<b>{escape(str(tenant_name))}</b>", styles["Heading3"]))
     story.append(Spacer(1, 0.18 * inch))
     story.append(_p(f"Generated: {generated_iso}", body))
     story.append(Spacer(1, 0.08 * inch))
     story.append(_p("Subscriptions analyzed:", body))
     for sub in selected_subs:
-        story.append(Paragraph(f"- {sub['name']} (<font name='Courier'>{sub['id']}</font>)", body))
+        story.append(
+            Paragraph(
+                f"- {escape(str(sub.get('name', '')))} "
+                f"(<font name='Courier'>{escape(str(sub.get('id', '')))}</font>)",
+                body,
+            )
+        )
     story.append(PageBreak())
 
     # Section 1
@@ -245,7 +256,7 @@ def generate_pdf_report(report_path: str) -> str:
             Paragraph(
                 f"<b>{escape(str(p_name))}</b> | Type: {escape(str(principal.get('type', '')))} | "
                 f"Severity: <font color='{sev_color}'><b>{escape(str(sev))}</b></font> | "
-                f"Score: <b>{principal.get('cumulative_score', '')}</b> | "
+                f"Score: <b>{escape(str(principal.get('cumulative_score', '')))}</b> | "
                 f"Riskiest Role: {escape(str(principal.get('riskiest_role', '')))}",
                 body,
             )
@@ -277,7 +288,7 @@ def generate_pdf_report(report_path: str) -> str:
                     _p(a.get("classification", ""), tbl_cell),
                     _p(a.get("triggering_action") or "N/A", tbl_cell),
                     Paragraph(
-                        f"<font name='Courier'>{escape(scope_disp)} ({escape(a['scope_type'])})</font>",
+                        f"<font name='Courier'>{escape(str(scope_disp))} ({escape(str(a['scope_type']))})</font>",
                         tbl_cell_mono,
                     ),
                     _p(sub_nm, tbl_cell),

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arri"
+version = "0.1.0.dev0"
+description = "ARRI (Azure RBAC Risk Intelligence): rank Azure principals by what their roles let them do."
+readme = "README.md"
+requires-python = ">=3.11"
+# Keep this list the same as requirements.txt.
+dependencies = [
+    "azure-identity",
+    "azure-mgmt-authorization",
+    "azure-mgmt-subscription",
+    "reportlab",
+    "fastmcp",
+]
+
+[project.scripts]
+arri = "arri.main:main"
+arri-mcp = "arri.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+# These files must be in the installed package. Thus `arri --demo` operates
+# from any working directory.
+arri = [
+    "config/*.json",
+    "data/azure_builtin_roles.json",
+    "demo/*.json",
+]

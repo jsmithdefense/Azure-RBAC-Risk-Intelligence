@@ -25,6 +25,7 @@ the server sends the full list, the client cannot do this.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import os
 from typing import Annotated, Any, Optional
@@ -247,7 +248,19 @@ async def azure_rbac_explain_role(
 
 
 def main() -> None:
-    """Run the server over stdio, the standard transport for a local MCP server."""
+    """
+    Run the server over stdio, the standard transport for a local MCP server.
+
+    The `arri-mcp` command calls this function. `--help` shows the usage and
+    stops. The server does not start then.
+    """
+    parser = argparse.ArgumentParser(
+        prog="arri-mcp",
+        description=(
+            "ARRI MCP server. It speaks MCP over stdio. The tools only read."
+        ),
+    )
+    parser.parse_args()
     mcp.run(transport="stdio")
 
 

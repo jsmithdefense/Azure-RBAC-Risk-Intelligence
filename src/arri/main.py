@@ -310,8 +310,8 @@ def analyze_subscription(
     return records, runtime_taxonomy, runtime_actions, runtime_classifications
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Azure RBAC Risk Analyzer")
+def _run() -> None:
+    parser = argparse.ArgumentParser(description="ARRI: Azure RBAC Risk Intelligence")
     parser.add_argument(
         "--quiet",
         action="store_true",
@@ -490,9 +490,18 @@ def main() -> None:
         run_remediation_engine(report_path, credential)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """
+    Start the CLI. The `arri` command calls this function.
+
+    A RuntimeError stops the run with a short message and exit code 1.
+    """
     try:
-        main()
+        _run()
     except RuntimeError as e:
         print(f"\nError: {e}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

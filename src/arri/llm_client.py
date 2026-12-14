@@ -34,6 +34,7 @@ the data goes before you send it.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import urllib.error
 import urllib.parse
@@ -41,9 +42,10 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
 
-# These hosts are on your machine or in your network. The tool uses this set only
-# to tell the user where the data goes. The tool does not block remote endpoints.
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
+# These host names are on your machine. An IP literal is examined with
+# ipaddress, not with this set. The tool uses these rules only to tell the user
+# where the data goes. The tool does not block remote endpoints.
+_MACHINE_HOSTS = {"localhost", "0.0.0.0", "host.docker.internal"}
 
 
 class LLMError(RuntimeError):
@@ -74,19 +76,37 @@ class LLMConfig:
     def host(self) -> str:
         return urllib.parse.urlparse(self.base_url).hostname or ""
 
+    def _ip(self) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        """Give the host as an IP address. Give None if the host is a name."""
+        try:
+            return ipaddress.ip_address(self.host)
+        except ValueError:
+            return None
+
+    @property
+    def is_loopback(self) -> bool:
+        """
+        Return True if the endpoint is on this machine.
+
+        Then the RBAC data does not go out of the machine.
+        """
+        if self.host.lower() in _MACHINE_HOSTS:
+            return True
+        ip = self._ip()
+        return ip is not None and ip.is_loopback
+
     @property
     def is_local(self) -> bool:
-        """Return True if the endpoint is on your machine or in your network."""
-        host = self.host.lower()
-        if host in _LOCAL_HOSTS:
+        """
+        Return True if the endpoint is on your machine or in your network.
+
+        A private IP literal is local. A host name is never local only
+        because it starts with digits, for example 10.example.com.
+        """
+        if self.is_loopback:
             return True
-        # These are the private IPv4 ranges. Thus a model server in your network
-        # is also local.
-        return (
-            host.startswith("10.")
-            or host.startswith("192.168.")
-            or any(host.startswith(f"172.{n}.") for n in range(16, 32))
-        )
+        ip = self._ip()
+        return ip is not None and ip.is_private
 
     def describe_endpoint(self) -> str:
         """

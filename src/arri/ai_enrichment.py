@@ -89,7 +89,7 @@ def _confirm_endpoint(plan: dict[str, Any]) -> bool:
     print("AI ENRICHMENT ENDPOINT")
     print("=" * 90)
     print(f"  {plan['endpoint']}")
-    if plan["data_leaves_machine"]:
+    if not plan["is_local"]:
         print("  Note: principal names, role names, and scope paths will be sent to this endpoint.")
     print()
     print("Estimated size per selected principal:")

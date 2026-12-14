@@ -421,9 +421,10 @@ def enrichment_plan(
     """
     Tell what the AI step will send, and where. Do not call the model.
 
-    The result shows the endpoint, whether the data goes out of the machine,
-    the estimated size of each request and the estimated cost. Show it to the
-    user before any data goes to the model.
+    The result shows the endpoint, whether the endpoint is in your network
+    (is_local), whether the data goes out of this machine
+    (data_leaves_machine), the estimated size of each request and the
+    estimated cost. Show it to the user before any data goes to the model.
     """
     sub_id_to_name = subscription_names(report)
     planned = []
@@ -450,7 +451,9 @@ def enrichment_plan(
         "endpoint": cfg.describe_endpoint(),
         "model": cfg.model,
         "is_local": cfg.is_local,
-        "data_leaves_machine": not cfg.is_local,
+        # A model server in your network is local, but the data still goes
+        # out of this machine. Only a loopback endpoint keeps the data here.
+        "data_leaves_machine": not cfg.is_loopback,
         "principals": planned,
         "estimated_cost_usd": None if cost is None else float(cost),
     }

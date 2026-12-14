@@ -123,10 +123,14 @@ def test_contributor_is_broad() -> None:
     assert got == "resource_control_broad", f"got {got}"
 
 
-def test_several_provider_wildcards_are_narrow() -> None:
+def test_several_provider_wildcards_are_not_broad() -> None:
+    # Rule 8: provider count does not make a role broad. Rule 15: this role
+    # grants storage listKeys, so it is credential_access.
     role = _syn(actions=["Microsoft.Compute/*", "Microsoft.Network/*", "Microsoft.Storage/*"])
     got = _cls(role)
-    assert got == "resource_control_narrow", f"no service-family count; expected narrow, got {got}"
+    assert got not in ("resource_control_broad", "privilege_escalation"), f"got {got}"
+    narrow = _cls(_syn(actions=["Microsoft.Network/*", "Microsoft.Web/serverfarms/*"]))
+    assert narrow == "resource_control_narrow", f"got {narrow}"
 
 
 # --- credential_access (contract rule 15) ----------------------------------
@@ -141,9 +145,13 @@ def test_credential_wildcard_grants() -> None:
 
 
 def test_credential_removed_by_not_actions() -> None:
-    role = _syn(actions=["Microsoft.Storage/storageAccounts/*"], not_actions=[_LISTKEYS])
+    # The notAction removes every storage account action. This tests the
+    # notAction mechanism. (A single listKeys notAction would leave
+    # regenerateKey and the SAS operations.)
+    role = _syn(actions=["Microsoft.Storage/storageAccounts/*"],
+                not_actions=["Microsoft.Storage/storageAccounts/*/action"])
     got = _cls(role)
-    assert got != "credential_access", f"listKeys is removed; got {got}"
+    assert got != "credential_access", f"all storage actions are removed; got {got}"
     assert got in CAPABILITY_BUCKETS
 
 

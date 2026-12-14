@@ -13,6 +13,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from .risk_model import scoring_label
 from .scope_utils import extract_scope_display_name
 
 
@@ -111,6 +112,7 @@ def generate_pdf_report(report_path: str) -> str:
     h_style = ParagraphStyle("H2", parent=styles["Heading2"], fontSize=14, leading=18, spaceBefore=8, spaceAfter=6)
     body = ParagraphStyle("Body", parent=styles["BodyText"], fontSize=10, leading=13)
     mono = ParagraphStyle("Mono", parent=body, fontName="Courier", fontSize=8.5, leading=11)
+    note_style = ParagraphStyle("Note", parent=body, fontSize=8.5, leading=11, textColor=colors.HexColor("#444444"))
     tbl_hdr = ParagraphStyle("TblHdr", parent=body, fontName="Helvetica-Bold", fontSize=9, leading=11, spaceBefore=0, spaceAfter=0)
     tbl_cell = ParagraphStyle("TblCell", parent=body, fontSize=8.5, leading=11, spaceBefore=0, spaceAfter=0)
     tbl_cell_right = ParagraphStyle("TblCellR", parent=tbl_cell, alignment=TA_RIGHT)
@@ -160,6 +162,16 @@ def generate_pdf_report(report_path: str) -> str:
     )
     story.append(summary_table)
     story.append(Spacer(1, 0.16 * inch))
+
+    # The scoring note. It comes from metadata.scoring of the report file
+    # only, not from the configuration of this run. A report from before
+    # stage 3b has no such block, and then the PDF has no note.
+    scoring = metadata.get("scoring")
+    if isinstance(scoring, dict):
+        story.append(_p(scoring_label(scoring), note_style))
+        for note in scoring.get("notes") or []:
+            story.append(_p(f"- {note}", note_style))
+        story.append(Spacer(1, 0.16 * inch))
 
     # Section 2
     story.append(_p("Section 2: Subscription Risk Ranking", h_style))

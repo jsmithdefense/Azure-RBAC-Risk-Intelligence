@@ -36,13 +36,14 @@ import re
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
 from .llm_client import (
     LLMConfig,
     LLMError,
-    complete_json,
+    complete_json_with_usage,
     estimate_cost_usd,
     estimate_tokens,
 )
@@ -497,6 +498,56 @@ def enrichment_plan(
     }
 
 
+def enrich_principal_detail(
+    report_principal: dict[str, Any],
+    sub_id_to_name: dict[str, str],
+    cfg: LLMConfig,
+) -> dict[str, Any]:
+    """
+    Do one model call for one principal. Return the result with its numbers.
+
+    This is the only function in the package that calls the model. The
+    function does not change the report file. A model error raises LLMError.
+
+    The result has these keys:
+    - summary: the summary text.
+    - actions: the remediation actions after the sanitizer.
+    - raw_action_count: the number of items in the remediation_actions list
+      of the model, bad items included.
+    - kept_action_count: the number of actions after the sanitizer.
+    - changed_action_count: the number of kept actions that the sanitizer
+      changed.
+    - usage: the usage object of the reply, or None.
+    - seconds: the time of the model call.
+    """
+    payload = build_principal_payload(report_principal, sub_id_to_name)
+    payload_text = json.dumps(payload, ensure_ascii=True, indent=2)
+
+    started = time.perf_counter()
+    data, usage = complete_json_with_usage(cfg, SYSTEM_PROMPT, payload_text)
+    seconds = time.perf_counter() - started
+
+    summary_text = _render_summary_text(data)
+    raw_actions = data.get("remediation_actions")
+    raw_actions = raw_actions if isinstance(raw_actions, list) else []
+    actions = sanitize_remediation_actions(raw_actions, report_principal.get("type", ""))
+
+    # The sanitizer keeps each dict item, in the same order. Thus the kept
+    # action at position n comes from the dict item at position n.
+    raw_dicts = [a for a in raw_actions if isinstance(a, dict)]
+    changed = sum(1 for before, after in zip(raw_dicts, actions) if before != after)
+
+    return {
+        "summary": summary_text,
+        "actions": actions,
+        "raw_action_count": len(raw_actions),
+        "kept_action_count": len(actions),
+        "changed_action_count": changed,
+        "usage": usage,
+        "seconds": seconds,
+    }
+
+
 def enrich_principal(
     report_principal: dict[str, Any],
     sub_id_to_name: dict[str, str],
@@ -505,20 +556,11 @@ def enrich_principal(
     """
     Do one model call for one principal. Return (summary text, actions).
 
-    This is the only function that calls the model. The CLI and enrich_report
-    both use it. The function does not change the report file. A model error
-    raises LLMError.
+    The CLI and enrich_report both use this function. The model call is in
+    enrich_principal_detail. A model error raises LLMError.
     """
-    payload = build_principal_payload(report_principal, sub_id_to_name)
-    payload_text = json.dumps(payload, ensure_ascii=True, indent=2)
-
-    data = complete_json(cfg, SYSTEM_PROMPT, payload_text)
-
-    summary_text = _render_summary_text(data)
-    actions = data.get("remediation_actions")
-    actions = actions if isinstance(actions, list) else []
-    actions = sanitize_remediation_actions(actions, report_principal.get("type", ""))
-    return summary_text, actions
+    detail = enrich_principal_detail(report_principal, sub_id_to_name, cfg)
+    return detail["summary"], detail["actions"]
 
 
 def enrich_report(

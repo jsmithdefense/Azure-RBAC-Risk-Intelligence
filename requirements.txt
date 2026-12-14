@@ -1,4 +1,5 @@
 azure-identity
+msal
 azure-mgmt-authorization
 azure-mgmt-subscription
 reportlab

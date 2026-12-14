@@ -34,11 +34,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import demo as _demo
 from . import engine
+from . import signin
 from .config_loader import load_risk_config
 from .main import (
     analyze_subscription,
@@ -88,15 +88,16 @@ def demo_mode() -> bool:
 
 def _credential() -> Any:
     """
-    Make the credential that the CLI uses.
+    Give the credential of the saved sign-in.
 
-    `exclude_interactive_browser_credential=True` is the same as in main.py, and
-    it is necessary here. A caller without a user must never start a browser.
+    A caller of this module has no user at a keyboard, so it must never open
+    a browser. Thus the call is not interactive: with no valid sign-in, it
+    raises signin.SignInError, and the text tells the user to do `arri login`.
     In demo mode, return the demo credential. It cannot get a token.
     """
     if demo_mode():
         return _demo.DemoCredential()
-    return DefaultAzureCredential(exclude_interactive_browser_credential=True)
+    return signin.get_credential(interactive=False)
 
 
 def _client_factory() -> Any:
@@ -107,7 +108,7 @@ def _client_factory() -> Any:
 
 
 def _resolve_target_subscriptions(
-    credential: DefaultAzureCredential,
+    credential: Any,
     subscription_ids: Optional[list[str]],
 ) -> list[dict[str, str]]:
     """
@@ -122,9 +123,9 @@ def _resolve_target_subscriptions(
 
     if not available:
         raise RuntimeError(
-            "No enabled Azure subscriptions are visible to this credential. "
-            "Run 'az login' and confirm the account has Reader at subscription "
-            "scope."
+            "No enabled Azure subscriptions are visible to this sign-in. "
+            "Confirm that the account has Reader at subscription scope. To use a "
+            "different account, do `arri logout` and then `arri login`."
         )
 
     if not subscription_ids:
@@ -182,7 +183,7 @@ def _principal_to_dict(
 
 
 def _enrich_principals(
-    credential: DefaultAzureCredential,
+    credential: Any,
     principals: list[PrincipalRiskSummary],
     resolve_names: bool,
 ) -> list[dict[str, Any]]:
@@ -248,6 +249,10 @@ def run_analysis(
         A JSON-serializable dict with tenant summary, subscription ranking,
         role classifications, and ranked principals.
     """
+    # Read the weights first. Thus a bad ARRI_RISK_WEIGHTS file stops the
+    # analysis before the first Azure call.
+    cfg = load_risk_config()
+
     credential = _credential()
     selected_subs = _resolve_target_subscriptions(credential, subscription_ids)
 
@@ -260,8 +265,6 @@ def run_analysis(
         step += 1
         if progress:
             progress(float(step), float(total_steps), message)
-
-    cfg = load_risk_config()
 
     all_records: list = []
     all_taxonomies: dict[str, str] = {}
@@ -326,6 +329,14 @@ def run_analysis(
         "principals": principals,
     }
 
+    if not demo_mode():
+        # Tell the client which account the analysis used. The demo tenant
+        # has no account.
+        result["summary"]["signed_in_as"] = {
+            "username": credential.username,
+            "tenant_id": credential.tenant_id,
+        }
+
     if save_report:
         # Give the writer the names and the member counts that the step above
         # found. Thus the report and the result agree.
@@ -346,6 +357,7 @@ def run_analysis(
                     top_principals=top_principals,
                     principal_names=names,
                     group_member_counts=member_counts,
+                    custom_weights=cfg.custom_weights,
                 )
             )
         except OSError as exc:
@@ -408,6 +420,8 @@ def explain_role(
         raise ValueError("role_name is required")
 
     role_name = role_name.strip()
+    # Read the weights first, as run_analysis does.
+    cfg = load_risk_config()
     credential = _credential()
     selected = _resolve_target_subscriptions(
         credential,
@@ -451,7 +465,6 @@ def explain_role(
     # Classify exactly as the analyzer does. This is the same function that
     # main.build_runtime_taxonomy calls. The definition is given, so the
     # bucket comes from the permissions.
-    cfg = load_risk_config()
     resolved = resolve_role_classification(match, match.role_name, cfg.role_taxonomy)
     classification = resolved["bucket"]
     role_weight = cfg.role_weights.get(classification)

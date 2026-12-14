@@ -106,7 +106,11 @@ def test_report_keys_are_todays_plus_additions() -> None:
     run = _run()
     report = run.report()
     assert set(report) == _TOP_KEYS, f"top-level keys: {sorted(report)}"
-    assert set(report["metadata"]) == _META_KEYS | {"report_id"}, f"metadata keys: {sorted(report['metadata'])}"
+    # Stage 3b (contract W2 and ruling L1) adds the key "scoring". The test
+    # permits it, and it does not make it necessary.
+    assert set(report["metadata"]) - {"scoring"} == _META_KEYS | {"report_id"}, (
+        f"metadata keys: {sorted(report['metadata'])}"
+    )
     for p in report["principals"]:
         assert set(p) == _PRINCIPAL_KEYS, f"principal keys of {p.get('name')}: {sorted(p)}"
         for a in p["assignments"]:

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import engine
+from .risk_model import scoring_metadata
 
 
 def _build_report_principal(
@@ -71,6 +72,7 @@ def write_report(
     top_principals: list[Any],
     principal_names: dict[tuple[str, str], str],
     group_member_counts: dict[str, int | None],
+    custom_weights: bool = False,
 ) -> str:
     """
     Write a timestamped JSON report and return its path.
@@ -85,6 +87,9 @@ def write_report(
 
     When ARRI_REPORTS_DIR is not set, the return value is the relative path
     reports/<file>, as before. Otherwise it is the path in that folder.
+
+    custom_weights is RiskConfig.custom_weights of the run. It goes into
+    metadata.scoring. The path of a custom weights file is never written.
     """
     now = datetime.now()
     generated_at = now.isoformat(timespec="seconds")
@@ -96,6 +101,7 @@ def write_report(
         ],
         "total_assignments": len(all_records),
         "unique_roles": len(all_taxonomies),
+        "scoring": scoring_metadata(custom_weights),
     }
 
     principals = []

@@ -73,6 +73,99 @@ CAPABILITY_BUCKETS: dict[str, str] = {
 
 DEFAULT_BUCKET = "custom_or_unknown"
 
+# ---------------------------------------------------------------------------
+# The label for the scores
+# ---------------------------------------------------------------------------
+
+# The weights and the thresholds are numbers that this tool sets. Microsoft
+# publishes no numbers for them. Each report, the CLI and the PDF say so.
+WEIGHTS_BASIS = "tool_judgment"
+
+# These Microsoft pages support the ORDER of the scores: a privileged role is
+# above a role that is not privileged. They do not give a number. Do not add
+# a page here unless you read what it says.
+ORDERING_SOURCES: tuple[dict[str, str], ...] = (
+    {
+        "claim": (
+            "Microsoft defines a privileged administrator role: a role with '*', "
+            "'*/write' or '*/delete', or with a write or delete action on role "
+            "assignments, role definitions or deny assignments. ARRI puts these "
+            "roles above the roles that are not privileged."
+        ),
+        "url": (
+            "https://learn.microsoft.com/azure/role-based-access-control/"
+            "role-definitions#privileged-administrator-role-definition"
+        ),
+    },
+    {
+        "claim": (
+            "Microsoft Defender for Cloud gives the severity High to its "
+            "recommendations 'Privileged roles should not have permanent access "
+            "at the subscription and resource group level' and 'Service "
+            "Principals should not be assigned with administrative roles at the "
+            "subscription and resource group level'."
+        ),
+        "url": (
+            "https://learn.microsoft.com/azure/defender-for-cloud/"
+            "recommendations-reference-identity-access"
+        ),
+    },
+    {
+        "claim": (
+            "Microsoft Security Exposure Management gives the criticality High "
+            "to an identity with a privileged Azure RBAC role at subscription "
+            "scope, containing a critical resource (the rule 'Identity with "
+            "Privileged Role')."
+        ),
+        "url": (
+            "https://learn.microsoft.com/security-exposure-management/"
+            "predefined-classification-rules-and-levels"
+        ),
+    },
+)
+
+SCORING_NOTES: tuple[str, ...] = (
+    "The role weights, the scope weights and the severity thresholds are "
+    "numbers that ARRI sets. The Microsoft sources support the order of the "
+    "scores. They do not give the numbers.",
+    "The principal-type modifiers are ARRI's own judgment. The Microsoft "
+    "sources do not give them.",
+    "The cumulative score (a sum per principal) is ARRI's own judgment. The "
+    "Microsoft sources do not add the scores of one principal.",
+)
+
+
+def scoring_metadata(custom_weights: bool) -> dict:
+    """
+    Make the "scoring" block of the report metadata.
+
+    The block tells the reader that the weights are tool judgment, which
+    Microsoft pages support the order, and whether the run used a custom
+    weights file. It never holds the path of that file.
+    """
+    return {
+        "weights_basis": WEIGHTS_BASIS,
+        "custom_weights": bool(custom_weights),
+        "ordering_sources": [dict(source) for source in ORDERING_SOURCES],
+        "notes": list(SCORING_NOTES),
+    }
+
+
+def scoring_label(scoring: dict) -> str:
+    """
+    Make the one-line scoring label from a "scoring" block.
+
+    The CLI prints this line, and the PDF shows it. The input is the block of
+    scoring_metadata, or metadata.scoring of a report file.
+    """
+    label = (
+        "Scoring: the weights and the severity thresholds are tool judgment. "
+        "ARRI sets these numbers. Microsoft does not give them."
+    )
+    if scoring.get("custom_weights") is True:
+        label += " This run used custom weights (ARRI_RISK_WEIGHTS)."
+    return label
+
 
 def classify_role(role_name: str, cfg: RiskConfig) -> str:
     """

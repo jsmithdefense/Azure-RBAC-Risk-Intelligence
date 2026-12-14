@@ -37,11 +37,14 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import math
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
+
+from .config_loader import LLM_CONFIG_ENV
 
 # These host names are on your machine. An IP literal is examined with
 # ipaddress, not with this set. The tool uses these rules only to tell the user
@@ -131,6 +134,77 @@ def configured_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> s
     return str(env.get("LLM_BASE_URL") or file_defaults.get("base_url") or "").strip()
 
 
+def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str:
+    """
+    Return the endpoint that the operator set, or "" if none.
+
+    This is the rule for a caller that has no user to ask: the MCP server and
+    the model run tool. One of these must be true:
+    - LLM_BASE_URL is set and is not empty.
+    - ARRI_LLM_CONFIG names a file, and that file has a base_url.
+    The base_url in the packaged config/llm.json does not count. (The CLI
+    uses it, because the CLI shows the endpoint and asks first.)
+    """
+    from_env = str(env.get("LLM_BASE_URL") or "").strip()
+    if from_env:
+        return from_env
+    if str(env.get(LLM_CONFIG_ENV) or "").strip():
+        return str(file_defaults.get("base_url") or "").strip()
+    return ""
+
+
+def without_user_info(url: str) -> str:
+    """
+    Remove the user-info part (``user:password@``) from an endpoint URL.
+
+    ARRI sends only one credential, the API key from LLM_API_KEY. A user name
+    or a password in the URL is not sent. If the part stayed in the URL, it
+    could go into a message, and the request would use it as a part of the
+    host name. A URL without that part comes back with no change.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url
+    if "@" not in parts.netloc:
+        return url
+    return urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+def _config_number(
+    values: dict[str, Any],
+    key: str,
+    default: Any,
+    kind: type,
+    lowest: float,
+    where: str = "the AI model configuration",
+) -> Any:
+    """
+    Read one number of the model configuration. Raise LLMError for a bad
+    value, with a message that names the key.
+
+    A text of digits is accepted, as before. true and false are not numbers
+    here.
+    """
+    value = values.get(key, default)
+    if value is None and default is None:
+        return None
+    try:
+        if isinstance(value, bool):
+            raise ValueError(value)
+        number = kind(value)
+        if not math.isfinite(number) or number < lowest:
+            raise ValueError(value)
+    except (TypeError, ValueError, OverflowError):
+        shown = repr(value) if len(repr(value)) <= 40 else f"{repr(value)[:37]}..."
+        name = "whole number" if kind is int else "number"
+        raise LLMError(
+            f"The value of '{key}' in {where} must be a {name} that is "
+            f"{lowest} or more. It is {shown}."
+        ) from None
+    return number
+
+
 def resolve_config(
     file_defaults: dict[str, Any],
     env: dict[str, str],
@@ -146,9 +220,29 @@ def resolve_config(
     The tool reads the API key only from the environment. It does not read the
     key from the configuration file. Thus a key cannot go into a file that git
     controls.
+
+    A user-info part in the endpoint URL (``user:password@``) is removed. See
+    without_user_info. A value that is not usable raises LLMError, and the
+    message names the key.
+
+    A URL that still has the character ``@`` after that removal is not
+    usable. Python reads a password with ``#``, ``/`` or ``?`` as a part of
+    the host name and of the path. Then without_user_info finds no user-info
+    part, and the password would stay in the URL. The message for such a URL
+    shows no part of the URL. A percent-encoded ``%40`` is not that
+    character.
     """
-    base_url = configured_base_url(file_defaults, env)
+    base_url = without_user_info(configured_base_url(file_defaults, env))
     model = (model_override or env.get("LLM_MODEL") or file_defaults.get("model") or "").strip()
+
+    if "@" in base_url:
+        raise LLMError(
+            "The endpoint URL (LLM_BASE_URL, or base_url in the AI model "
+            "configuration) has an @ outside its host part. A password in the "
+            "URL is not used and must be removed: ARRI sends only the key from "
+            "LLM_API_KEY. If a part of the path needs an @, write it as %40. "
+            "This message does not show the URL, because it can hold a password."
+        )
 
     if not base_url:
         raise LLMError(
@@ -161,27 +255,40 @@ def resolve_config(
             "No model is configured. Set LLM_MODEL, or add model to config/llm.json."
         )
 
-    pricing = (file_defaults.get("pricing") or {}).get(model, {})
+    all_prices = file_defaults.get("pricing") or {}
+    if not isinstance(all_prices, dict):
+        raise LLMError("The value of 'pricing' in the AI model configuration must be a JSON object.")
+    pricing = all_prices.get(model) or {}
+    if not isinstance(pricing, dict):
+        raise LLMError(
+            f"The value of 'pricing' for the model '{model}' in the AI model "
+            "configuration must be a JSON object."
+        )
+    price_place = f"'pricing' for the model '{model}' in the AI model configuration"
 
     return LLMConfig(
         base_url=base_url.rstrip("/"),
         model=model,
         api_key=(env.get("LLM_API_KEY") or "").strip() or None,
-        max_tokens=int(file_defaults.get("max_tokens", 4000)),
-        temperature=float(file_defaults.get("temperature", 0.0)),
-        timeout_seconds=int(file_defaults.get("timeout_seconds", 300)),
-        input_per_mtok=pricing.get("input_per_mtok"),
-        output_per_mtok=pricing.get("output_per_mtok"),
+        max_tokens=_config_number(file_defaults, "max_tokens", 4000, int, 1),
+        temperature=_config_number(file_defaults, "temperature", 0.0, float, 0),
+        timeout_seconds=_config_number(file_defaults, "timeout_seconds", 300, int, 1),
+        input_per_mtok=_config_number(pricing, "input_per_mtok", None, float, 0, price_place),
+        output_per_mtok=_config_number(pricing, "output_per_mtok", None, float, 0, price_place),
     )
 
 
-def complete_json(
+def complete_json_with_usage(
     cfg: LLMConfig,
     system_prompt: str,
     user_content: str,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """
-    Ask the model for a JSON object. Return the object.
+    Ask the model for a JSON object. Return (the object, the usage object).
+
+    The usage object is the "usage" value of the reply, with no change. An
+    OpenAI-compatible endpoint puts the token counts there. It is None when
+    the endpoint sends no usage object.
 
     The request contains ``response_format``. Some endpoints obey this field and
     make only correct JSON. Other endpoints ignore the field. Thus the function
@@ -204,12 +311,33 @@ def complete_json(
         "response_format": {"type": "json_object"},
     }
 
-    text = _post_chat(cfg, body)
-    return _parse_json_reply(text)
+    reply = _post_chat(cfg, body)
+    data = _parse_json_reply(_extract_message_text(reply, cfg))
+    # _extract_message_text accepts only a JSON object. Thus reply is a dict.
+    usage = reply.get("usage")
+    return data, usage if isinstance(usage, dict) else None
 
 
-def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
-    """Send the request to /chat/completions. Return the text of the answer."""
+def complete_json(
+    cfg: LLMConfig,
+    system_prompt: str,
+    user_content: str,
+) -> dict[str, Any]:
+    """
+    Ask the model for a JSON object. Return the object.
+
+    This is complete_json_with_usage without the usage object. The request
+    and the errors are the same.
+    """
+    return complete_json_with_usage(cfg, system_prompt, user_content)[0]
+
+
+def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
+    """
+    Send the request to /chat/completions. Return the decoded JSON reply.
+
+    The reply is not examined here. _extract_message_text does that.
+    """
     url = f"{cfg.base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
     if cfg.api_key:
@@ -258,15 +386,13 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
         raise LLMError(f"The connection to {cfg.base_url} failed: {exc}") from exc
 
     try:
-        payload = json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise LLMError(
             f"{url} sent an answer that is not JSON. Make sure that base_url is "
             "an OpenAI-compatible API. These are the first 200 characters: "
             + raw[:200].decode("utf-8", errors="replace")
         ) from exc
-
-    return _extract_message_text(payload, cfg)
 
 
 def _read_error_body(exc: urllib.error.HTTPError) -> str:

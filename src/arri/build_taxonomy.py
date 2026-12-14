@@ -26,8 +26,9 @@ Notes:
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
-from typing import Dict
+from typing import Dict, NoReturn
 
 from .role_taxonomy_generator import (
     build_role_taxonomy_from_definitions,
@@ -37,28 +38,62 @@ from .role_taxonomy_generator import (
 )
 
 
+def _stop(message: str, code: int) -> NoReturn:
+    """Print one message on stderr. Stop with the exit code."""
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
 def _build_live() -> Dict[str, str]:
     """
     Enumerate the role definitions of the subscription and classify them.
 
     The Azure imports are here, so the --from-file path does not need them.
+    The sign-in is the sign-in of the CLI: a valid saved sign-in, or one
+    browser sign-in.
+
+    A sign-in failure stops the tool with one message and exit code 1. A
+    token that Azure refuses does the same. Ctrl-C goes to main().
     """
-    from azure.identity import DefaultAzureCredential
+    from azure.core.exceptions import ClientAuthenticationError
     from azure.mgmt.authorization import AuthorizationManagementClient
 
+    from . import signin
     from .rbac_collector import get_subscription_id
 
-    subscription_id = get_subscription_id()
+    try:
+        subscription_id = get_subscription_id()
+    except RuntimeError as exc:
+        # AZURE_SUBSCRIPTION_ID is not set.
+        _stop(f"Error: {exc}", 1)
 
-    credential = DefaultAzureCredential(
-        exclude_interactive_browser_credential=True
-    )
-    authz = AuthorizationManagementClient(credential, subscription_id)
-
-    return build_role_taxonomy_template(authz, subscription_id)
+    try:
+        credential = signin.get_credential(interactive=True)
+        authz = AuthorizationManagementClient(credential, subscription_id)
+        # The role list asks for tokens. Thus a sign-in error or a token
+        # error can also come from this call.
+        return build_role_taxonomy_template(authz, subscription_id)
+    except signin.SignInError as exc:
+        _stop(f"Error: {exc}", 1)
+    except ClientAuthenticationError as exc:
+        # Keep the message on one line. The text of Azure can have more.
+        _stop(f"Error: Azure refused the token: {' '.join(str(exc).split())}", 1)
 
 
 def main() -> None:
+    """
+    Run the tool. Ctrl-C at each point stops it with one line and exit code
+    130.
+    """
+    try:
+        _run()
+    except KeyboardInterrupt as exc:
+        # A Ctrl-C during the sign-in has its own text (SignInCancelled). A
+        # plain KeyboardInterrupt has no text.
+        _stop(str(exc) or "The run was cancelled.", 130)
+
+
+def _run() -> None:
     """
     Generate the runtime taxonomy file by inspecting permissions of all roles,
     from the subscription (default) or from a JSON export (--from-file).

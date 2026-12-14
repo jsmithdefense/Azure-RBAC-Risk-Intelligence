@@ -7,11 +7,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import replace
+from typing import Any, NoReturn
 
 from azure.core.exceptions import ClientAuthenticationError
-from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
+from . import signin
 from .ai_enrichment import run_ai_enrichment
 from .config_loader import load_risk_config
 from .pdf_report import generate_pdf_report
@@ -21,7 +22,7 @@ from .rbac_collector import (
     enumerate_subscriptions,
     select_subscriptions_interactive,
 )
-from .risk_model import score_records, summarize_principal_risk
+from .risk_model import score_records, scoring_label, scoring_metadata, summarize_principal_risk
 from .scope_utils import extract_scope_display_name
 from .report_writer import write_report
 from .role_taxonomy_generator import resolve_role_classification
@@ -93,7 +94,7 @@ def apply_classifications(scored: list, actions: dict, classifications: dict) ->
 
 
 def resolve_principal_name(
-    credential: DefaultAzureCredential,
+    credential: Any,
     principal_id: str,
     principal_type: str,
 ) -> str:
@@ -146,7 +147,7 @@ def resolve_principal_name(
 
 
 def get_group_member_count(
-    credential: DefaultAzureCredential,
+    credential: Any,
     group_id: str,
 ) -> int:
     """
@@ -282,7 +283,7 @@ def print_assigned_role_classifications(
 def analyze_subscription(
     subscription_id: str,
     subscription_name: str,
-    credential: DefaultAzureCredential,
+    credential: Any,
     cfg,
     client_factory=None,
 ) -> tuple[list, dict, dict, dict]:
@@ -315,8 +316,70 @@ def analyze_subscription(
     return records, runtime_taxonomy, runtime_actions, runtime_classifications
 
 
+def _fail(message: str) -> NoReturn:
+    """Print one error message on stderr. Stop with exit code 1."""
+    print(f"\nError: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def _login_command(tenant: str | None) -> None:
+    """Do `arri login`: one browser sign-in. Print who signed in."""
+    try:
+        status = signin.login(tenant)
+    except signin.SignInError as exc:
+        _fail(str(exc))
+    print(
+        f"Signed in as {status['username']} (tenant {status['tenant_id']}). "
+        "The sign-in stays until you run `arri logout`, or until Microsoft or "
+        "the tenant ends it."
+    )
+
+
+def _logout_command() -> None:
+    """Do `arri logout`: remove the saved sign-in."""
+    try:
+        removed = signin.logout()
+    except signin.SignInError as exc:
+        _fail(str(exc))
+    print("Signed out." if removed else "Not signed in.")
+
+
+def _sign_in_for_scan() -> Any:
+    """
+    Give the credential for a scan. Print who is signed in.
+
+    A valid saved sign-in opens no browser. Otherwise one browser sign-in
+    occurs. The run never opens the browser for a sign-in two times. A
+    failure stops the run with one message and exit code 1.
+    """
+    try:
+        if not signin.status()["signed_in"]:
+            print("ARRI opens a browser for the Azure sign-in.")
+        credential = signin.get_credential(interactive=True)
+    except signin.SignInError as exc:
+        _fail(str(exc))
+    except ClientAuthenticationError as exc:
+        _fail(f"Azure did not give a token for the sign-in: {exc}")
+
+    print(f"Signed in as {credential.username} (tenant {credential.tenant_id}).")
+    if not credential.saved:
+        # Keep this note on one line. The cause can have more than one line.
+        cause = " ".join(str(credential.storage_reason).split())
+        print(
+            "Note: encrypted token storage is not available on this machine. "
+            f"The sign-in is not saved. It is for this run only. The cause: {cause}"
+        )
+    return credential
+
+
 def _run() -> None:
-    parser = argparse.ArgumentParser(description="ARRI: Azure RBAC Risk Intelligence")
+    parser = argparse.ArgumentParser(
+        description=(
+            "ARRI: Azure RBAC Risk Intelligence. Without a command, ARRI scans "
+            "the subscriptions that you select. It signs in with a browser when "
+            "no valid sign-in is saved."
+        )
+    )
     parser.add_argument(
         "--quiet",
         action="store_true",
@@ -339,7 +402,50 @@ def _run() -> None:
             "action still asks for y."
         ),
     )
+    commands = parser.add_subparsers(dest="command", title="commands", metavar="{login,logout}")
+    login_parser = commands.add_parser(
+        "login",
+        help="Sign in to Azure with a browser and save the sign-in.",
+        description=(
+            "Sign in to Azure with a browser. The token goes into the encrypted "
+            "token cache of the operating system. The sign-in stays until you "
+            "run `arri logout`, or until Microsoft or the tenant ends it."
+        ),
+    )
+    login_parser.add_argument(
+        "--tenant",
+        metavar="TENANT",
+        help=(
+            "The id or the domain name of the tenant to sign in to. Without it, "
+            "Microsoft selects the tenant. A personal Microsoft account usually "
+            "needs --tenant."
+        ),
+    )
+    commands.add_parser(
+        "logout",
+        help="Remove the saved sign-in.",
+        description="Remove all tokens from the token cache of ARRI and delete the saved sign-in.",
+    )
     args = parser.parse_args()
+
+    if args.demo and args.command:
+        # Demo mode uses no Azure sign-in. Thus a sign-in command with --demo
+        # is a usage error (exit code 2). It changes no saved sign-in.
+        parser.error(f"--demo cannot be used with the command {args.command}")
+
+    if args.command == "login":
+        _login_command(args.tenant)
+        return
+    if args.command == "logout":
+        _logout_command()
+        return
+
+    # Read the weights first. Thus a bad ARRI_RISK_WEIGHTS file stops the run
+    # before the sign-in and before the scan.
+    try:
+        cfg = load_risk_config()
+    except (OSError, ValueError) as exc:
+        _fail(str(exc))
 
     if args.demo:
         # Demo mode: the demo module replaces each Azure part. Thus the run
@@ -353,19 +459,26 @@ def _run() -> None:
         name_lookup = demo.principal_name
         member_lookup = demo.group_member_count
     else:
+        credential = _sign_in_for_scan()
         try:
-            credential = DefaultAzureCredential(exclude_interactive_browser_credential=True)
             available_subs = enumerate_subscriptions(credential)
-        except ClientAuthenticationError:
-            print("\nError: Not authenticated with Azure.")
-            print("Run 'az login' and try again.\n")
-            sys.exit(1)
+        except ClientAuthenticationError as exc:
+            _fail(f"Azure did not accept the sign-in: {exc}")
         client_factory = AuthorizationManagementClient
         name_lookup = resolve_principal_name
         member_lookup = get_group_member_count
     
     if not available_subs:
         print("No active subscriptions found.")
+        if not args.demo:
+            # A sign-in with no --tenant can go to a tenant that has no
+            # subscriptions. The message must tell the user what to do.
+            print(
+                "The subscriptions can be in a different tenant (directory) than the "
+                "tenant of this sign-in. This is usual for a personal Microsoft account.\n"
+                "Run `arri login --tenant TENANT`. TENANT is the tenant id or the "
+                "domain name that the Azure portal shows."
+            )
         sys.exit(1)
     
     selected_subs = select_subscriptions_interactive(available_subs)
@@ -375,9 +488,7 @@ def _run() -> None:
         sys.exit(1)
     
     print(f"\nAnalyzing {len(selected_subs)} subscription(s)...\n")
-    
-    cfg = load_risk_config()
-    
+
     # Collect data from all selected subscriptions
     all_records = []
     all_taxonomies = {}
@@ -487,7 +598,11 @@ def _run() -> None:
         top_principals=top_principals,
         principal_names=name_cache,
         group_member_counts=member_count_cache,
+        custom_weights=cfg.custom_weights,
     )
+    # This line tells the user that the scores are tool judgment. Print it
+    # before the AI step, also with --quiet.
+    print(scoring_label(scoring_metadata(cfg.custom_weights)))
     print(f"Report saved to {report_path}")
     run_ai_enrichment(
         report_path=report_path,
@@ -523,9 +638,17 @@ def main() -> None:
     Start the CLI. The `arri` command calls this function.
 
     A RuntimeError stops the run with a short message and exit code 1.
+    Ctrl-C at each point of the run stops it with one line and exit code
+    130, the usual code for Ctrl-C. This includes a second Ctrl-C while
+    ARRI handles the first one.
     """
     try:
         _run()
+    except KeyboardInterrupt as e:
+        # Only SignInCancelled has a text for the user.
+        message = str(e) if isinstance(e, signin.SignInCancelled) else "The run was cancelled."
+        print(f"\n{message}", file=sys.stderr)
+        sys.exit(130)
     except RuntimeError as e:
         print(f"\nError: {e}", file=sys.stderr)
         sys.exit(1)

@@ -1,13 +1,12 @@
 import os
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from .models import RoleAssignmentRecord
 from .scope_utils import classify_scope
 
-def enumerate_subscriptions(credential: DefaultAzureCredential) -> List[Dict[str, str]]:
+def enumerate_subscriptions(credential: Any) -> List[Dict[str, str]]:
     """
     Enumerate all subscriptions accessible to the credential.
     
@@ -67,8 +66,8 @@ def get_subscription_id() -> str:
     sub_id = os.environ.get("AZURE_SUBSCRIPTION_ID")
     if not sub_id:
         raise RuntimeError(
-            "AZURE_SUBSCRIPTION_ID is not set. Run:\n"
-            "  export AZURE_SUBSCRIPTION_ID=$(az account show --query id -o tsv)"
+            "AZURE_SUBSCRIPTION_ID is not set. Set it to the id of the Azure "
+            "subscription. The Azure portal shows the id on the Subscriptions page."
         )
     return sub_id
 

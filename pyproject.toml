@@ -11,6 +11,9 @@ requires-python = ">=3.11"
 # Keep this list the same as requirements.txt.
 dependencies = [
     "azure-identity",
+    # arri.signin uses msal directly for the sign-out and for the test of
+    # the token store. azure-identity also needs it.
+    "msal",
     "azure-mgmt-authorization",
     "azure-mgmt-subscription",
     "reportlab",

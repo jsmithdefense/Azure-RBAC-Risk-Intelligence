@@ -66,8 +66,8 @@ def get_subscription_id() -> str:
     sub_id = os.environ.get("AZURE_SUBSCRIPTION_ID")
     if not sub_id:
         raise RuntimeError(
-            "AZURE_SUBSCRIPTION_ID is not set. Run:\n"
-            "  export AZURE_SUBSCRIPTION_ID=$(az account show --query id -o tsv)"
+            "AZURE_SUBSCRIPTION_ID is not set. Set it to the id of the Azure "
+            "subscription. The Azure portal shows the id on the Subscriptions page."
         )
     return sub_id
 

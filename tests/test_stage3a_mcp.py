@@ -670,7 +670,9 @@ def test_m3_cli_calls_pdf_with_report_path_only() -> None:
 def test_m3_cli_pdf_goes_to_reports_dir() -> None:
     run = js.run_demo(js.SUBS_ALL + "y\nN\n", llm_config=js.NO_MODEL_CONFIG, reports_outside_cwd=True)
     assert run.returncode == 0, run.detail()
-    match = re.search(r"^PDF report saved to (.+)$", run.stdout, re.MULTILINE)
+    # With piped stdin, input() prints no newline. Thus the line starts with
+    # the PDF prompt, and the regex has no ^ anchor.
+    match = re.search(r"PDF report saved to (.+)$", run.stdout, re.MULTILINE)
     assert match, "the CLI did not save a PDF\n" + run.detail()
     printed = Path(match.group(1).strip())
     pdf = printed if printed.is_absolute() else run.workdir / printed

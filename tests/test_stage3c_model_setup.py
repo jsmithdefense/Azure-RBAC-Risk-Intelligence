@@ -25,6 +25,24 @@ How the judge reads the contract
 - A4 "no request": no HTTP request to a host that is not this machine.
 - The tests answer each question of the CLI through builtins.input. Thus a
   test also knows the order of the questions.
+
+Section D (rulings on the independent review)
+- D1 and D8 "a full scan": exit code 0, the line "Report saved to", one
+  report file in the temporary reports folder, and the questions for the
+  PDF and for the remediation engine.
+- D2 "shows no part of the endpoint": the error text has none of the words
+  that only the test endpoint has. An example URL in the text is permitted.
+- D3 "the note and the AI step agree": the text after "unavailable:" is the
+  same in the note and in the line of the AI step, when line breaks are
+  ignored.
+- D3 "does not have the word remote": no word "remote" in the note. A host
+  name with that text is not in the note, because the note shows no part
+  of such an endpoint.
+- D4: the test runs the demo with the helper of the other subprocess
+  tests. It changes only where the output goes: one file for stdout and
+  stderr.
+- D6: "XYZ is in no line": the query part and the fragment are in no line
+  of the output, when the user answers n to the key question.
 """
 
 from __future__ import annotations
@@ -294,9 +312,9 @@ def test_a2_missing_settings_does_not_raise_for_a_bad_endpoint_text(url, where) 
     result = _missing(file_defaults, variables)
 
     assert isinstance(result, list)
-    assert _BASE_URL not in result, "an endpoint text is set, so LLM_BASE_URL is not missing"
-    assert _MODEL_NAME in result, "no model is set"
-    assert result == [name for name in _NAMES if name in result], f"the order or the names are wrong: {result}"
+    # Rulings B7 and D8: such an endpoint counts as not local. Thus the key
+    # is missing also.
+    assert result == [_MODEL_NAME, _API_KEY], result
 
 
 # ===========================================================================
@@ -345,11 +363,13 @@ _A3_STATES = [
         ("judgeuser", "S3cretZQ"),
     ),
     (
+        # Ruling D3: resolve_config refuses this endpoint. Thus the note is
+        # the note of a configuration that is not usable.
         "endpoint_with_an_at_outside_the_host",
         {"model": _MODEL},
         {_BASE_URL: _AT_OUTSIDE_HOST},
-        (_NOT_SET, _API_KEY, "remote"),
-        _URL_PIECES,
+        (_UNAVAILABLE,),
+        (_NOT_SET, "Set LLM_API_KEY.", "remote") + _URL_PIECES,
     ),
     ("config_file_does_not_exist", "absent", {}, (_UNAVAILABLE, _ABSENT_FILE), ()),
     ("remote_with_a_key", {}, {_BASE_URL: _REMOTE, _MODEL_NAME: _MODEL, _API_KEY: _KEY}, None, ()),
@@ -436,6 +456,7 @@ _A4_NOT_USABLE = [
     ("config_file_does_not_exist", "absent", {}, _UNAVAILABLE),
     ("no_endpoint", {"model": _MODEL}, {}, None),
     ("no_model", {"base_url": _LOCAL}, {}, _UNAVAILABLE),
+    ("remote_no_model_no_key", {"base_url": _REMOTE}, {}, _UNAVAILABLE),
     ("at_outside_the_host", {"model": _MODEL}, {_BASE_URL: _AT_OUTSIDE_HOST, _API_KEY: _KEY}, _UNAVAILABLE),
     ("bad_number", {"base_url": _LOCAL, "model": _MODEL, "max_tokens": "many"}, {}, _UNAVAILABLE),
 ]
@@ -632,3 +653,297 @@ def test_c4_cut_reply_text_names_the_file_of_the_user(env) -> None:
     text = _ask_the_model(env, reply)
 
     _assert_names_the_user_file(text, "max_tokens")
+
+
+# ===========================================================================
+# D: rulings on the independent review
+# ===========================================================================
+
+_SET_KEY = "Set LLM_API_KEY."
+# Texts that only the test endpoints of section D have.
+_D_HOST = "judgehostzq.test"
+_D_PIECES = ("judgehostzq", "4321", "v1zq", "zqextra")
+
+
+def _has_word_remote(text: str) -> bool:
+    import re
+
+    return re.search(r"\bremote\b", text) is not None
+
+
+def _assert_unavailable_note(run) -> str:
+    """The scan wrote one note, and it is the "unavailable" note. Return it."""
+    notes = _notes(run)
+    assert len(notes) == 1, f"expected one line on stderr that starts with 'Note:', found {notes}\n" + run.detail()
+    note = notes[0]
+    assert _UNAVAILABLE in note, f"the note does not have {_UNAVAILABLE!r}: {note}"
+    assert _SET_KEY not in note, f"the note tells the user to set the key: {note}"
+    assert not _has_word_remote(note), f"the note has the word 'remote': {note}"
+    # Ruling D5: the note is exactly one line. Nothing else is on stderr.
+    assert [line for line in run.err.splitlines() if line.strip()] == [note], f"stderr has more lines: {run.err!r}"
+    return note
+
+
+def _assert_full_scan_without_ai(env, session, run) -> str:
+    """The scan ran to its end, and the AI step asked nothing. Return its line."""
+    _assert_scan_ok(run)
+    reports = sorted(env.reports.glob("*.json")) if env.reports.is_dir() else []
+    assert len(reports) == 1, f"expected one report file, found {[path.name for path in reports]}"
+    lines = [line for line in run.out.splitlines() if _UNAVAILABLE in line]
+    assert len(lines) == 1, f"expected one stdout line with {_UNAVAILABLE!r}, found {lines}\n" + run.detail()
+    assert session.asked == ["subscriptions", "after_the_ai_step", "after_the_ai_step"], (
+        f"expected only the questions for the subscriptions, the PDF and the remediation engine: {session.prompts}"
+    )
+    assert _SELECTION_SCREEN not in run.out and _ENDPOINT_SCREEN not in run.out, run.detail()
+    assert env.http_hosts == [], env.http_hosts
+    return lines[0]
+
+
+# -- D1 and D8: a configuration that cannot be read ---------------------------
+
+_DEEP = 100_000
+
+
+def _unreadable_config(env, kind: str) -> None:
+    """Make ARRI_LLM_CONFIG name a thing that ARRI cannot read as a configuration."""
+    if kind == "user_that_does_not_exist":
+        value = "~nosuchuser_zq/llm.json"
+    elif kind == "very_deep_json":
+        path = env.tmp / "judge_deep_llm.json"
+        path.write_text('{"base_url": ' + "[" * _DEEP + "]" * _DEEP + "}", encoding="utf-8")
+        value = str(path)
+    elif kind == "directory":
+        path = env.tmp / "judge_llm_folder"
+        path.mkdir()
+        value = str(path)
+    elif kind == "not_json":
+        path = env.tmp / "judge_bad_llm.json"
+        path.write_text("{ this is not JSON", encoding="utf-8")
+        value = str(path)
+    elif kind == "json_list":
+        path = env.tmp / "judge_list_llm.json"
+        path.write_text(json.dumps([{"base_url": _LOCAL, "model": _MODEL}]), encoding="utf-8")
+        value = str(path)
+    else:
+        raise AssertionError(kind)
+    env.mp.setenv("ARRI_LLM_CONFIG", value)
+
+
+@pytest.mark.parametrize(
+    "kind", ["user_that_does_not_exist", "very_deep_json", "directory", "not_json", "json_list"]
+)
+def test_d1_d8_configuration_that_cannot_be_read_gives_one_note_and_a_full_scan(demo_env, capsys, kind) -> None:
+    env = demo_env
+    _unreadable_config(env, kind)
+    session = _Session(env)
+
+    run = _scan(env, capsys)
+
+    _assert_full_scan_without_ai(env, session, run)
+    _assert_unavailable_note(run)
+
+
+# -- D2: resolve_config gives LLMError for each endpoint or model that is not usable --
+
+_D2_NOT_TEXT = [123, ["http://judgehostzq.test:4321/v1zq"], True, {"url": "http://judgehostzq.test:4321/v1zq"}]
+_D2_ENDPOINTS = [
+    ("no_scheme", "judgehostzq.test:4321/v1zq", True),
+    ("no_scheme_local", "localhost:4321/v1zq", True),
+    ("other_scheme", "ftp://judgehostzq.test:4321/v1zq", True),
+    ("no_host", "http:///v1zq", False),
+    ("only_a_scheme", "https://", False),
+    ("bracket_not_closed", "http://[::1", False),
+    ("line_break", "http://judgehostzq.test:4321/v1zq\nzqextra", False),
+    ("space", "http://judgehostzq.test:4321/v1zq zqextra", False),
+    ("tab_in_the_host", "http://judge\thostzq.test:4321/v1zq", False),
+    ("control_character", "http://judgehostzq.test:4321/v1zq\x00zqextra", False),
+]
+
+
+def _resolve_error(file_defaults: dict, variables: dict) -> str:
+    """resolve_config must raise LLMError. Return the text of the error."""
+    from arri.llm_client import LLMError, resolve_config
+
+    try:
+        result = resolve_config(file_defaults, variables)
+    except LLMError as exc:
+        return str(exc)
+    except Exception as exc:  # noqa: BLE001  (the test reports the type)
+        pytest.fail(f"expected LLMError, but resolve_config raised {type(exc).__name__}: {exc}")
+    pytest.fail(f"expected LLMError, but resolve_config returned {result!r}")
+
+
+def _assert_no_endpoint_piece(text: str) -> None:
+    for piece in _D_PIECES + ("[::1", "judge\thostzq"):
+        assert piece not in text, f"the error text shows the part {piece!r} of the endpoint: {text}"
+
+
+@pytest.mark.parametrize("value", _D2_NOT_TEXT, ids=["number", "list", "true", "object"])
+@pytest.mark.parametrize("setting", ["base_url", "model"])
+def test_d2_value_in_the_file_that_is_not_text_gives_llm_error(setting, value) -> None:
+    file_defaults = {"base_url": _LOCAL, "model": _MODEL}
+    file_defaults[setting] = value
+
+    text = _resolve_error(file_defaults, {})
+
+    name = _BASE_URL if setting == "base_url" else _MODEL_NAME
+    assert name in text, f"the error text does not name {name}: {text}"
+    _assert_no_endpoint_piece(text)
+
+
+@pytest.mark.parametrize("where", ["file", "environment"])
+@pytest.mark.parametrize(
+    "url, names_the_schemes", [case[1:] for case in _D2_ENDPOINTS], ids=[case[0] for case in _D2_ENDPOINTS]
+)
+def test_d2_endpoint_that_is_not_usable_gives_llm_error(url, names_the_schemes, where) -> None:
+    file_defaults = {"model": _MODEL}
+    variables = {}
+    if where == "file":
+        file_defaults["base_url"] = url
+    else:
+        if "\x00" in url:
+            pytest.skip("a variable of the environment cannot have this character")
+        variables[_BASE_URL] = url
+
+    text = _resolve_error(file_defaults, variables)
+
+    assert _BASE_URL in text, f"the error text does not name {_BASE_URL}: {text}"
+    if names_the_schemes:
+        assert "http://" in text and "https://" in text, f"the error text does not give the two schemes: {text}"
+    _assert_no_endpoint_piece(text)
+
+
+def test_d2_scan_with_an_endpoint_that_has_no_scheme(demo_env, capsys) -> None:
+    env = demo_env
+    _configure(env, {"model": _MODEL}, **{_BASE_URL: "judgehostzq.test:4321/v1zq"})
+    session = _Session(env)
+
+    run = _scan(env, capsys)
+
+    _assert_full_scan_without_ai(env, session, run)
+    note = _assert_unavailable_note(run)
+    assert _BASE_URL in note, f"the note does not name {_BASE_URL}: {note}"
+    for piece in _D_PIECES:
+        assert piece not in run.text, f"the output shows the part {piece!r} of the endpoint\n" + run.detail()
+
+
+# -- D3 and D5: the note and the AI step agree --------------------------------
+
+# Each state: name, config file, variables. LLM_BASE_URL and LLM_MODEL are
+# not missing, and resolve_config raises LLMError.
+_D3_STATES = [
+    ("at_outside_the_host_no_key", {"model": _MODEL}, {_BASE_URL: _AT_OUTSIDE_HOST}),
+    ("at_outside_the_host_with_a_key", {"model": _MODEL}, {_BASE_URL: _AT_OUTSIDE_HOST, _API_KEY: _KEY}),
+    ("bad_number_local", {"base_url": _LOCAL, "model": _MODEL, "max_tokens": "many"}, {}),
+    ("bad_number_remote_no_key", {"base_url": _REMOTE, "model": _MODEL, "timeout_seconds": -5}, {}),
+    ("endpoint_with_a_line_break", {"base_url": "https://judgehostzq.test:4321/v1zq\nzqextra", "model": _MODEL}, {}),
+    ("model_that_is_not_text", {"base_url": _LOCAL, "model": ["judge", "model"]}, {}),
+]
+
+
+@pytest.mark.parametrize("config, variables", [s[1:] for s in _D3_STATES], ids=[s[0] for s in _D3_STATES])
+def test_d3_note_and_ai_step_agree_when_the_configuration_is_not_usable(demo_env, capsys, config, variables) -> None:
+    env = demo_env
+    _configure(env, config, **variables)
+    session = _Session(env)
+
+    run = _scan(env, capsys)
+
+    step_line = _assert_full_scan_without_ai(env, session, run)
+    note = _assert_unavailable_note(run)
+    reason = _one_line(step_line.split("unavailable:", 1)[1])
+    assert reason, f"the line of the AI step has no error text: {step_line}"
+    assert _one_line(note.split("unavailable:", 1)[1]) == reason, (
+        f"the note and the AI step give different errors:\n  note: {note}\n  step: {step_line}"
+    )
+    for piece in _URL_PIECES + _D_PIECES:
+        assert piece not in run.text, f"the output shows the part {piece!r} of the endpoint\n" + run.detail()
+
+
+# -- D4: the order in a log file ------------------------------------------------
+
+
+def test_d4_note_is_in_its_place_when_stdout_and_stderr_go_to_one_file(monkeypatch, tmp_path) -> None:
+    import subprocess
+
+    log = tmp_path / "judge_scan.log"
+    real_run = subprocess.run
+
+    def run_into_one_file(*args: Any, **kwargs: Any):
+        # Send stdout and stderr of the demo to the same open file, as
+        # `arri --demo > scan.log 2>&1` does.
+        kwargs.pop("capture_output", None)
+        with open(log, "w", encoding="utf-8") as handle:
+            result = real_run(*args, stdout=handle, stderr=subprocess.STDOUT, **kwargs)
+        return subprocess.CompletedProcess(result.args, result.returncode, log.read_text(encoding="utf-8"), "")
+
+    monkeypatch.setattr(subprocess, "run", run_into_one_file)
+    # The config file has no endpoint. Thus the scan writes the note.
+    run = sb.run_demo(sb.SCAN_INPUT, llm_config={"model": _MODEL})
+    monkeypatch.setattr(subprocess, "run", real_run)
+
+    text = run.stdout
+    assert run.returncode == 0, text[-3000:]
+    lines = text.splitlines()
+    notes = [index for index, line in enumerate(lines) if line.startswith("Note:")]
+    assert len(notes) == 1, f"expected one line that starts with 'Note:', found {len(notes)}\n" + text[:3000]
+    assert _NO_MODEL in lines[notes[0]], lines[notes[0]]
+    demo_at = next(index for index, line in enumerate(lines) if "DEMO MODE" in line)
+    subs_at = next(index for index, line in enumerate(lines) if "Available subscriptions" in line)
+    assert demo_at < notes[0], "the note comes before the DEMO MODE line in the file\n" + text[:3000]
+    assert notes[0] < subs_at, "the note comes after the list of subscriptions in the file\n" + text[:3000]
+
+
+# -- D6: no query part in the note and in the line before the key question -----
+
+_QUERY_SECRET = "ZQSECRETXYZ"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [f"?api_key={_QUERY_SECRET}", f"#{_QUERY_SECRET}", f"?api_key={_QUERY_SECRET}&zqa=1#zqfragment"],
+    ids=["query", "fragment", "query_and_fragment"],
+)
+def test_d6_note_and_key_line_show_the_endpoint_with_no_query_part(demo_env, capsys, tail) -> None:
+    env = demo_env
+    _configure(env, {}, **{_BASE_URL: _REMOTE + tail, _MODEL_NAME: _MODEL})
+    session = _Session(env, key="n")
+
+    run = _scan(env, capsys)
+
+    _assert_scan_ok(run)
+    notes = _notes(run)
+    assert len(notes) == 1, f"expected one note, found {notes}\n" + run.detail()
+    assert _REMOTE in notes[0], f"the note does not show the endpoint: {notes[0]}"
+    assert "key" in session.asked, f"the AI step did not ask {_KEY_QUESTION!r}: {session.prompts}\n" + run.detail()
+    _assert_key_line(session, run)
+    # The user answered n. Thus the endpoint screen did not come, and no
+    # line of the output has the query part or the fragment.
+    for piece in (_QUERY_SECRET, "api_key", "zqa", "zqfragment", "?", "#"):
+        assert piece not in notes[0], f"the note shows {piece!r}: {notes[0]}"
+    for piece in (_QUERY_SECRET, "api_key", "zqfragment"):
+        assert piece not in run.text, f"the output shows the part {piece!r} of the endpoint\n" + run.detail()
+    assert session.asked == ["subscriptions", "key", "after_the_ai_step", "after_the_ai_step"], session.prompts
+
+
+# -- D7: IPv4-mapped IPv6 addresses ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "host, loopback, local",
+    [
+        ("[::ffff:8.8.8.8]", False, False),
+        ("[::ffff:10.0.0.1]", False, True),
+        ("[::ffff:192.168.1.5]", False, True),
+        ("[::ffff:127.0.0.1]", True, True),
+        ("[::FFFF:8.8.4.4]", False, False),
+    ],
+    ids=["public", "private_10", "private_192_168", "loopback", "public_upper_case"],
+)
+@pytest.mark.parametrize("port", ["", ":8000"], ids=["no_port", "port"])
+def test_d7_ipv4_mapped_ipv6_address_is_judged_by_its_ipv4_address(host, loopback, local, port) -> None:
+    from arri.llm_client import LLMConfig
+
+    cfg = LLMConfig(base_url=f"http://{host}{port}/v1", model=_MODEL)
+    assert cfg.is_loopback is loopback, f"{host}: is_loopback={cfg.is_loopback}"
+    assert cfg.is_local is local, f"{host}: is_local={cfg.is_local}"

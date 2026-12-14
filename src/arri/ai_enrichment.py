@@ -37,6 +37,7 @@ from .llm_client import (
     endpoint_for_message,
     missing_settings,
     resolve_config,
+    usable_base_url,
 )
 
 
@@ -137,11 +138,14 @@ def model_setup_note() -> str | None:
     The note is one line that starts with "Note:". It is None when nothing
     is missing and the configuration is usable. These are the notes:
     - No endpoint: the note says that no AI model is configured.
+    - An endpoint is set and it is not usable (usable_base_url raises
+      LLMError): "AI enrichment unavailable" and the text of that error,
+      with or without a model.
     - An endpoint and a model are set, but the configuration is not usable
-      (resolve_config raises LLMError): "AI enrichment unavailable" and the
-      text of that error. The AI step prints the same error text.
+      (resolve_config raises LLMError): the same note with that error.
     - A setting is missing: the note names only the settings that are
       missing.
+    The AI step prints the same error text as an "unavailable" note.
     - Each other error: "AI enrichment unavailable" and the error text.
 
     The function never raises an Exception, because the note must never
@@ -159,14 +163,13 @@ def _model_setup_note() -> str | None:
     """Make the note of model_setup_note. This function can raise."""
     env = dict(os.environ)
     file_defaults = load_llm_defaults()
+    # The AI step does the same examinations in the same order. Thus the
+    # note and the AI step give the same error. model_setup_note makes the
+    # "unavailable" note from an LLMError of these two calls.
+    endpoint_is_set = bool(usable_base_url(file_defaults, env))
     missing = missing_settings(file_defaults, env)
-    if "LLM_BASE_URL" not in missing and "LLM_MODEL" not in missing:
-        # The AI step makes the same configuration. Thus the note and the
-        # AI step give the same error.
-        try:
-            resolve_config(file_defaults, env)
-        except LLMError as exc:
-            return f"Note: AI enrichment unavailable: {_error_line(exc)}"
+    if endpoint_is_set and "LLM_MODEL" not in missing:
+        resolve_config(file_defaults, env)
     if not missing:
         return None
     if "LLM_BASE_URL" in missing:
@@ -219,7 +222,7 @@ def run_ai_enrichment(
     env = dict(os.environ)
     try:
         file_defaults = load_llm_defaults()
-        cfg = resolve_config(file_defaults, env) if configured_base_url(file_defaults, env) else None
+        cfg = resolve_config(file_defaults, env) if usable_base_url(file_defaults, env) else None
         # missing_settings also makes the note at the start of a scan. Thus
         # the note and the question about the key agree.
         ask_about_key = cfg is not None and "LLM_API_KEY" in missing_settings(file_defaults, env)

@@ -281,6 +281,65 @@ def _config_number(
     return number
 
 
+def usable_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str:
+    """
+    Return the endpoint URL in the form that the client uses, or "" when no
+    endpoint is set. Raise LLMError when an endpoint is set and is not
+    usable.
+
+    resolve_config uses this function. The note at the start of a scan uses
+    it also. Thus the two give the same error for the same endpoint, with
+    or without a model. The function examines the type of the value before
+    it makes a text from it. The rules are in the docstring of
+    resolve_config. The messages show no part of the endpoint.
+    """
+    where_url = "The endpoint URL (LLM_BASE_URL, or base_url in the AI model configuration)"
+    if not isinstance(env.get("LLM_BASE_URL") or file_defaults.get("base_url") or "", str):
+        raise LLMError(
+            "The value of 'base_url' in the AI model configuration must be text. "
+            "Set LLM_BASE_URL, or correct base_url in the file that "
+            "ARRI_LLM_CONFIG names."
+        )
+    base_url = configured_base_url(file_defaults, env)
+    if not base_url:
+        return ""
+    if _has_space_or_control(base_url):
+        raise LLMError(
+            f"{where_url} has a white-space character or a control character. "
+            "Remove that character. This message does not show the URL."
+        )
+    base_url = without_user_info(base_url)
+
+    if "@" in base_url:
+        raise LLMError(
+            "The endpoint URL (LLM_BASE_URL, or base_url in the AI model "
+            "configuration) has an @ outside its host part. A password in the "
+            "URL is not used and must be removed: ARRI sends only the key from "
+            "LLM_API_KEY. If a part of the path needs an @, write it as %40. "
+            "This message does not show the URL, because it can hold a password."
+        )
+    if not base_url.lower().startswith(("http://", "https://")):
+        raise LLMError(
+            f"{where_url} must start with http:// or https://. For example, "
+            "use http://localhost:11434/v1 for Ollama. This message does not "
+            "show the URL."
+        )
+    try:
+        parts = urllib.parse.urlsplit(base_url)
+        # The read of a port that is not a number raises ValueError.
+        _ = parts.port
+        readable = bool(parts.hostname)
+    except ValueError:
+        readable = False
+    if not readable:
+        raise LLMError(
+            f"{where_url} is not a correct URL. It has no host, or a part of "
+            "it cannot be read. For example, use http://localhost:11434/v1 "
+            "for Ollama. This message does not show the URL."
+        )
+    return base_url
+
+
 def resolve_config(
     file_defaults: dict[str, Any],
     env: dict[str, str],
@@ -313,13 +372,17 @@ def resolve_config(
     part, and the password would stay in the URL. The message for such a URL
     shows no part of the URL. A percent-encoded ``%40`` is not that
     character.
+
+    The endpoint is examined first (see usable_base_url). Thus an endpoint
+    that is not usable gives its error also when no model is set.
     """
-    where_url = "The endpoint URL (LLM_BASE_URL, or base_url in the AI model configuration)"
-    if not isinstance(env.get("LLM_BASE_URL") or file_defaults.get("base_url") or "", str):
+    base_url = usable_base_url(file_defaults, env)
+    if not base_url:
         raise LLMError(
-            "The value of 'base_url' in the AI model configuration must be text. "
-            "Set LLM_BASE_URL, or correct base_url in the file that "
-            "ARRI_LLM_CONFIG names."
+            "No LLM endpoint is configured. Set LLM_BASE_URL, or add base_url to "
+            "the file that ARRI_LLM_CONFIG names. For example, use "
+            "https://openrouter.ai/api/v1 for OpenRouter, or "
+            "http://localhost:11434/v1 for Ollama."
         )
     model = model_override or env.get("LLM_MODEL") or file_defaults.get("model") or ""
     if not isinstance(model, str):
@@ -328,50 +391,6 @@ def resolve_config(
             "Set LLM_MODEL, or correct model in the file that ARRI_LLM_CONFIG names."
         )
     model = model.strip()
-
-    base_url = configured_base_url(file_defaults, env)
-    if _has_space_or_control(base_url):
-        raise LLMError(
-            f"{where_url} has a white-space character or a control character. "
-            "Remove that character. This message does not show the URL."
-        )
-    base_url = without_user_info(base_url)
-
-    if "@" in base_url:
-        raise LLMError(
-            "The endpoint URL (LLM_BASE_URL, or base_url in the AI model "
-            "configuration) has an @ outside its host part. A password in the "
-            "URL is not used and must be removed: ARRI sends only the key from "
-            "LLM_API_KEY. If a part of the path needs an @, write it as %40. "
-            "This message does not show the URL, because it can hold a password."
-        )
-
-    if not base_url:
-        raise LLMError(
-            "No LLM endpoint is configured. Set LLM_BASE_URL, or add base_url to "
-            "the file that ARRI_LLM_CONFIG names. For example, use "
-            "https://openrouter.ai/api/v1 for OpenRouter, or "
-            "http://localhost:11434/v1 for Ollama."
-        )
-    if not base_url.lower().startswith(("http://", "https://")):
-        raise LLMError(
-            f"{where_url} must start with http:// or https://. For example, "
-            "use http://localhost:11434/v1 for Ollama. This message does not "
-            "show the URL."
-        )
-    try:
-        parts = urllib.parse.urlsplit(base_url)
-        # The read of a port that is not a number raises ValueError.
-        _ = parts.port
-        readable = bool(parts.hostname)
-    except ValueError:
-        readable = False
-    if not readable:
-        raise LLMError(
-            f"{where_url} is not a correct URL. It has no host, or a part of "
-            "it cannot be read. For example, use http://localhost:11434/v1 "
-            "for Ollama. This message does not show the URL."
-        )
     if not model:
         raise LLMError(
             "No model is configured. Set LLM_MODEL, or add model to the file "

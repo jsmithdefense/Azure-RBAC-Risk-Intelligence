@@ -1,6 +1,6 @@
 """
-This is the MCP server. It gives Azure RBAC risk analysis as three tools. The
-tools only read data.
+This is the MCP server. It gives Azure RBAC risk analysis as five tools, one
+resource and one prompt. No tool changes Azure.
 
 The server uses fastmcp 4.0.5. It does not use the official `mcp` SDK 2.2.0
 directly. There are three reasons:
@@ -12,9 +12,20 @@ directly. There are three reasons:
 3. `Context.elicit` is available. Version 1.1 needs it for the remediation tool,
    because that tool must ask the user to agree.
 
-These tools only read. That is intentional. No tool changes Azure. Version 1.1
-will add a remediation tool, but only with a step that asks the user to agree,
-and with limits.
+No tool changes Azure. That is intentional. The server does not import the
+remediation engine, and it never builds an AuthorizationManagementClient. Three
+tools write local files only:
+- azure_rbac_analyze saves a report file. It uses the same writer as the CLI.
+- azure_rbac_enrich sends report data to the configured AI model, and writes
+  the result into the report file. It makes no model call when dry_run is
+  true (the default).
+- azure_rbac_export_pdf makes a PDF from a report file.
+The files go to ARRI_REPORTS_DIR, or to reports/ in the working directory.
+A report_id names one report file. The engine accepts only the exact report
+id form. Thus a client cannot use it to open a different file.
+
+The prompt remediation_plan gives the AI instructions and the data of a
+report to the client's own model. It makes no model call.
 
 The server sends the list of classifications in three places: the server
 instructions, the description of each tool, and the resource
@@ -27,18 +38,25 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
+import re
+from pathlib import Path
 from typing import Annotated, Any, Optional
 
 from fastmcp import Context, FastMCP
+from fastmcp.exceptions import PromptError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from . import engine
 from .analysis_api import explain_role as _explain_role
 from .analysis_api import get_high_risk_principals as _get_high_risk_principals
 from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
-from .config_loader import load_risk_config
+from .config_loader import load_llm_defaults, load_risk_config
+from .llm_client import LLMConfig, LLMError, configured_base_url, resolve_config
+from .pdf_report import generate_pdf_report
 from .risk_model import CAPABILITY_BUCKETS
 
 # The server puts this text in the instructions and in each tool description.
@@ -51,23 +69,56 @@ _VOCABULARY_NOTE = (
     "you need a role's classification."
 )
 
-# Each tool declares these hints. The tools only read, so they are not
-# destructive. They read Azure, an outside system, so the world is open.
+# Each tool declares these hints. No tool is destructive, because no tool
+# changes Azure or deletes a file. A tool that reads Azure or calls the AI
+# model uses an outside system, so its world is open.
 _READ_ONLY_TOOL = ToolAnnotations(
     readOnlyHint=True,
     destructiveHint=False,
     openWorldHint=True,
 )
 
+# azure_rbac_analyze reads Azure and writes a local report file.
+_ANALYZE_TOOL = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    openWorldHint=True,
+)
+
+# azure_rbac_enrich sends data to the model and changes the report file. Two
+# calls give two different model answers, so it is not idempotent.
+_ENRICH_TOOL = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    idempotentHint=False,
+    openWorldHint=True,
+)
+
+# azure_rbac_export_pdf reads a local file and writes a local file only.
+_EXPORT_TOOL = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    openWorldHint=False,
+)
+
+# This variable limits the number of principals in one azure_rbac_enrich
+# call. Not set means no limit.
+MAX_PRINCIPALS_ENV = "ARRI_MCP_MAX_PRINCIPALS"
+
 mcp = FastMCP(
     name="arri",
     instructions=(
-        "Read-only Azure RBAC risk analysis. Enumerates role assignments, "
-        "classifies roles by what their permissions actually allow, and scores "
-        "principals by cumulative privilege across subscriptions. "
+        "Azure RBAC risk analysis. Enumerates role assignments, classifies "
+        "roles by what their permissions actually allow, and scores principals "
+        "by cumulative privilege across subscriptions. "
         "Use azure_rbac_get_high_risk for 'who is riskiest', azure_rbac_analyze "
-        "for a full tenant picture, and azure_rbac_explain_role to understand a "
-        "single role. These tools never modify Azure; they only read.\n\n"
+        "for a full tenant picture (it saves a local report and returns its "
+        "report_id), and azure_rbac_explain_role to understand a single role. "
+        "With a report_id, azure_rbac_enrich adds AI summaries (call it with "
+        "dry_run=true first and show the plan to the user), "
+        "azure_rbac_export_pdf makes a PDF, and the remediation_plan prompt "
+        "gives the data to your own model. These tools never modify Azure; "
+        "they only read it and write local report files.\n\n"
         + _VOCABULARY_NOTE
     ),
 )
@@ -155,11 +206,15 @@ def _progress_reporter(ctx: Context):
 
 @mcp.tool(
     name="azure_rbac_analyze",
-    annotations=_READ_ONLY_TOOL,
+    annotations=_ANALYZE_TOOL,
     description=(
-        "Run a full read-only RBAC risk analysis across Azure subscriptions. "
-        "Returns tenant summary, per-subscription risk ranking, role "
-        "classifications, and ranked principals. Takes 30-120 seconds. "
+        "Run a full RBAC risk analysis across Azure subscriptions. It only "
+        "reads Azure. Returns tenant summary, per-subscription risk ranking, "
+        "role classifications, and ranked principals. It also saves a local "
+        "report file with the returned principals and returns its report_id "
+        "and report_path. Use the report_id with azure_rbac_enrich, "
+        "azure_rbac_export_pdf and the remediation_plan prompt. Takes 30-120 "
+        "seconds. "
         + _VOCABULARY_NOTE
     ),
 )
@@ -178,7 +233,7 @@ async def azure_rbac_analyze(
         Field(description="Resolve principal ids to display names via Microsoft Graph. Slower but far more readable."),
     ] = True,
 ) -> dict[str, Any]:
-    """Full RBAC analysis. Read-only."""
+    """Full RBAC analysis. Read Azure, and save a local report file."""
     await ctx.info("Starting Azure RBAC analysis")
 
     result = await asyncio.to_thread(
@@ -187,12 +242,13 @@ async def azure_rbac_analyze(
         top_n=top_n,
         resolve_names=resolve_names,
         progress=_progress_reporter(ctx),
+        save_report=True,
     )
 
     summary = result["summary"]
     await ctx.info(
         f"Analyzed {summary['subscriptions_analyzed']} subscription(s), "
-        f"{summary['total_assignments']} assignments"
+        f"{summary['total_assignments']} assignments. Report: {result['report_id']}"
     )
     return result
 
@@ -264,6 +320,197 @@ async def azure_rbac_explain_role(
     )
 
 
+def _report_path(report_id: str) -> Path:
+    """Give the report file for a report_id. Change each error to a ToolError."""
+    try:
+        return engine.report_path_for(report_id)
+    except (ValueError, FileNotFoundError) as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _model_config() -> LLMConfig:
+    """
+    Find the AI model configuration. Use the same rule as the CLI.
+
+    If no endpoint is configured, raise a ToolError that starts with "No AI
+    model is configured".
+    """
+    env = dict(os.environ)
+    try:
+        file_defaults = load_llm_defaults()
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"The AI model configuration cannot be read: {exc}") from exc
+
+    if not configured_base_url(file_defaults, env):
+        raise ToolError(
+            "No AI model is configured. Set LLM_BASE_URL and LLM_MODEL in the "
+            "environment of the MCP server, or set base_url and model in the "
+            "file that ARRI_LLM_CONFIG names. For a local Ollama server, use "
+            "LLM_BASE_URL=http://localhost:11434/v1."
+        )
+
+    try:
+        return resolve_config(file_defaults, env)
+    except LLMError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _max_principals() -> Optional[int]:
+    """
+    Read ARRI_MCP_MAX_PRINCIPALS. Return None when it is not set.
+
+    An empty value is the same as not set. A value that is not a positive
+    integer raises a ToolError that names the variable.
+    """
+    raw = os.environ.get(MAX_PRINCIPALS_ENV)
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip()
+    if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+        raise ToolError(f"{MAX_PRINCIPALS_ENV} must be a positive integer. Its value is {raw!r}.")
+    return int(value)
+
+
+def _enrich(report_id: str, principal_ids: Optional[list[str]], dry_run: bool) -> dict[str, Any]:
+    """
+    Do the checks, then give the plan or run the AI step.
+
+    Each check comes before the first model call. Thus a bad argument or a
+    bad setting never sends data to the model.
+    """
+    path = _report_path(report_id)
+    cfg = _model_config()
+    limit = _max_principals()
+
+    report = engine.load_report(path)
+    try:
+        selected = engine.select_principals(report, principal_ids)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    if limit is not None and len(selected) > limit:
+        raise ToolError(
+            f"{len(selected)} principals are selected, but {MAX_PRINCIPALS_ENV} "
+            f"allows {limit}. Give fewer principal_ids."
+        )
+
+    if dry_run:
+        plan = engine.enrichment_plan(report, principal_ids, cfg)
+        return {**plan, "dry_run": True, "report_id": report_id}
+
+    result = engine.enrich_report(path, principal_ids, cfg)
+    return {**result, "report_id": report_id}
+
+
+@mcp.tool(
+    name="azure_rbac_enrich",
+    annotations=_ENRICH_TOOL,
+    description=(
+        "Add AI capability summaries and remediation actions to the principals "
+        "of a saved report (report_id from azure_rbac_analyze). This sends "
+        "principal names, role names and scope paths to the configured AI "
+        "model endpoint. Always call it first with dry_run=true (the default): "
+        "that makes no model call and returns the endpoint, whether the data "
+        "leaves the machine, the selected principals and the estimated cost. "
+        "Show that result to the user, and call it with dry_run=false only "
+        "after the user agrees. dry_run=false writes the results into the "
+        "report file and returns them. It never changes Azure. The server "
+        f"setting {MAX_PRINCIPALS_ENV} can limit the number of principals in "
+        "one call."
+    ),
+)
+async def azure_rbac_enrich(
+    report_id: Annotated[
+        str,
+        Field(description="Report id from azure_rbac_analyze, for example rbac_risk_20260101_120000."),
+    ],
+    principal_ids: Annotated[
+        Optional[list[str]],
+        Field(description="Principal ids from the report. Omit to select every principal in the report."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        Field(description="True (default): return the plan and make no model call. False: call the model and update the report."),
+    ] = True,
+) -> dict[str, Any]:
+    """Plan or run the AI step for a saved report. Never changes Azure."""
+    return await asyncio.to_thread(_enrich, report_id, principal_ids, dry_run)
+
+
+def _export_pdf(report_id: str) -> dict[str, Any]:
+    """Make the PDF of one report. Return the report id and the PDF path."""
+    path = _report_path(report_id)
+    pdf_path = generate_pdf_report(str(path))
+    return {"report_id": report_id, "pdf_path": str(Path(pdf_path).resolve())}
+
+
+@mcp.tool(
+    name="azure_rbac_export_pdf",
+    annotations=_EXPORT_TOOL,
+    description=(
+        "Make a PDF of a saved report (report_id from azure_rbac_analyze). "
+        "The PDF goes next to the report file. It reads only the report file "
+        "and makes no Azure or model call. Returns report_id and pdf_path."
+    ),
+)
+async def azure_rbac_export_pdf(
+    report_id: Annotated[
+        str,
+        Field(description="Report id from azure_rbac_analyze, for example rbac_risk_20260101_120000."),
+    ],
+) -> dict[str, Any]:
+    """Make a PDF from a saved report. Writes a local file only."""
+    return await asyncio.to_thread(_export_pdf, report_id)
+
+
+@mcp.prompt(
+    name="remediation_plan",
+    description=(
+        "Give the ARRI AI instructions and the data of a saved report to your "
+        "own model, so that it makes a remediation plan. It makes no model "
+        "call and writes no file. Omit principal_id to include every "
+        "principal in the report."
+    ),
+)
+def remediation_plan(
+    report_id: Annotated[
+        str,
+        Field(description="Report id from azure_rbac_analyze."),
+    ],
+    principal_id: Annotated[
+        Optional[str],
+        Field(description="One principal id from the report. Omit for every principal."),
+    ] = None,
+) -> str:
+    """
+    Make the prompt text: the system prompt of the AI step, then the payload
+    of each chosen principal. The payload is the same JSON that the AI step
+    sends to the model.
+    """
+    try:
+        report = engine.load_report(engine.report_path_for(report_id))
+        selected = engine.select_principals(report, None if principal_id is None else [principal_id])
+    except (ValueError, FileNotFoundError) as exc:
+        raise PromptError(str(exc)) from exc
+
+    sub_id_to_name = engine.subscription_names(report)
+    lines = [
+        "Make a remediation plan for the Azure principals below. Use these "
+        "instructions. Do the task one time for each principal, and give one "
+        "JSON object for each principal. Do not change Azure. Show the plan "
+        "to the user. The user decides which steps to do.",
+        "",
+        "Instructions:",
+        "",
+        engine.SYSTEM_PROMPT,
+    ]
+    total = len(selected)
+    for idx, principal in enumerate(selected, 1):
+        payload = engine.build_principal_payload(principal, sub_id_to_name)
+        lines += ["", f"Principal {idx} of {total}:", json.dumps(payload, ensure_ascii=True, indent=2)]
+    return "\n".join(lines)
+
+
 def main() -> None:
     """
     Run the server over stdio, the standard transport for a local MCP server.
@@ -274,7 +521,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         prog="arri-mcp",
         description=(
-            "ARRI MCP server. It speaks MCP over stdio. The tools only read. "
+            "ARRI MCP server. It speaks MCP over stdio. No tool changes Azure. "
+            "Reports go to ARRI_REPORTS_DIR (default: ./reports). "
             "Set ARRI_DEMO=1 to use the demo tenant. Then the tools make no "
             "Azure call."
         ),

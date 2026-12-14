@@ -86,6 +86,8 @@ Rules:
 - Give 3 to 5 recommended_actions.
 - Steps must be Azure-native and specific: exact portal paths such as Subscription > Access control (IAM), az CLI commands, or Microsoft Entra PIM workflows. Reference the actual role names, scopes, subscription names, and principal name from the input.
 - Prefer least-privilege fixes: PIM eligible assignments, narrower scope, dedicated admin groups, just-in-time access.
+- PIM eligible assignments are not possible for service principals or managed identities. They cannot do the activation steps. If principal_type is "ServicePrincipal" or "ManagedIdentity", never use "convert_to_pim_eligible" and never recommend PIM eligibility. Recommend removal, a narrower role, or a narrower scope instead.
+- PIM eligible assignments need a Microsoft Entra ID P2 or Microsoft Entra ID Governance license. Say so when you recommend one.
 - Produce one remediation_actions entry per recommended action whose type can be mapped.
 - Use action_type "remove_role_assignment" to remove a permanent assignment, "convert_to_pim_eligible" to make an assignment PIM eligible, and "manual_review_required" for anything else.
 - For "manual_review_required", omit "parameters" and "validation" and include a top-level "description" with plain instructions instead.
@@ -269,6 +271,60 @@ def _normalize_action(action: Any) -> dict[str, Any] | None:
     }
 
 
+# Learn: "you can't create eligible role assignments for applications, service
+# principals, or managed identities". Azure gives a managed identity the
+# principal type ServicePrincipal. The type ManagedIdentity is also here,
+# because the principal modifiers in config/risk_weights.json name it.
+# Source: https://learn.microsoft.com/azure/role-based-access-control/pim-integration
+PIM_SOURCE = "https://learn.microsoft.com/azure/role-based-access-control/pim-integration"
+_NO_PIM_PRINCIPAL_TYPES = frozenset({"ServicePrincipal", "ManagedIdentity"})
+PIM_LICENSE_REQUIREMENT = "Microsoft Entra ID P2 or Microsoft Entra ID Governance license"
+_NO_PIM_DESCRIPTION = (
+    "PIM eligible assignments cannot be created for service principals or managed "
+    "identities, because they cannot do the activation steps. Remove the "
+    "assignment, or give a narrower role or a narrower scope. Source: " + PIM_SOURCE
+)
+
+
+def sanitize_remediation_actions(actions: list, principal_type: str) -> list[dict]:
+    """
+    Correct the PIM advice of the model before the tool keeps it.
+
+    - A non-dict item is removed.
+    - For a service principal or a managed identity, each
+      convert_to_pim_eligible action becomes manual_review_required. The
+      description tells that eligible assignments are not possible.
+    - For other principal types, a convert_to_pim_eligible action stays. It
+      gets "requires" with the license that PIM needs.
+    - All other actions stay as they are.
+    """
+    out: list[dict] = []
+    for action in actions or []:
+        if not isinstance(action, dict):
+            continue
+
+        if action.get("action_type") != "convert_to_pim_eligible":
+            out.append(action)
+            continue
+
+        if principal_type in _NO_PIM_PRINCIPAL_TYPES:
+            # A manual_review_required action has no parameters and no
+            # validation. See SYSTEM_PROMPT.
+            changed = {
+                k: v for k, v in action.items() if k not in ("parameters", "validation")
+            }
+            changed["action_type"] = "manual_review_required"
+            changed["description"] = _NO_PIM_DESCRIPTION
+            out.append(changed)
+            continue
+
+        kept = dict(action)
+        kept["requires"] = PIM_LICENSE_REQUIREMENT
+        out.append(kept)
+
+    return out
+
+
 def _render_summary_text(data: dict[str, Any]) -> str:
     """
     Make the report text from the JSON that the model sends.
@@ -395,6 +451,7 @@ def run_ai_enrichment(
         summary_text = _render_summary_text(data)
         actions = data.get("remediation_actions")
         actions = actions if isinstance(actions, list) else []
+        actions = sanitize_remediation_actions(actions, principal.principal_type)
 
         enrichment[(principal.principal_id, principal.principal_type)] = (summary_text, actions)
 

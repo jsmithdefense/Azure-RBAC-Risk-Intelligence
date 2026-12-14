@@ -2,9 +2,10 @@
   "role_weights": {
     "privilege_escalation": 50,
     "resource_control_broad": 35,
+    "credential_access": 35,
     "resource_control_narrow": 20,
-    "data_access": 40,
-    "security_visibility": 15,
+    "data_write": 30,
+    "data_read": 25,
     "read_only": 5,
     "custom_or_unknown": 12
   },
@@ -21,8 +22,13 @@
     "Unknown": 0
   },
   "severity_thresholds": {
-    "critical": 80,
+    "critical": 75,
     "high": 60,
     "medium": 40
+  },
+  "cumulative_severity_thresholds": {
+    "critical": 150,
+    "high": 120,
+    "medium": 80
   }
 }

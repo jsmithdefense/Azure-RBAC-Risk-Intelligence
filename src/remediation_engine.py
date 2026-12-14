@@ -134,6 +134,11 @@ def _execute_action(action: dict[str, Any], credential: Any) -> dict[str, Any]:
             "  PIM conversion requires manual execution via Azure Portal"
             " — instructions have been logged."
         )
+        print(
+            "  PIM needs a Microsoft Entra ID P2 or Microsoft Entra ID Governance"
+            " license. Eligible assignments are not possible for service"
+            " principals or managed identities."
+        )
         print("  Steps:")
         print("    1. Open Azure Portal > Microsoft Entra ID > Privileged Identity Management")
         print("    2. Select 'Azure resources' and navigate to the target subscription/scope")

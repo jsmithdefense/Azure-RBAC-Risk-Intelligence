@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict
+from typing import Dict, Optional
 
 from .config_loader import RiskConfig
 from .models import RoleAssignmentRecord
@@ -26,21 +26,40 @@ CAPABILITY_BUCKETS: dict[str, str] = {
         "class of assignment."
     ),
     "resource_control_broad": (
-        "Can create, modify, and delete infrastructure across three or more "
-        "Azure service families. Broad blast radius if the identity is "
-        "compromised."
+        "Can create, modify, or delete resources of all types: the role keeps "
+        "'*', '*/write' or '*/delete' after its notActions, but cannot assign "
+        "roles. Microsoft lists these actions as privileged administrator "
+        "access. Broad blast radius if the identity is compromised."
+    ),
+    # Weight 35, the same as resource_control_broad. This is tool judgment.
+    # Two Microsoft sources rank this access high:
+    # - Microsoft Security Exposure Management, predefined classification
+    #   "Identity with Privileged Role" (criticality High). Its description
+    #   names "read access to storage accounts and keyvaults".
+    #   https://learn.microsoft.com/security-exposure-management/predefined-classification-rules-and-levels
+    # - Microsoft cloud security benchmark v2, IM-8 "Restrict the exposure of
+    #   credentials and secrets".
+    #   https://learn.microsoft.com/security/benchmark/azure/mcsb-v2-identity-management
+    "credential_access": (
+        "Can get or reset a credential or a secret: a key, a SAS, a token, a "
+        "connection string, an admin credential or a secret value. A "
+        "credential or a secret is a key to other resources. With it, a "
+        "caller can get access that the role itself does not show. Microsoft "
+        "Learn documents each operation that this classification counts."
     ),
     "resource_control_narrow": (
-        "Can create, modify, and delete resources within a limited set of Azure "
-        "service families. Real write power, but scoped to a service domain."
+        "Can create, modify, or delete some resource types, but not all types. "
+        "Real write power, but scoped to the providers or resource types in "
+        "the role."
     ),
-    "data_access": (
-        "Can read or extract stored data through the data plane, not just "
-        "resource metadata. Relevant to data exfiltration risk."
+    "data_write": (
+        "Can change or delete stored data through the data plane, not just "
+        "resource metadata. Relevant to data tampering, destruction and "
+        "exfiltration risk."
     ),
-    "security_visibility": (
-        "Can view security or monitoring telemetry. Read-only, but reveals "
-        "detection coverage and alerting posture."
+    "data_read": (
+        "Can read stored data through the data plane, but cannot change it. "
+        "Relevant to data exfiltration risk."
     ),
     "read_only": (
         "Limited to metadata inspection. Cannot change resources or access "
@@ -87,23 +106,52 @@ def score_assignment(record: RoleAssignmentRecord, cfg: RiskConfig) -> int:
     return int(role_weight + scope_weight + principal_mod)
 
 
-def severity_from_score(score: int, cfg: RiskConfig) -> str:
+SEVERITY_ORDER = ("Low", "Medium", "High", "Critical")
+
+
+def _severity(score: int, thresholds: Dict[str, int]) -> str:
     """
-    Converts a numeric score into a severity label based on thresholds.
+    Converts a numeric score into a severity label.
 
     Thresholds are minimum scores.
     """
-    crit = cfg.severity_thresholds.get("critical", 80)
-    high = cfg.severity_thresholds.get("high", 60)
-    med = cfg.severity_thresholds.get("medium", 40)
-
-    if score >= crit:
+    if score >= thresholds["critical"]:
         return "Critical"
-    if score >= high:
+    if score >= thresholds["high"]:
         return "High"
-    if score >= med:
+    if score >= thresholds["medium"]:
         return "Medium"
     return "Low"
+
+
+def severity_from_score(score: int, cfg: RiskConfig) -> str:
+    """
+    Converts the score of ONE assignment into a severity label.
+
+    Use severity_thresholds. Do not use this function for the cumulative
+    score of a principal. Use cumulative_severity() for that.
+    """
+    return _severity(score, cfg.severity_thresholds)
+
+
+def cumulative_severity(
+    cumulative_score: int,
+    highest_severity: str,
+    cfg: RiskConfig,
+) -> str:
+    """
+    Converts the cumulative score of a principal into a severity label.
+
+    The cumulative score is a sum of many assignments. Thus it has its own,
+    higher thresholds (cumulative_severity_thresholds). Before, the
+    thresholds for one assignment applied to the sum, and several small
+    assignments added up to Critical.
+
+    The result is never lower than the severity of the worst single
+    assignment. A principal with one Critical assignment is Critical.
+    """
+    by_sum = _severity(cumulative_score, cfg.cumulative_severity_thresholds)
+    return max(by_sum, highest_severity, key=SEVERITY_ORDER.index)
 
 
 @dataclass(frozen=True)
@@ -113,6 +161,13 @@ class ScoredAssignment:
     severity: str
     bucket: str
     triggering_action: str
+    # Where the bucket comes from. See explain_role_basis in
+    # role_taxonomy_generator. The defaults are for a role without a
+    # definition: the bucket then comes from the taxonomy file, and that is
+    # tool judgment.
+    basis: str = "tool_judgment"
+    source: Optional[str] = None
+    classification_source: str = "taxonomy_file"
 
 
 @dataclass(frozen=True)
@@ -134,6 +189,7 @@ def score_records(records: list[RoleAssignmentRecord], cfg: RiskConfig) -> list[
     for r in records:
         bucket = classify_role(r.role_name, cfg)
         s = score_assignment(r, cfg)
+        in_taxonomy = r.role_name in cfg.role_taxonomy
 
         out.append(
             ScoredAssignment(
@@ -142,6 +198,7 @@ def score_records(records: list[RoleAssignmentRecord], cfg: RiskConfig) -> list[
                 severity=severity_from_score(s, cfg),
                 bucket=bucket,
                 triggering_action="",
+                classification_source="taxonomy_file" if in_taxonomy else "unknown",
             )
         )
 
@@ -171,14 +228,14 @@ def summarize_principal_risk(
         assignments.sort(key=lambda x: x.score, reverse=True)
         highest = assignments[0]
         cumulative_score = sum(a.score for a in assignments)
-        cumulative_severity = severity_from_score(cumulative_score, cfg)
+        principal_severity = cumulative_severity(cumulative_score, highest.severity, cfg)
 
         summaries.append(
             PrincipalRiskSummary(
                 principal_id=principal_id,
                 principal_type=principal_type,
                 cumulative_score=cumulative_score,
-                cumulative_severity=cumulative_severity,
+                cumulative_severity=principal_severity,
                 highest_assignment=highest,
                 risky_assignments=assignments,
             )

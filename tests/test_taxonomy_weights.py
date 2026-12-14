@@ -68,6 +68,37 @@ def test_data_buckets_are_split() -> None:
     )
 
 
+def test_security_visibility_is_removed() -> None:
+    # Contract rule 8: the bucket is removed everywhere.
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    assert "security_visibility" not in CAPABILITY_BUCKETS
+    assert "security_visibility" not in load_risk_config().role_weights
+    raw = json.loads((root / "config" / "risk_weights.json").read_text(encoding="utf-8"))
+    assert "security_visibility" not in raw["role_weights"]
+    taxonomy = json.loads((root / "config" / "role_taxonomy.json").read_text(encoding="utf-8"))
+    assert "security_visibility" not in json.dumps(taxonomy), (
+        "config/role_taxonomy.json still names security_visibility"
+    )
+
+
+def test_weights_are_unchanged() -> None:
+    # Contract rule 8: the remaining weights do not change.
+    expected = {
+        "privilege_escalation": 50,
+        "resource_control_broad": 35,
+        "data_write": 30,
+        "data_read": 25,
+        "resource_control_narrow": 20,
+        "custom_or_unknown": 12,
+        "read_only": 5,
+    }
+    got = dict(load_risk_config().role_weights)
+    assert got == expected, f"weights must be {expected}, got {got}"
+
+
 def test_unknown_scores_above_read_only() -> None:
     # An unread role must still appear. If it scores the same as read_only, a
     # person will not examine it.
@@ -99,6 +130,8 @@ if __name__ == "__main__":
     test_every_classification_has_a_weight()
     test_unknown_scores_below_every_known_write_classification()
     test_data_buckets_are_split()
+    test_security_visibility_is_removed()
+    test_weights_are_unchanged()
     test_unknown_scores_above_read_only()
     test_privilege_escalation_is_the_highest()
     test_read_only_is_the_lowest()

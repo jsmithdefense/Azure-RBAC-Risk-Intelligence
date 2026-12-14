@@ -173,16 +173,15 @@ def test_e_reader_with_support_stays_read_style() -> None:
     # Log Analytics Reader and Monitoring Reader hold */read + Support/*.
     for name in ("Monitoring Reader", "Log Analytics Reader"):
         got = _bucket(name)
-        assert got in ("read_only", "security_visibility"), (
-            f"{name} holds Microsoft.Support/* but must stay read_only or "
-            f"security_visibility, got {got}"
+        assert got == "read_only", (
+            f"{name} holds Microsoft.Support/* but must be read_only "
+            f"(security_visibility is removed), got {got}"
         )
     synthetic = classify_role_definition(
         _synthetic(actions=["*/read", "Microsoft.Support/*"])
     )
-    assert synthetic in ("read_only", "security_visibility"), (
-        f"actions ['*/read','Microsoft.Support/*'] must stay read_only or "
-        f"security_visibility, got {synthetic}"
+    assert synthetic == "read_only", (
+        f"actions ['*/read','Microsoft.Support/*'] must be read_only, got {synthetic}"
     )
 
 

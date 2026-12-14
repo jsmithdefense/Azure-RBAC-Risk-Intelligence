@@ -415,7 +415,11 @@ def _run() -> None:
     login_parser.add_argument(
         "--tenant",
         metavar="TENANT",
-        help="The id or the domain name of the tenant to sign in to. Default: your home tenant.",
+        help=(
+            "The id or the domain name of the tenant to sign in to. Without it, "
+            "Microsoft selects the tenant. A personal Microsoft account usually "
+            "needs --tenant."
+        ),
     )
     commands.add_parser(
         "logout",
@@ -466,6 +470,15 @@ def _run() -> None:
     
     if not available_subs:
         print("No active subscriptions found.")
+        if not args.demo:
+            # A sign-in with no --tenant can go to a tenant that has no
+            # subscriptions. The message must tell the user what to do.
+            print(
+                "The subscriptions can be in a different tenant (directory) than the "
+                "tenant of this sign-in. This is usual for a personal Microsoft account.\n"
+                "Run `arri login --tenant TENANT`. TENANT is the tenant id or the "
+                "domain name that the Azure portal shows."
+            )
         sys.exit(1)
     
     selected_subs = select_subscriptions_interactive(available_subs)

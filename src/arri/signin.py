@@ -22,13 +22,19 @@ These are the rules:
    The MCP server and the analysis API use get_credential(interactive=False).
    That call raises SignInError with the text `arri login` when no valid
    sign-in exists.
-3. When the machine cannot encrypt the token cache, an interactive caller
-   gets a credential with a cache in memory, for one run. No state file is
-   written then.
+3. One command opens the browser for a sign-in one time at most. Before a
+   browser opens for a sign-in that ARRI saves, ARRI tests the encrypted
+   token store (_test_token_store). When the test fails, `arri login` stops
+   with an error, and a scan does one browser sign-in that keeps the tokens
+   in memory, for one run. No state file is written then. When the store
+   passes the test and then refuses the save, the command stops with an
+   error. It does not open a second browser.
 4. The token cache "arri" belongs to ARRI only, and it holds one account at
    most. Each new sign-in and each sign-out removes all its tokens first.
-5. This module prints nothing. The MCP server sends its data on stdout. The
-   CLI prints the lines (see main.py).
+5. This module prints nothing on stdout. The MCP server sends its data
+   there. The module writes one line on stderr before each browser sign-in
+   that keeps the tokens in memory. The CLI prints the other lines (see
+   main.py).
 """
 
 from __future__ import annotations
@@ -69,6 +75,18 @@ _NO_ENCRYPTION = (
     "Encrypted token storage is not available on this machine. ARRI never "
     "stores a token unencrypted."
 )
+# The end of a message, when a cache clear after a sign-in also failed.
+_MAY_REMAIN = (
+    f" ARRI could also not clear the token cache '{CACHE_NAME}'. A token may "
+    "remain in the cache. Run `arri logout`."
+)
+
+# The account entry that _test_token_store removes. No such entry exists.
+_STORE_TEST_ACCOUNT = {
+    "home_account_id": "arri-store-test",
+    "environment": "arri-store-test.invalid",
+    "realm": "arri-store-test",
+}
 
 
 class SignInError(RuntimeError):
@@ -77,9 +95,11 @@ class SignInError(RuntimeError):
 
 class EncryptedStorageError(SignInError):
     """
-    The machine cannot encrypt the persistent token cache.
+    The encrypted token store is not usable, and no browser opened.
 
-    reason is the text of the library error. It tells the user the cause.
+    Only the test of the token store before a saved sign-in gives this
+    error (see _saved_sign_in). reason is the text of the library error. It
+    tells the user the cause.
     """
 
     def __init__(self, message: str, reason: str) -> None:
@@ -89,7 +109,8 @@ class EncryptedStorageError(SignInError):
 
 class SignInCancelled(KeyboardInterrupt):
     """
-    The user pressed Ctrl-C during the browser sign-in.
+    The user pressed Ctrl-C during a sign-in: in the test of the token
+    store, in the browser sign-in or in the write of the state file.
 
     This is a KeyboardInterrupt type. Thus no `except Exception` block
     between the sign-in and the CLI can catch it and continue the run.
@@ -343,7 +364,7 @@ def _open_cache(is_cae: bool) -> Any:
     azure-identity has no public call that opens the cache or signs out.
     Examine this function when the azure-identity version changes. If the
     private name is gone, the import fails. Then logout tells the user that
-    a token can remain.
+    a token can remain, and a new sign-in is not saved.
     """
     from azure.identity._persistent_cache import _load_persistent_cache
 
@@ -414,6 +435,34 @@ def _remove_cached_account(record: Optional[AuthenticationRecord]) -> bool:
     return removed
 
 
+def _test_token_store() -> None:
+    """
+    Test the encrypted token store before a browser opens.
+
+    The function opens the two variants of the cache "arri", as
+    _remove_cached_account does. In each variant it removes an account
+    entry that does not exist. msal_extensions.PersistedTokenCache.modify
+    reads the store and then writes it for each change (msal-extensions
+    1.3.1). Thus each variant gets one read and one write, and the function
+    leaves no token and no account entry.
+
+    Return None when the store works. Each error of the load, the read or
+    the write goes to the caller. NotImplementedError is also an error
+    here: without a persistent cache, ARRI cannot save a sign-in.
+
+    The function uses only a public method of msal.TokenCache. It builds no
+    MSAL application object, and it makes no network request.
+
+    The tests replace this function through the module attribute. Call it
+    only as _test_token_store() in this module.
+    """
+    import msal
+
+    entry = dict(_STORE_TEST_ACCOUNT, authority_type=msal.TokenCache.AuthorityType.MSSTS)
+    for is_cae in (False, True):
+        _open_cache(is_cae).remove_account(entry)
+
+
 def _clear_cache(record: Optional[AuthenticationRecord]) -> tuple[bool, Optional[Exception]]:
     """
     Call _remove_cached_account. Do not raise.
@@ -426,19 +475,20 @@ def _clear_cache(record: Optional[AuthenticationRecord]) -> tuple[bool, Optional
         return False, exc
 
 
-def _forget_sign_in(state: Optional[_State]) -> None:
+def _forget_sign_in(record: Optional[AuthenticationRecord]) -> Optional[Exception]:
     """
     Clear the token cache and delete the state file. Do not raise.
 
-    This is the step before a new sign-in. A failure here is not an error:
-    a new sign-in writes a new state file, and the next sign-in or sign-out
-    clears the cache again.
+    This is the step before a new sign-in, and the step after Ctrl-C at the
+    write of the state file. Return the error of the cache clear, or None.
+    A failure to delete the state file is not an error here.
     """
-    _clear_cache(state.record if state else None)
+    _, failure = _clear_cache(record)
     try:
         _delete_state()
     except OSError:
         pass
+    return failure
 
 
 # ---------------------------------------------------------------------------
@@ -471,9 +521,12 @@ def _browser_sign_in(
     Do one browser sign-in. Return the credential and the authentication
     record.
 
-    persistent=True uses the encrypted token cache "arri". The library loads
-    that cache before the browser opens. When the cache is not usable, the
-    error is EncryptedStorageError, and no browser opened.
+    persistent=True uses the encrypted token cache "arri". The caller tests
+    the token store first (see _saved_sign_in). The store can still refuse
+    the sign-in, before or after the browser opens. Then the function
+    clears the cache with one _remove_cached_account call and raises
+    SignInError. That error is not an EncryptedStorageError. Thus no caller
+    starts a second browser sign-in.
 
     persistent=False keeps the tokens in the credential object, for this run
     only. That credential does not open a browser again by itself.
@@ -502,15 +555,40 @@ def _browser_sign_in(
         raise SignInCancelled("The sign-in was cancelled.") from None
     except Exception as exc:  # noqa: BLE001  (each failure is a sign-in failure)
         cause = _storage_cause(exc) if persistent else None
-        if cause is not None:
-            reason = _reason(cause)
-            raise EncryptedStorageError(
-                f"{_NO_ENCRYPTION} Thus ARRI cannot save a sign-in here. A scan "
-                f"with `arri` asks for one browser sign-in for that run. "
-                f"The cause: {reason}",
-                reason,
-            ) from exc
-        raise SignInError(f"The browser sign-in did not complete: {exc}") from exc
+        if cause is None:
+            raise SignInError(f"The browser sign-in did not complete: {exc}") from exc
+        # The library gives no token in this condition. Thus the run cannot
+        # continue without a second browser sign-in, and ARRI does not start
+        # one. A token must not stay in the cache without a state file.
+        _, failure = _clear_cache(None)
+        raise SignInError(
+            "The encrypted token store did not accept the sign-in. The sign-in "
+            "is not saved. Run the command again."
+            + (_MAY_REMAIN if failure is not None else "")
+            + f" The cause: {_reason(cause)}"
+        ) from exc
+
+
+def _memory_sign_in(
+    tenant_id: Optional[str],
+    reason: str,
+    scopes: Optional[Iterable[str]] = None,
+    claims: Optional[str] = None,
+) -> tuple[Any, AuthenticationRecord]:
+    """
+    Do one browser sign-in that keeps the tokens in memory, for this run
+    only. Return the credential and the authentication record.
+
+    reason is the reason text of the storage error. The function first
+    writes one line on stderr, so that the user knows the cause before the
+    browser opens. It writes nothing on stdout.
+    """
+    print(
+        "Note: ARRI cannot save this sign-in. It keeps the tokens in memory, for "
+        f"this run only. The cause: {' '.join(reason.split())}",
+        file=sys.stderr,
+    )
+    return _browser_sign_in(tenant_id, persistent=False, scopes=scopes, claims=claims)
 
 
 def _saved_sign_in(
@@ -519,20 +597,49 @@ def _saved_sign_in(
     claims: Optional[str] = None,
 ) -> AuthenticationRecord:
     """
-    Clear the old sign-in, do one browser sign-in and write the state file.
+    Clear the old sign-in, test the token store, do one browser sign-in and
+    write the state file. The browser opens one time at most.
 
-    The cache holds one account at most. Thus the function clears the cache
-    before the browser opens, with one _remove_cached_account call. A second
-    sign-in as a different account then leaves no token of the first one.
+    These are the steps:
+    1. Clear the cache with one _remove_cached_account call, and delete the
+       old state file. The cache holds one account at most. Thus a second
+       sign-in as a different account leaves no token of the first one. A
+       failure of this step is not an error.
+    2. Test the encrypted token store with one _test_token_store call. Each
+       error of the test raises EncryptedStorageError. No browser opened
+       then.
+    3. Do the browser sign-in. When the store refuses the save, the error
+       is a SignInError (see _browser_sign_in).
+    4. Write the state file.
 
-    When the state file cannot be written, the new token must not stay in
-    the cache without a state file. The function clears the cache again and
-    raises SignInError.
+    A new token must not stay in the cache without a state file. Thus,
+    when step 4 fails, the function clears the cache again and raises
+    SignInError. When Ctrl-C stops step 4, the function clears the cache
+    again, deletes the state file and raises SignInCancelled.
     """
-    _forget_sign_in(_read_state())
+    old = _read_state()
+    _forget_sign_in(old.record if old else None)
+    try:
+        _test_token_store()
+    except KeyboardInterrupt:
+        raise SignInCancelled("The sign-in was cancelled.") from None
+    except Exception as exc:  # noqa: BLE001  (each error means that the store is not usable)
+        reason = _reason(_storage_cause(exc) or exc)
+        raise EncryptedStorageError(
+            f"{_NO_ENCRYPTION} Thus ARRI cannot save a sign-in here. A scan "
+            f"with `arri` asks for one browser sign-in for that run. "
+            f"The cause: {reason}",
+            reason,
+        ) from exc
+
     _, record = _browser_sign_in(tenant_id, persistent=True, scopes=scopes, claims=claims)
     try:
         _write_state(record)
+    except KeyboardInterrupt:
+        failure = _forget_sign_in(record)
+        raise SignInCancelled(
+            "The sign-in was cancelled. It is not saved." + (_MAY_REMAIN if failure is not None else "")
+        ) from None
     except OSError as exc:
         _, failure = _clear_cache(record)
         message = (
@@ -555,16 +662,18 @@ def _interactive_sign_in(
     claims: Optional[str] = None,
 ) -> tuple[Any, AuthenticationRecord, Optional[str]]:
     """
-    Do one browser sign-in for an interactive caller.
+    Do one browser sign-in for an interactive caller. The browser opens one
+    time at most.
 
     Return (credential, record, storage_reason). storage_reason is None when
-    the sign-in is saved. When the machine cannot encrypt the cache, the
-    credential keeps the tokens in memory, and storage_reason tells why.
+    the sign-in is saved. When the test of the token store fails, no browser
+    opened yet. Then the one browser sign-in keeps the tokens in memory, and
+    storage_reason tells why. Each other failure goes to the caller.
     """
     try:
         record = _saved_sign_in(tenant_id, scopes, claims)
     except EncryptedStorageError as exc:
-        credential, record = _browser_sign_in(tenant_id, persistent=False, scopes=scopes, claims=claims)
+        credential, record = _memory_sign_in(tenant_id, exc.reason, scopes, claims)
         return credential, record, exc.reason
     return _silent_credential(record), record, None
 
@@ -580,7 +689,12 @@ class SignedInCredential:
     - The token cache is not usable (see _storage_cause).
     A caller that is not interactive gets a SignInError for each of them. An
     interactive caller gets one new browser sign-in, and the request then
-    continues.
+    continues. For a token cache that is not usable, that sign-in keeps the
+    tokens in memory.
+
+    One object starts one browser sign-in at most. The sign-in before
+    get_credential made the object counts, and a sign-in that failed counts
+    also. After that, each of the two errors gives a SignInError.
 
     username and tenant_id tell who is signed in. saved is False when the
     tokens are only in memory. storage_reason then tells why the encrypted
@@ -600,9 +714,9 @@ class SignedInCredential:
         self._record = record
         self._interactive = interactive
         self.storage_reason = storage_reason
-        # True when this object already did a browser sign-in. One object
-        # does not open the browser two times.
-        self._signed_in_here = fresh
+        # True when a browser sign-in for this object started, also one that
+        # failed. One object does not open the browser two times.
+        self._sign_in_started = fresh
 
     @property
     def username(self) -> str:
@@ -637,8 +751,9 @@ class SignedInCredential:
         try:
             return getattr(self._inner, method)(*scopes, **kwargs)
         except AuthenticationRequiredError as exc:
-            if not self._interactive or self._signed_in_here:
+            if not self._interactive or self._sign_in_started:
                 raise SignInError(f"Azure needs a new sign-in for {self.username}. {_LOGIN_HINT}") from exc
+            self._sign_in_started = True
             # Azure tells which scopes and which claims it needs. The new
             # sign-in must ask for them. If not, the same request can fail
             # again, for example for a Conditional Access rule.
@@ -662,9 +777,10 @@ class SignedInCredential:
                     f"A scan with `arri` in a terminal asks for one browser sign-in "
                     f"for that run. The cause: {reason}"
                 ) from exc
-            if self._signed_in_here:
+            if self._sign_in_started:
                 raise SignInError(f"{_NO_ENCRYPTION} The cause: {reason}") from exc
-            credential, record = _browser_sign_in(self.tenant_id, persistent=False)
+            self._sign_in_started = True
+            credential, record = _memory_sign_in(self.tenant_id, reason)
             self._replace(credential, record, reason)
 
         # One new browser sign-in is done. Try the request one more time.
@@ -677,7 +793,6 @@ class SignedInCredential:
         self._inner = inner
         self._record = record
         self.storage_reason = storage_reason
-        self._signed_in_here = True
 
 
 # ---------------------------------------------------------------------------
@@ -690,14 +805,18 @@ def login(tenant_id: Optional[str] = None) -> dict[str, Any]:
     Sign in with a browser and save the sign-in. Return status().
 
     The function first removes the old sign-in: the tokens in the cache and
-    the state file. tenant_id limits the sign-in to one tenant. Without it,
-    the sign-in uses no tenant id, also when the old sign-in had one.
+    the state file. Then it tests the encrypted token store. tenant_id
+    limits the sign-in to one tenant. Without it, the sign-in uses no
+    tenant id, also when the old sign-in had one.
 
-    When the sign-in fails, the function raises SignInError and writes no
-    state file. When the machine cannot encrypt the token cache, the error
-    is EncryptedStorageError. When the state file cannot be written, the
-    function removes the new token from the cache and raises SignInError.
-    Ctrl-C raises SignInCancelled.
+    The browser opens one time at most. These are the failures:
+    - The test of the token store fails: EncryptedStorageError. No browser
+      opened.
+    - The browser sign-in fails: SignInError.
+    - The token store refuses the save, or the state file cannot be
+      written: the function clears the cache again and raises SignInError.
+    - Ctrl-C: SignInCancelled.
+    No failure leaves a state file.
     """
     _saved_sign_in(tenant_id)
     return status()
@@ -806,6 +925,9 @@ def get_credential(interactive: bool) -> SignedInCredential:
     and username, tenant_id and saved of the result are final. When Azure
     refuses the token of the saved sign-in, the one new browser sign-in
     uses the tenant of that sign-in.
+
+    For one call with interactive=True and all later token requests on its
+    result, the browser opens for a sign-in one time at most.
     """
     state = _read_state()
 

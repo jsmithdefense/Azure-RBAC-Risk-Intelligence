@@ -349,7 +349,8 @@ def _sign_in_for_scan() -> Any:
     Give the credential for a scan. Print who is signed in.
 
     A valid saved sign-in opens no browser. Otherwise one browser sign-in
-    occurs. A failure stops the run with one message and exit code 1.
+    occurs. The run never opens the browser for a sign-in two times. A
+    failure stops the run with one message and exit code 1.
     """
     try:
         if not signin.status()["signed_in"]:
@@ -624,8 +625,8 @@ def main() -> None:
     Start the CLI. The `arri` command calls this function.
 
     A RuntimeError stops the run with a short message and exit code 1.
-    Ctrl-C during a browser sign-in stops the run with one line and exit
-    code 130, the usual code for Ctrl-C.
+    Ctrl-C during a sign-in stops the run with one line and exit code 130,
+    the usual code for Ctrl-C.
     """
     try:
         _run()

@@ -224,9 +224,25 @@ def resolve_config(
     A user-info part in the endpoint URL (``user:password@``) is removed. See
     without_user_info. A value that is not usable raises LLMError, and the
     message names the key.
+
+    A URL that still has the character ``@`` after that removal is not
+    usable. Python reads a password with ``#``, ``/`` or ``?`` as a part of
+    the host name and of the path. Then without_user_info finds no user-info
+    part, and the password would stay in the URL. The message for such a URL
+    shows no part of the URL. A percent-encoded ``%40`` is not that
+    character.
     """
     base_url = without_user_info(configured_base_url(file_defaults, env))
     model = (model_override or env.get("LLM_MODEL") or file_defaults.get("model") or "").strip()
+
+    if "@" in base_url:
+        raise LLMError(
+            "The endpoint URL (LLM_BASE_URL, or base_url in the AI model "
+            "configuration) has an @ outside its host part. A password in the "
+            "URL is not used and must be removed: ARRI sends only the key from "
+            "LLM_API_KEY. If a part of the path needs an @, write it as %40. "
+            "This message does not show the URL, because it can hold a password."
+        )
 
     if not base_url:
         raise LLMError(

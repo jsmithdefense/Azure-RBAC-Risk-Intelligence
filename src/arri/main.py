@@ -326,12 +326,12 @@ def _login_command(tenant: str | None) -> None:
     """Do `arri login`: one browser sign-in. Print who signed in."""
     try:
         status = signin.login(tenant)
-    except (signin.SignInError, ValueError) as exc:
-        # ValueError: ARRI_SIGNIN_MAX_AGE has a bad value.
+    except signin.SignInError as exc:
         _fail(str(exc))
     print(
         f"Signed in as {status['username']} (tenant {status['tenant_id']}). "
-        f"The sign-in is valid until {status['expires_at']}."
+        "The sign-in stays until you run `arri logout`, or until Microsoft or "
+        "the tenant ends it."
     )
 
 
@@ -355,8 +355,7 @@ def _sign_in_for_scan() -> Any:
         if not signin.status()["signed_in"]:
             print("ARRI opens a browser for the Azure sign-in.")
         credential = signin.get_credential(interactive=True)
-    except (signin.SignInError, ValueError) as exc:
-        # ValueError: ARRI_SIGNIN_MAX_AGE has a bad value.
+    except signin.SignInError as exc:
         _fail(str(exc))
     except ClientAuthenticationError as exc:
         _fail(f"Azure did not give a token for the sign-in: {exc}")
@@ -408,8 +407,8 @@ def _run() -> None:
         help="Sign in to Azure with a browser and save the sign-in.",
         description=(
             "Sign in to Azure with a browser. The token goes into the encrypted "
-            "token cache of the operating system. The sign-in is valid for "
-            f"{signin.MAX_AGE_ENV} (default 12h)."
+            "token cache of the operating system. The sign-in stays until you "
+            "run `arri logout`, or until Microsoft or the tenant ends it."
         ),
     )
     login_parser.add_argument(

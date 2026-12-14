@@ -14,9 +14,10 @@ two things after a sign-in:
 
 These are the rules:
 
-1. A sign-in is valid for a maximum age (ARRI_SIGNIN_MAX_AGE, default 12
-   hours). After that time, ARRI asks for a new browser sign-in, although
-   the token cache can still hold a usable token.
+1. ARRI has no age limit for a sign-in. Each usable state file is a valid
+   sign-in. Microsoft and the tenant decide how long a sign-in lasts. When
+   Azure refuses the token of a saved sign-in, an interactive caller gets
+   one new browser sign-in.
 2. Only an interactive caller opens a browser: `arri login` and a CLI scan.
    The MCP server and the analysis API use get_credential(interactive=False).
    That call raises SignInError with the text `arri login` when no valid
@@ -34,10 +35,9 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, NamedTuple, Optional
 
@@ -60,14 +60,6 @@ ARM_SCOPE = "https://management.azure.com/.default"
 STATE_DIR_ENV = "ARRI_STATE_DIR"
 STATE_FILE_NAME = "signin.json"
 
-# This variable gives the maximum age of a sign-in: a positive integer and a
-# unit m, h or d. The value cannot be more than 90 days.
-MAX_AGE_ENV = "ARRI_SIGNIN_MAX_AGE"
-DEFAULT_MAX_AGE = timedelta(hours=12)
-LONGEST_MAX_AGE = timedelta(days=90)
-_MAX_AGE_RE = re.compile(r"([1-9][0-9]*)([mhd])")
-_MAX_AGE_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
-
 # The fields of a serialized authentication record. Each one must be a text
 # that is not empty.
 _RECORD_FIELDS = ("authority", "clientId", "homeAccountId", "tenantId", "username")
@@ -80,7 +72,7 @@ _NO_ENCRYPTION = (
 
 
 class SignInError(RuntimeError):
-    """The sign-in is absent, is too old or did not work."""
+    """The sign-in is absent, is not usable or did not work."""
 
 
 class EncryptedStorageError(SignInError):
@@ -149,8 +141,8 @@ def _read_state() -> Optional[_State]:
       its five fields is a text that is not empty.
     - "signed_in_at" is an ISO 8601 text with a time zone. A time without a
       time zone has no clear meaning.
-    - The time can become a UTC time, and the latest expiry time is a time
-      that Python can hold.
+    - The time can become a UTC time. The time is information only: a
+      sign-in has no age limit.
     """
     try:
         data = json.loads(_state_file().read_text(encoding="utf-8"))
@@ -168,10 +160,9 @@ def _read_state() -> Optional[_State]:
         when = datetime.fromisoformat(when_text.replace("Z", "+00:00"))
         if when.tzinfo is None:
             return None
+        # This call raises OverflowError when the UTC time is not in the
+        # years 1 to 9999.
         when = when.astimezone(timezone.utc)
-        # This sum raises OverflowError for a time near the year 9999. Then
-        # the expiry time has no value.
-        when + LONGEST_MAX_AGE
     except Exception:  # noqa: BLE001  (each bad file is "not signed in")
         return None
     return _State(record, when)
@@ -219,76 +210,28 @@ def _delete_state() -> None:
 
 
 # ---------------------------------------------------------------------------
-# The maximum age
+# The status
 # ---------------------------------------------------------------------------
-
-
-def max_age() -> timedelta:
-    """
-    Give the maximum age of a sign-in. Read the environment at each call.
-
-    The form of ARRI_SIGNIN_MAX_AGE is a positive integer and a unit m, h or
-    d. The maximum is 90 days. Not set or empty means 12 hours. Any other
-    value raises ValueError.
-    """
-    raw = os.environ.get(MAX_AGE_ENV, "")
-    if not raw.strip():
-        return DEFAULT_MAX_AGE
-    match = _MAX_AGE_RE.fullmatch(raw.strip())
-    try:
-        if match is None:
-            raise ValueError(raw)
-        # A very large number raises ValueError in int() or OverflowError in
-        # timedelta().
-        value = timedelta(**{_MAX_AGE_UNITS[match.group(2)]: int(match.group(1))})
-        if value > LONGEST_MAX_AGE:
-            raise ValueError(raw)
-    except (ValueError, OverflowError):
-        shown = raw if len(raw) <= 40 else f"{raw[:37]}..."
-        raise ValueError(
-            f"{MAX_AGE_ENV} must be a positive integer and a unit m, h or d, "
-            f"for example 30m, 12h or 7d. The maximum is 90d (90 days). "
-            f"Its value is {shown!r}."
-        ) from None
-    return value
-
-
-def _is_valid(state: Optional[_State], limit: timedelta) -> bool:
-    """Return True when the sign-in is not older than the maximum age."""
-    if state is None:
-        return False
-    age = datetime.now(timezone.utc) - state.signed_in_at
-    # A sign-in time in the future is not valid.
-    return timedelta(0) <= age < limit
 
 
 def status() -> dict[str, Any]:
     """
     Tell who is signed in. Read the state file only. Build no credential.
 
-    signed_in is True only for a sign-in that is not older than the maximum
-    age. For a sign-in that is too old, signed_in is False and the other four
-    values are still there. With no usable state file, they are None.
+    signed_in is True exactly when the state file is usable. A sign-in has
+    no age limit, so signed_in_at is information only. With no usable state
+    file, signed_in is False and the other three values are None.
 
-    The function changes nothing. A bad ARRI_SIGNIN_MAX_AGE raises
-    ValueError.
+    The function changes nothing.
     """
-    limit = max_age()
     state = _read_state()
     if state is None:
-        return {
-            "signed_in": False,
-            "username": None,
-            "tenant_id": None,
-            "signed_in_at": None,
-            "expires_at": None,
-        }
+        return {"signed_in": False, "username": None, "tenant_id": None, "signed_in_at": None}
     return {
-        "signed_in": _is_valid(state, limit),
+        "signed_in": True,
         "username": state.record.username,
         "tenant_id": state.record.tenant_id,
         "signed_in_at": state.signed_in_at.isoformat(),
-        "expires_at": (state.signed_in_at + limit).isoformat(),
     }
 
 
@@ -453,9 +396,9 @@ def _forget_sign_in(state: Optional[_State]) -> None:
     """
     Clear the token cache and delete the state file. Do not raise.
 
-    This is the step before a new sign-in, and the step for a sign-in that
-    is too old. A failure here is not an error: a new sign-in writes a new
-    state file, and the next sign-in or sign-out clears the cache again.
+    This is the step before a new sign-in. A failure here is not an error:
+    a new sign-in writes a new state file, and the next sign-in or sign-out
+    clears the cache again.
     """
     _clear_cache(state.record if state else None)
     try:
@@ -722,9 +665,6 @@ def login(tenant_id: Optional[str] = None) -> dict[str, Any]:
     function removes the new token from the cache and raises SignInError.
     Ctrl-C raises SignInCancelled.
     """
-    # Read the maximum age first. Thus a bad value stops the sign-in before
-    # the browser opens.
-    max_age()
     _saved_sign_in(tenant_id)
     return status()
 
@@ -770,49 +710,35 @@ def get_credential(interactive: bool) -> SignedInCredential:
     """
     Give the credential for the Azure clients.
 
-    A valid sign-in gives a credential from the saved record. No browser
-    opens.
+    A usable state file is a valid sign-in, whatever its time. It gives a
+    credential from the saved record. No browser opens.
 
     Without a valid sign-in:
     - interactive=False raises SignInError with the text `arri login`. The
-      function builds no credential then. When the saved sign-in is too
-      old, the function first removes it: the tokens in the cache and the
-      state file. Thus a token does not stay in the cache after its maximum
-      age.
+      function builds no credential then.
     - interactive=True clears the old sign-in and does one browser sign-in.
-      The new sign-in uses the tenant of the old sign-in, if there was one.
 
     With interactive=True the function also asks for one token before it
     returns. Thus a revoked token or a cache that is not usable shows here,
-    and username, tenant_id and saved of the result are final.
+    and username, tenant_id and saved of the result are final. When Azure
+    refuses the token of the saved sign-in, the one new browser sign-in
+    uses the tenant of that sign-in.
     """
-    limit = max_age()
     state = _read_state()
-    valid = _is_valid(state, limit)
 
     if not interactive:
         if state is None:
             raise SignInError(f"ARRI is not signed in to Azure. {_LOGIN_HINT}")
-        if not valid:
-            _forget_sign_in(state)
-            # A sign-in time in the future is also not valid.
-            raise SignInError(
-                f"The Azure sign-in of {state.record.username} is not valid now. It "
-                f"is older than the maximum age ({MAX_AGE_ENV}), or its time is not "
-                f"correct. ARRI removed it. {_LOGIN_HINT}"
-            )
         return SignedInCredential(
             _silent_credential(state.record), state.record, interactive=False, storage_reason=None, fresh=False
         )
 
-    if valid:
+    if state is not None:
         credential = SignedInCredential(
             _silent_credential(state.record), state.record, interactive=True, storage_reason=None, fresh=False
         )
     else:
-        # Keep the tenant of the old sign-in. Thus a scan after the maximum
-        # age does not go to a different tenant silently.
-        inner, record, reason = _interactive_sign_in(state.record.tenant_id if state else None)
+        inner, record, reason = _interactive_sign_in(None)
         credential = SignedInCredential(inner, record, interactive=True, storage_reason=reason, fresh=True)
 
     credential.get_token(ARM_SCOPE)

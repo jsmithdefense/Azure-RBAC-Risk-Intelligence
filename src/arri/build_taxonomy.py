@@ -67,11 +67,7 @@ def _build_live() -> Dict[str, str]:
         _stop(f"Error: {exc}", 1)
 
     try:
-        try:
-            credential = signin.get_credential(interactive=True)
-        except ValueError as exc:
-            # ARRI_SIGNIN_MAX_AGE has a bad value.
-            _stop(f"Error: {exc}", 1)
+        credential = signin.get_credential(interactive=True)
         authz = AuthorizationManagementClient(credential, subscription_id)
         # The role list asks for tokens. Thus a sign-in error can also come
         # from this call.

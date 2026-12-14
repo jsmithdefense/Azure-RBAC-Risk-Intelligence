@@ -303,6 +303,11 @@ def _consent_screen_lines(run, endpoint_line: str, note: bool, cost_line: str, i
         assert "capability_summary" not in p and "remediation_actions" not in p
 
 
+# A fake key for the tests with a remote endpoint. No test reads the key of
+# the real environment.
+_FAKE_KEY_ENV = {"LLM_API_KEY": "judge-dummy-key-not-a-secret-3a"}
+
+
 def test_pin_remote_endpoint_lines_and_n_sends_nothing() -> None:
     url = "https://judge-remote.invalid/v1"
     cfg = {
@@ -310,8 +315,11 @@ def test_pin_remote_endpoint_lines_and_n_sends_nothing() -> None:
         "model": js.FAKE_MODEL_NAME,
         "pricing": {js.FAKE_MODEL_NAME: {"input_per_mtok": 1.5, "output_per_mtok": 4.0}},
     }
-    run = js.run_demo(js.SUBS_ALL + "1,3\nn\nN\nN\n", llm_config=cfg)
+    # Stage 3c, A4: a remote endpoint with no key gives one more question.
+    # A fake key keeps the questions of this test the same.
+    run = js.run_demo(js.SUBS_ALL + "1,3\nn\nN\nN\n", llm_config=cfg, extra_env=_FAKE_KEY_ENV)
     _assert_clean(run)
+    assert _FAKE_KEY_ENV["LLM_API_KEY"] not in run.stdout + run.stderr, "the output shows the value of the key"
     net = [e for e in run.events if e["kind"] in ("connect", "getaddrinfo", "loopback")]
     assert not net, f"input n still tried the network: {net[:5]}"
 
@@ -331,7 +339,11 @@ def test_pin_remote_endpoint_lines_and_n_sends_nothing() -> None:
 
 def test_pin_remote_no_price_line() -> None:
     url = "https://judge-remote.invalid/v1"
-    run = js.run_demo(js.SUBS_ALL + "1\nn\nN\nN\n", llm_config={"base_url": url, "model": js.FAKE_MODEL_NAME})
+    run = js.run_demo(
+        js.SUBS_ALL + "1\nn\nN\nN\n",
+        llm_config={"base_url": url, "model": js.FAKE_MODEL_NAME},
+        extra_env=_FAKE_KEY_ENV,
+    )
     _assert_clean(run)
     _consent_screen_lines(
         run,

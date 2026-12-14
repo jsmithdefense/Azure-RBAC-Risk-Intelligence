@@ -164,23 +164,23 @@ def test_f1_config_file_without_base_url_has_no_model(iso, body) -> None:
     _assert_no_model_error(iso, path.stem)
 
 
-def test_f1_llm_base_url_alone_is_a_model(iso) -> None:
-    from arri.config_loader import load_llm_defaults
-
+def test_f1_llm_base_url_with_llm_model_is_a_model(iso) -> None:
+    # Stage 3c, A1: the packaged config/llm.json gives no model. Thus the
+    # operator sets LLM_MODEL together with LLM_BASE_URL.
     path, report = mt._report(iso)
     iso.mp.delenv("ARRI_LLM_CONFIG", raising=False)
-    packaged_model = load_llm_defaults().get("model")
-    assert packaged_model, "the packaged config/llm.json has no model"
+    model_name = js.FAKE_MODEL_NAME
     with js.FakeModel() as fake:
         iso.fake = fake
         iso.mp.setenv("LLM_BASE_URL", fake.base_url)
+        iso.mp.setenv("LLM_MODEL", model_name)
         plan = mt.call_ok(_ENRICH, {"report_id": path.stem, "principal_ids": [js.DEMO_OWNER_ID]})
-        assert plan["model"] == packaged_model, f"plan model {plan['model']!r}"
+        assert plan["model"] == model_name, f"plan model {plan['model']!r}"
         assert fake.base_url in plan["endpoint"], plan["endpoint"]
         assert fake.requests == []
         data = mt.call_ok(_ENRICH, {"report_id": path.stem, "principal_ids": [js.DEMO_OWNER_ID], "dry_run": False})
         assert data["errors"] == {}, data["errors"]
-        assert [r["body"]["model"] for r in fake.requests] == [packaged_model]
+        assert [r["body"]["model"] for r in fake.requests] == [model_name]
 
 
 def test_f1_config_file_with_base_url_is_a_model(iso) -> None:
@@ -201,13 +201,13 @@ def test_f1_prompt_works_in_default_install(iso) -> None:
     assert http.calls == []
 
 
-def test_f1_cli_still_uses_packaged_default() -> None:
-    # No ARRI_LLM_CONFIG and no LLM_ variable: the CLI shows the selection
-    # (stage 2 S3). Input S skips the step, so nothing is sent.
-    run = js.run_demo(js.SUBS_ALL + "S\nN\nN\n", llm_config=None)
+def test_f1_cli_has_no_model_with_the_packaged_file() -> None:
+    # Stage 3c, A1: no ARRI_LLM_CONFIG and no LLM_ variable: the CLI has no
+    # model. It prints the "no model" line, and it does not show the selection.
+    run = js.run_demo(js.SUBS_ALL + "N\nN\n", llm_config=None)
     assert run.returncode == 0, run.detail()
-    assert "AI ENRICHMENT SELECTION" in run.stdout, run.detail()
-    assert _NO_MODEL not in run.stdout
+    assert "AI ENRICHMENT SELECTION" not in run.stdout, run.detail()
+    assert _NO_MODEL in run.stdout, run.detail()
     assert not js.bad_network_events(run.events)
 
 
@@ -500,7 +500,13 @@ def test_f5_plan_data_leaves_machine(iso, host, loopback, local) -> None:
 )
 def test_f5_cli_note_line_follows_is_local(host, local) -> None:
     url = f"http://{host}:8000/v1"
-    run = js.run_demo(js.SUBS_ALL + "1\nn\nN\nN\n", llm_config={"base_url": url, "model": "judge-lan"})
+    # Stage 3c, A4: a remote endpoint with no key gives one more question.
+    # A fake key keeps the questions of this test the same.
+    run = js.run_demo(
+        js.SUBS_ALL + "1\nn\nN\nN\n",
+        llm_config={"base_url": url, "model": "judge-lan"},
+        extra_env={"LLM_API_KEY": "judge-dummy-key-not-a-secret-3a"},
+    )
     assert run.returncode == 0, run.detail()
     net = [e for e in run.events if e["kind"] in ("connect", "getaddrinfo", "loopback", "credential")]
     assert not net, f"input n still used the network: {net[:3]}"

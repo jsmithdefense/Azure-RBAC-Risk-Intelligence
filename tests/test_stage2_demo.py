@@ -54,6 +54,10 @@ _DEMO_INPUT = "0\nS\nN\nN\n"
 _NO_MODEL_TEXT = "No AI model is configured"
 _OLLAMA_TEXT = "LLM_BASE_URL=http://localhost:11434/v1"
 _SELECTION_TEXT = "AI ENRICHMENT SELECTION"
+# Stage 3c, A1: the packaged config/llm.json gives no endpoint. A test that
+# needs the questions of the AI step sets this local model. No test sends a
+# request to it.
+_LOCAL_MODEL_CONFIG = {"base_url": "http://127.0.0.1:9/v1", "model": "judge-model"}
 
 
 def _real(path: str | Path) -> str:
@@ -230,7 +234,8 @@ def test_demo_runs_offline_and_writes_report() -> None:
 
 
 def test_demo_step_order_ai_then_pdf_then_remediation() -> None:
-    run = _run_demo()
+    # Stage 3c, A6: the AI step asks only when a model is set.
+    run = _run_demo(llm_config=_LOCAL_MODEL_CONFIG)
     assert run.returncode == 0, run.detail()
     out = run.stdout
     report_at = _index(out, "Report saved")
@@ -265,13 +270,17 @@ def test_demo_still_asks_for_subscriptions() -> None:
 
 def test_demo_remediation_runs_offline() -> None:
     # Answer y to the remediation question. The engine must use a fake client.
-    run = _run_demo(stdin="0\nS\nN\ny\nS\n")
+    # Stage 3c, A6: the second answer (S) is for the AI step. That question
+    # comes only when a model is set.
+    run = _run_demo(stdin="0\nS\nN\ny\nS\n", llm_config=_LOCAL_MODEL_CONFIG)
     assert run.returncode == 0, run.detail()
     _assert_guard_clean(run)
 
 
 def test_demo_remediation_with_flag_runs_offline() -> None:
-    run = _run_demo(stdin="0\nS\nN\ny\nS\n", extra_args=["--allow-remove-assignments"])
+    run = _run_demo(
+        stdin="0\nS\nN\ny\nS\n", llm_config=_LOCAL_MODEL_CONFIG, extra_args=["--allow-remove-assignments"]
+    )
     assert run.returncode == 0, run.detail()
     _assert_guard_clean(run)
 
@@ -316,14 +325,18 @@ def test_env_base_url_shows_selection() -> None:
     assert _NO_MODEL_TEXT not in run.stdout, "the 'no model' line showed with LLM_BASE_URL set"
 
 
-def test_committed_config_shows_selection() -> None:
+def test_committed_config_has_no_endpoint_and_shows_no_selection() -> None:
+    # Stage 3c, A1: the committed config gives no endpoint. Thus a run with
+    # no setting has no model, and the AI step asks nothing.
     committed = _PKG / "config" / "llm.json"
     assert committed.is_file(), "src/arri/config/llm.json is missing"
     data = json.loads(committed.read_text(encoding="utf-8"))
-    assert str(data.get("base_url", "")).strip(), "the committed config/llm.json lost its base_url"
-    run = _run_demo()
+    assert not str(data.get("base_url") or "").strip(), "the committed config/llm.json gives an endpoint"
+    run = _run_demo(stdin="0\nN\nN\n")
     assert run.returncode == 0, run.detail()
-    assert _SELECTION_TEXT in run.stdout, run.detail()
+    _assert_guard_clean(run)
+    assert _NO_MODEL_TEXT in run.stdout, run.detail()
+    assert _SELECTION_TEXT not in run.stdout, "the AI selection showed with no model configured\n" + run.detail()
 
 
 def test_help_has_no_enrich_flag() -> None:

@@ -36,6 +36,7 @@ from .llm_client import (
     LLMConfig,
     LLMError,
     complete_json,
+    configured_base_url,
     estimate_cost_usd,
     estimate_tokens,
     resolve_config,
@@ -400,6 +401,15 @@ def _append_enrichment_to_report(
     report_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+# The CLI prints this line when no endpoint is configured. It is one line. It
+# names the setting for a local Ollama server, because that needs no key.
+NO_MODEL_LINE = (
+    "No AI model is configured, so the AI step is skipped. "
+    "To use a local Ollama server, set LLM_BASE_URL=http://localhost:11434/v1 "
+    "and LLM_MODEL=<model>."
+)
+
+
 def run_ai_enrichment(
     report_path: str,
     top_principals: list[Any],
@@ -407,13 +417,32 @@ def run_ai_enrichment(
     selected_subs: list[dict[str, str]],
     quiet: bool = False,
 ) -> None:
+    """
+    Do the AI step of the CLI.
+
+    First, find the model configuration. If no endpoint is configured, print
+    NO_MODEL_LINE and return. Do not ask the user to select principals then.
+    Otherwise ask for the selection, then show the endpoint and ask for
+    consent, as before.
+    """
+    env = dict(os.environ)
+    try:
+        file_defaults = load_llm_defaults()
+    except (OSError, ValueError) as exc:
+        print(f"AI enrichment unavailable: {exc}")
+        return
+
+    if not configured_base_url(file_defaults, env):
+        print(NO_MODEL_LINE)
+        return
+
     selected = _select_principals(top_principals, principal_names)
     if not selected:
         print("AI enrichment skipped.")
         return
 
     try:
-        cfg = resolve_config(load_llm_defaults(), dict(os.environ))
+        cfg = resolve_config(file_defaults, env)
     except LLMError as exc:
         print(f"AI enrichment unavailable: {exc}")
         return

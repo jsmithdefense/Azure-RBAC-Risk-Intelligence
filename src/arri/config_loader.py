@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
@@ -8,6 +9,10 @@ from typing import Any, Dict
 # The package folder. The config/ and data/ folders are in it. Thus an
 # installed copy finds its files from any working directory.
 PACKAGE_DIR = Path(__file__).resolve().parent
+
+# This environment variable gives the path of a JSON file. That file replaces
+# config/llm.json.
+LLM_CONFIG_ENV = "ARRI_LLM_CONFIG"
 
 
 @dataclass(frozen=True)
@@ -38,9 +43,20 @@ def load_llm_defaults(project_root: Path | None = None) -> Dict[str, Any]:
     A key that starts with an underscore is a comment in the JSON file. The key
     "presets" is a list of example endpoints. Neither is a setting. Thus this
     function removes both. This function never reads an API key from the file.
+
+    ARRI_LLM_CONFIG can give the path of a different JSON file. That file
+    replaces config/llm.json. If that file is absent, this function raises
+    FileNotFoundError, because the user asked for that file. A project_root
+    argument ignores ARRI_LLM_CONFIG.
     """
-    root = project_root or PACKAGE_DIR
-    llm_path = root / "config" / "llm.json"
+    override = os.environ.get(LLM_CONFIG_ENV, "").strip()
+    if override and project_root is None:
+        llm_path = Path(override).expanduser()
+        if not llm_path.exists():
+            raise FileNotFoundError(f"{LLM_CONFIG_ENV} names a file that does not exist: {llm_path}")
+    else:
+        root = project_root or PACKAGE_DIR
+        llm_path = root / "config" / "llm.json"
 
     if not llm_path.exists():
         return {}

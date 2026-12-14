@@ -135,6 +135,22 @@ def _role_grants(blocks: List[PermissionBlock], operation: str) -> str | None:
     return None
 
 
+def _role_grants_data(blocks: List[PermissionBlock], operation: str) -> str | None:
+    """
+    Return the data action pattern that lets the role do the data operation.
+
+    This is the data plane form of _role_grants. dataActions grant, and
+    notDataActions of the same block remove. Return None if no block grants.
+    """
+    for block in blocks:
+        if any(_matches(n, operation) for n in block.not_data_actions):
+            continue
+        for action in block.data_actions:
+            if _matches(action, operation):
+                return action
+    return None
+
+
 def _value(source: Any, export_key: str, sdk_key: str) -> Any:
     """
     Read one permission field from a dict or from an Azure SDK object.
@@ -187,127 +203,208 @@ READ_STYLE_ACTION_PREFIXES = (
     "export",
 )
 
-# These "/action" operations return or reset a key, a secret, a password, a
-# SAS, a token or a connection string. With that credential, a caller can
-# read and change the data of the resource, and no data action is necessary.
-# Thus they count as data_write.
+# These operations return or reset a credential: a key, a secret, a SAS, a
+# token, a connection string or an admin credential. A credential or a
+# secret is a key to other resources. A role that can get one is
+# credential_access (contract rule 15).
 #
-# The key is the action name (the segment before "/action"). The value is a
-# Learn page that documents what one operation with that name returns. The
-# page row is given in the comment. Each URL was fetched on 2026-12-13.
-# A name without a Learn page is not in this dict. Add a name only with a
-# Learn page.
+# The key is the full operation in lower case. The value is the Learn page
+# that lists the operation. The comment above each entry is its Learn row.
+# Each row was read on its Learn page on 2026-12-13. Add an operation only
+# when its exact name is on a Learn page.
+#
+# Some credential-style operations are not here. For each one, the tool did
+# not find a Learn row with the exact name and a credential description.
+# Examples: Microsoft.Datadog/monitors/listApiKeys/action (a REST page shows
+# only the path) and
+# Microsoft.ContainerService/aiManagers/namespaces/listAccessKeys/action (an
+# SDK page shows only the path).
+#
+# Key Vault secrets/readMetadata/action is not here. Its Learn row: "List or
+# view the properties of a secret, but not its value."
 _PERMISSIONS = "https://learn.microsoft.com/azure/role-based-access-control/permissions/"
 
-CREDENTIAL_ACTION_SOURCES: Dict[str, str] = {
-    # Microsoft.Compute/disks/beginGetAccess/action: "Get the SAS URI of the
-    # Disk for blob access".
-    "begingetaccess": _PERMISSIONS + "compute#microsoftcompute",
-    # Microsoft.VideoIndexer/accounts/generateAccessToken/action: "Generate an
-    # Azure Video Indexer access token."
-    "generateaccesstoken": _PERMISSIONS + "ai-machine-learning#microsoftvideoindexer",
-    # Microsoft.DataBoxEdge/.../generatesastoken/action: "Gets the SAS Token
-    # for a specific image".
-    "generatesastoken": _PERMISSIONS + "migration#microsoftdataboxedge",
-    # Microsoft.ContainerService/aiManagers/namespaces/listAccessKeys:
-    # "Returns the namespace-scoped LLM gateway endpoint and the current API
-    # keys." The RBAC permissions page does not list this operation.
-    "listaccesskeys": (
-        "https://learn.microsoft.com/dotnet/api/azure.resourcemanager."
-        "containerserviceaimanager.aimanagernamespaceresource.getaccesskeys"
-        "?view=azure-dotnet-preview"
-    ),
-    # Microsoft.Storage/storageAccounts/listAccountSas/action: "Returns the
-    # Account SAS token for the specified storage account."
-    "listaccountsas": _PERMISSIONS + "storage#microsoftstorage",
-    # Microsoft.Search/searchServices/listAdminKeys/action: "Reads the admin
-    # keys."
-    "listadminkeys": _PERMISSIONS + "ai-machine-learning#microsoftsearch",
-    # Microsoft.HybridContainerService/.../listAdminKubeconfig/action: "Lists
-    # the admin credentials of a provisioned cluster instance".
-    "listadminkubeconfig": _PERMISSIONS + "hybrid-multicloud#microsofthybridcontainerservice",
-    # Microsoft.Datadog/monitors/listApiKeys: "List the api keys for a given
-    # monitor resource." The response holds the key value. The RBAC
-    # permissions pages do not list Microsoft.Datadog.
-    "listapikeys": "https://learn.microsoft.com/rest/api/datadog/monitors/list-api-keys",
-    # Microsoft.DataMigration/sqlMigrationServices/listAuthKeys/action:
-    # "Retrieve the List of Authentication Keys".
-    "listauthkeys": _PERMISSIONS + "migration#microsoftdatamigration",
-    # Microsoft.ContainerService/managedClusters/listClusterAdminCredential/
-    # action: "List the clusterAdmin credential of a managed cluster".
-    "listclusteradmincredential": _PERMISSIONS + "containers#microsoftcontainerservice",
-    # .../listClusterMonitoringUserCredential/action: "List the
-    # clusterMonitoringUser credential of a managed cluster".
-    "listclustermonitoringusercredential": _PERMISSIONS + "containers#microsoftcontainerservice",
-    # .../listClusterUserCredential/action: "List the clusterUser credential
-    # of a managed cluster".
-    "listclusterusercredential": _PERMISSIONS + "containers#microsoftcontainerservice",
-    # Microsoft.Kubernetes/connectedClusters/listClusterUserCredentials/
-    # action: "List clusterUser credential(preview)".
-    "listclusterusercredentials": _PERMISSIONS + "hybrid-multicloud#microsoftkubernetes",
-    # Microsoft.DocumentDB/databaseAccounts/listConnectionStrings/action: "Get
-    # the connection strings for a database account".
-    "listconnectionstrings": _PERMISSIONS + "databases#microsoftdocumentdb",
-    # Microsoft.ContainerService/managedClusters/managedNamespaces/
-    # listCredential/action: "List cluster credentials of a managed
-    # namespace".
-    "listcredential": _PERMISSIONS + "containers#microsoftcontainerservice",
-    # Microsoft.ContainerRegistry/registries/listCredentials/action: "Lists the
-    # login credentials for the specified container registry."
-    "listcredentials": _PERMISSIONS + "containers#microsoftcontainerregistry",
-    # Microsoft.HybridConnectivity/endpoints/listIngressGatewayCredentials/
-    # action: "Gets the ingress gateway endpoint credentials".
-    "listingressgatewaycredentials": _PERMISSIONS + "hybrid-multicloud#microsofthybridconnectivity",
-    # Microsoft.Storage/storageAccounts/listkeys/action: "Returns the access
-    # keys for the specified storage account."
-    "listkeys": _PERMISSIONS + "storage#microsoftstorage",
-    # microsoft.web/sites/functions/listsecrets/action: "List Function
-    # secrets."
-    "listsecrets": _PERMISSIONS + "web-and-mobile#microsoftweb",
-    # Microsoft.Storage/storageAccounts/listServiceSas/action: "Returns the
-    # Service SAS token for the specified storage account."
-    "listservicesas": _PERMISSIONS + "storage#microsoftstorage",
-    # Microsoft.KubernetesConfiguration/namespaces/listUserCredential/action:
+CREDENTIAL_OPERATIONS: Dict[str, str] = {
+    # --- Storage ---
+    # "Returns the access keys for the specified storage account."
+    "microsoft.storage/storageaccounts/listkeys/action": _PERMISSIONS + "storage#microsoftstorage",
+    # "Regenerates the access keys for the specified storage account."
+    "microsoft.storage/storageaccounts/regeneratekey/action": _PERMISSIONS + "storage#microsoftstorage",
+    # "Returns the Account SAS token for the specified storage account."
+    "microsoft.storage/storageaccounts/listaccountsas/action": _PERMISSIONS + "storage#microsoftstorage",
+    # "Returns the Service SAS token for the specified storage account."
+    "microsoft.storage/storageaccounts/listservicesas/action": _PERMISSIONS + "storage#microsoftstorage",
+    # "List local user keys"
+    "microsoft.storage/storageaccounts/localusers/listkeys/action": _PERMISSIONS + "storage#microsoftstorage",
+    # --- Compute ---
+    # "Get the SAS URI of the Disk for blob access"
+    "microsoft.compute/disks/begingetaccess/action": _PERMISSIONS + "compute#microsoftcompute",
+    # "Get the SAS URI of the Snapshot for blob access"
+    "microsoft.compute/snapshots/begingetaccess/action": _PERMISSIONS + "compute#microsoftcompute",
+    # "Get the SAS URI of VirtualMachineScaleSets Disk"
+    "microsoft.compute/virtualmachinescalesets/disks/begingetaccess/action": _PERMISSIONS + "compute#microsoftcompute",
+    # "Get the SAS URI of the Gallery Remote Container Image for blob access"
+    "microsoft.compute/galleries/remotecontainerimages/begingetaccess/action": _PERMISSIONS + "compute#microsoftcompute",
+    # "Get the SAS URI of the incremental DiskRestorePoint"
+    "microsoft.compute/restorepointcollections/restorepoints/diskrestorepoints/begingetaccess/action": _PERMISSIONS + "compute#microsoftcompute",
+    # "List Secrets of a Dapr Component"
+    "microsoft.app/connectedenvironments/daprcomponents/listsecrets/action": _PERMISSIONS + "compute#microsoftapp",
+    # "List Secrets of a Dapr Component"
+    "microsoft.app/managedenvironments/daprcomponents/listsecrets/action": _PERMISSIONS + "compute#microsoftapp",
+    # "List Workspace api keys"
+    "microsoft.quantum/workspaces/listkeys/action": _PERMISSIONS + "compute#microsoftquantum",
+    # "Regenerate Workspace api key"
+    "microsoft.quantum/workspaces/regeneratekey/action": _PERMISSIONS + "compute#microsoftquantum",
+    # --- Containers ---
+    # "Lists the login credentials for the specified container registry."
+    "microsoft.containerregistry/registries/listcredentials/action": _PERMISSIONS + "containers#microsoftcontainerregistry",
+    # "List AI Manager Credential"
+    "microsoft.containerservice/aimanagers/listcredential/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # "List AI Manager Namespace Credential"
+    "microsoft.containerservice/aimanagers/namespaces/listcredential/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # "List fleet credentials"
+    "microsoft.containerservice/fleets/listcredentials/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # "Get a managed cluster access profile by role name using list credential"
+    "microsoft.containerservice/managedclusters/accessprofiles/listcredential/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # "List the clusterAdmin credential of a managed cluster"
+    "microsoft.containerservice/managedclusters/listclusteradmincredential/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # "List the clusterUser credential of a managed cluster"
+    "microsoft.containerservice/managedclusters/listclusterusercredential/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # "List the clusterMonitoringUser credential of a managed cluster"
+    "microsoft.containerservice/managedclusters/listclustermonitoringusercredential/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # "List cluster credentials of a managed namespace"
+    "microsoft.containerservice/managedclusters/managednamespaces/listcredential/action": _PERMISSIONS + "containers#microsoftcontainerservice",
+    # --- Databases ---
+    # "List keys of a database account"
+    "microsoft.documentdb/databaseaccounts/listkeys/action": _PERMISSIONS + "databases#microsoftdocumentdb",
+    # "Reads the database account readonly keys."
+    "microsoft.documentdb/databaseaccounts/readonlykeys/action": _PERMISSIONS + "databases#microsoftdocumentdb",
+    # "Get the connection strings for a database account"
+    "microsoft.documentdb/databaseaccounts/listconnectionstrings/action": _PERMISSIONS + "databases#microsoftdocumentdb",
+    # "Rotate keys of a database account"
+    "microsoft.documentdb/databaseaccounts/regeneratekey/action": _PERMISSIONS + "databases#microsoftdocumentdb",
+    # "List connection strings for a given Mongo Cluster"
+    "microsoft.documentdb/mongoclusters/listconnectionstrings/action": _PERMISSIONS + "databases#microsoftdocumentdb",
+    # "View the value of Redis Cache access keys in the management portal"
+    "microsoft.cache/redis/listkeys/action": _PERMISSIONS + "databases#microsoftcache",
+    # --- AI + machine learning ---
+    # "List Connection with Secrets"
+    "microsoft.botservice/botservices/connections/listwithsecrets/action": _PERMISSIONS + "ai-machine-learning#microsoftbotservice",
+    # "Action to Regenerate Channel Keys"
+    "microsoft.botservice/botservices/channels/regeneratekeys/action": _PERMISSIONS + "ai-machine-learning#microsoftbotservice",
+    # "List keys"
+    "microsoft.cognitiveservices/accounts/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftcognitiveservices",
+    # "List secrets"
+    "microsoft.cognitiveservices/accounts/connections/listsecrets/action": _PERMISSIONS + "ai-machine-learning#microsoftcognitiveservices",
+    # "List secrets"
+    "microsoft.cognitiveservices/accounts/projects/connections/listsecrets/action": _PERMISSIONS + "ai-machine-learning#microsoftcognitiveservices",
+    # "Read connection credentials"
+    "microsoft.cognitiveservices/accounts/aiservices/connections/listsecrets/action": _PERMISSIONS + "ai-machine-learning#microsoftcognitiveservices",
+    # "List secrets for a Machine Learning Services Workspace"
+    "microsoft.machinelearningservices/workspaces/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "List secrets for compute resources in Machine Learning Services Workspace"
+    "microsoft.machinelearningservices/workspaces/computes/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Gets the Machine Learning Services connection with secret values"
+    "microsoft.machinelearningservices/workspaces/connections/listsecrets/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Lists datastore secrets in Machine Learning Services Workspace(s)"
+    "microsoft.machinelearningservices/workspaces/datastores/listsecrets/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "List secrets in Machine Learning Services Workspace(s)"
+    "microsoft.machinelearningservices/workspaces/metadata/listsecrets/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Regenerate Keys action for Online Endpoint in Machine Learning Services Workspace(s)"
+    "microsoft.machinelearningservices/workspaces/onlineendpoints/regeneratekeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Lists keys for the Machine Learning Services endpoint"
+    "microsoft.machinelearningservices/workspaces/endpoints/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Retrieve auth keys to score Online Endpoints in Machine Learning Services Workspace(s)"
+    "microsoft.machinelearningservices/workspaces/onlineendpoints/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Lists keys for batch inference endpoints in Machine Learning Services Workspace(s)"
+    "microsoft.machinelearningservices/workspaces/batchendpoints/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Lists the keys for the Machine Learning Service Workspaces Serverless Endpoint(s)"
+    "microsoft.machinelearningservices/workspaces/serverlessendpoints/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Regenerates the keys for the Machine Learning Service Workspaces Serverless Endpoint(s)"
+    "microsoft.machinelearningservices/workspaces/serverlessendpoints/regeneratekeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Lists keys for ACI services in Machine Learning Services Workspace(s)"
+    "microsoft.machinelearningservices/workspaces/services/aci/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Lists keys for AKS services in Machine Learning Services Workspace(s)"
+    "microsoft.machinelearningservices/workspaces/services/aks/listkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftmachinelearningservices",
+    # "Reads the admin keys."
+    "microsoft.search/searchservices/listadminkeys/action": _PERMISSIONS + "ai-machine-learning#microsoftsearch",
+    # "Generate an Azure Video Indexer access token."
+    "microsoft.videoindexer/accounts/generateaccesstoken/action": _PERMISSIONS + "ai-machine-learning#microsoftvideoindexer",
+    # --- Web and Mobile ---
+    # "List Secrets Api Management Accounts APIs Connections."
+    "microsoft.web/apimanagementaccounts/apis/connections/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # "List a Container App Secrets"
+    "microsoft.web/containerapps/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # "Web Apps List Secrets From Snapshot."
+    "microsoft.web/sites/config/snapshots/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # "List Function secrets."
+    "microsoft.web/sites/functions/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # "Web Apps List Slot Secrets From Snapshot."
+    "microsoft.web/sites/slots/config/snapshots/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # "List Secrets Web Apps Slots Functions."
+    "microsoft.web/sites/slots/functions/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # "List the secrets for a Static Site"
+    "microsoft.web/staticsites/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # "View the value of SignalR access keys in the management portal or through API"
+    "microsoft.signalrservice/signalr/listkeys/action": _PERMISSIONS + "web-and-mobile#microsoftsignalrservice",
+    # --- Migration ---
+    # "Lists the unencrypted credentials related to the order."
+    "microsoft.databox/jobs/listcredentials/action": _PERMISSIONS + "migration#microsoftdatabox",
+    # "Gets the SAS Token for a specific image"
+    "microsoft.databoxedge/databoxedgedevices/publishers/offers/skus/versions/generatesastoken/action": _PERMISSIONS + "migration#microsoftdataboxedge",
+    # "Retrieve the List of Authentication Keys"
+    "microsoft.datamigration/sqlmigrationservices/listauthkeys/action": _PERMISSIONS + "migration#microsoftdatamigration",
+    # "Regenerate the Authentication Keys"
+    "microsoft.datamigration/sqlmigrationservices/regenerateauthkeys/action": _PERMISSIONS + "migration#microsoftdatamigration",
+    # --- Hybrid + multicloud ---
+    # "Gets the endpoint access credentials to the resource."
+    "microsoft.hybridconnectivity/endpoints/listcredentials/action": _PERMISSIONS + "hybrid-multicloud#microsofthybridconnectivity",
+    # "Gets the ingress gateway endpoint credentials"
+    "microsoft.hybridconnectivity/endpoints/listingressgatewaycredentials/action": _PERMISSIONS + "hybrid-multicloud#microsofthybridconnectivity",
+    # "Lists the AAD user credentials of a provisioned cluster instance used only in direct mode."
+    "microsoft.hybridcontainerservice/provisionedclusterinstances/listuserkubeconfig/action": _PERMISSIONS + "hybrid-multicloud#microsofthybridcontainerservice",
+    # "Lists the admin credentials of a provisioned cluster instance used only in direct mode."
+    "microsoft.hybridcontainerservice/provisionedclusterinstances/listadminkubeconfig/action": _PERMISSIONS + "hybrid-multicloud#microsofthybridcontainerservice",
+    # "Lists the AAD user credentials of a provisioned cluster used only in direct mode."
+    "microsoft.hybridcontainerservice/provisionedclusters/listclusterusercredential/action": _PERMISSIONS + "hybrid-multicloud#microsofthybridcontainerservice",
+    # "List clusterUser credential(preview)"
+    "microsoft.kubernetes/connectedclusters/listclusterusercredentials/action": _PERMISSIONS + "hybrid-multicloud#microsoftkubernetes",
+    # "List clusterUser credential"
+    "microsoft.kubernetes/connectedclusters/listclusterusercredential/action": _PERMISSIONS + "hybrid-multicloud#microsoftkubernetes",
     # "Get User Credentials for the parent cluster of the namespace resource."
-    "listusercredential": _PERMISSIONS + "hybrid-multicloud#microsoftkubernetesconfiguration",
-    # Microsoft.HybridContainerService/.../listUserKubeconfig/action: "Lists
-    # the AAD user credentials of a provisioned cluster instance".
-    "listuserkubeconfig": _PERMISSIONS + "hybrid-multicloud#microsofthybridcontainerservice",
-    # Microsoft.BotService/botServices/connections/listwithsecrets/action:
-    # "List Connection with Secrets".
-    "listwithsecrets": _PERMISSIONS + "ai-machine-learning#microsoftbotservice",
-    # Microsoft.DocumentDB/databaseAccounts/readonlykeys/action: "Reads the
-    # database account readonly keys."
-    "readonlykeys": _PERMISSIONS + "databases#microsoftdocumentdb",
-    # Microsoft.DataMigration/sqlMigrationServices/regenerateAuthKeys/action:
-    # "Regenerate the Authentication Keys".
-    "regenerateauthkeys": _PERMISSIONS + "migration#microsoftdatamigration",
-    # Microsoft.Storage/storageAccounts/regeneratekey/action: "Regenerates the
-    # access keys for the specified storage account."
-    "regeneratekey": _PERMISSIONS + "storage#microsoftstorage",
-    # Microsoft.BotService/botServices/channels/regeneratekeys/action: "Action
-    # to Regenerate Channel Keys".
-    "regeneratekeys": _PERMISSIONS + "ai-machine-learning#microsoftbotservice",
-    # Microsoft.OperationalInsights/workspaces/sharedkeys/action: "Retrieves
-    # the shared keys for the workspace."
-    "sharedkeys": _PERMISSIONS + "monitor#microsoftoperationalinsights",
+    "microsoft.kubernetesconfiguration/namespaces/listusercredential/action": _PERMISSIONS + "hybrid-multicloud#microsoftkubernetesconfiguration",
+    # "Get an appliance cluster user credential"
+    "microsoft.resourceconnector/appliances/listclusterusercredential/action": _PERMISSIONS + "hybrid-multicloud#microsoftresourceconnector",
+    # "Get an appliance cluster customer user keys"
+    "microsoft.resourceconnector/appliances/listkeys/action": _PERMISSIONS + "hybrid-multicloud#microsoftresourceconnector",
+    # --- Integration ---
+    # "Reads the keys for a communication service"
+    "microsoft.communication/communicationservices/listkeys/action": _PERMISSIONS + "integration#microsoftcommunication",
+    # "Regenerates the primary or secondary key for a communication service"
+    "microsoft.communication/communicationservices/regeneratekey/action": _PERMISSIONS + "integration#microsoftcommunication",
+    # --- Monitor ---
+    # "Retrieves the shared keys for the workspace."
+    "microsoft.operationalinsights/workspaces/sharedkeys/action": _PERMISSIONS + "monitor#microsoftoperationalinsights",
+    # "Retrieves the list keys for the workspace."
+    "microsoft.operationalinsights/workspaces/listkeys/action": _PERMISSIONS + "monitor#microsoftoperationalinsights",
+    # --- Security (a dataAction; contract rules 14 and 15) ---
+    # "Gets the value of a secret."
+    "microsoft.keyvault/vaults/secrets/getsecret/action": _PERMISSIONS + "security#microsoftkeyvault",
 }
 
-CREDENTIAL_ACTION_NAMES = frozenset(CREDENTIAL_ACTION_SOURCES)
+# These operations of CREDENTIAL_OPERATIONS are data actions. Learn lists
+# them in the DataAction table of their page. Only dataActions grant a data
+# action. A wildcard in actions, for example "Microsoft.KeyVault/*", does
+# not grant it (Learn role-definitions page). All other entries are actions.
+CREDENTIAL_DATA_OPERATIONS = frozenset({
+    "microsoft.keyvault/vaults/secrets/getsecret/action",
+})
 
-# These data actions read a secret value. Learn documents that. They do not
-# change the bucket. A role with only these reads stays data_read (sponsor
-# decision: cite, do not re-weight). They only give the basis
-# microsoft_documented and the source. They are not in
-# CREDENTIAL_ACTION_SOURCES, because that list makes a role data_write.
-# readMetadata/action is not here. Learn: "...but not its value."
-SECRET_READ_SOURCES: Dict[str, str] = {
-    # Microsoft.KeyVault/vaults/secrets/getSecret/action: "Gets the value of
-    # a secret." Contract rule 14.
-    "microsoft.keyvault/vaults/secrets/getsecret/action": (
-        _PERMISSIONS + "security#microsoftkeyvault"
-    ),
-}
+# The action names of the cited operations, for example "listkeys". An
+# "/action" with one of these names is never read-style, also for a provider
+# that is not in CREDENTIAL_OPERATIONS. This is tool judgment. It does not
+# make a role credential_access.
+_CREDENTIAL_STYLE_NAMES = frozenset(op.split("/")[-2] for op in CREDENTIAL_OPERATIONS)
 
 
 def _action_name(action: str) -> str | None:
@@ -338,7 +435,7 @@ def _is_read_style(action: str) -> bool:
         return True
 
     name = _action_name(action)
-    if name is None or name in CREDENTIAL_ACTION_NAMES:
+    if name is None or name in _CREDENTIAL_STYLE_NAMES:
         return False
 
     return name.startswith(READ_STYLE_ACTION_PREFIXES) or "download" in name
@@ -464,37 +561,37 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
         if a in BROAD_ACTIONS:
             return _rule("resource_control_broad", a, PRIVILEGED_ADMIN_SOURCE)
 
+    # 3) Credential access. The role effectively grants an operation in
+    #    CREDENTIAL_OPERATIONS. The test expands the wildcards and applies
+    #    notActions and notDataActions. An action is tested against actions.
+    #    A data action is tested against dataActions.
+    #    A control-plane write on a Key Vault (vaults/write) is not here.
+    #    That path depends on the permission model of the vault. The tool
+    #    cannot see that model.
+    for operation, source in CREDENTIAL_OPERATIONS.items():
+        if operation in CREDENTIAL_DATA_OPERATIONS:
+            granted_by = _role_grants_data(blocks, operation)
+        else:
+            granted_by = _role_grants(blocks, operation)
+        if granted_by:
+            return _result("credential_access", granted_by, BASIS_MICROSOFT_DOCUMENTED, source)
+
     # The rules below are in the order of the weights in
     # config/risk_weights.json, the highest first. Thus a role that matches
     # two rules gets the riskier bucket.
 
-    # 3) Data plane write. The role can change or delete stored data, or it
-    #    can get a credential that gives that access. Use the strongest
-    #    evidence: a verb write, then a documented credential action, then
-    #    an "/action" write.
+    # 4) Data plane write. The role can change or delete stored data. A verb
+    #    write is a Microsoft rule. An "/action" write is tool judgment.
     data_write = _write_evidence(data_actions)
-    if data_write and data_write[1] == BASIS_MICROSOFT_RULE:
-        return _rule("data_write", data_write[0])
-
-    for a in actions:
-        name = _action_name(a)
-        if name in CREDENTIAL_ACTION_SOURCES:
-            return _result(
-                "data_write", a, BASIS_MICROSOFT_DOCUMENTED, CREDENTIAL_ACTION_SOURCES[name]
-            )
-
     if data_write:
-        return _judgment("data_write", data_write[0])
+        action, basis = data_write
+        if basis == BASIS_MICROSOFT_RULE:
+            return _rule("data_write", action)
+        return _judgment("data_write", action)
 
-    # 4) Data plane read. All data actions read. A documented secret read
-    #    gives microsoft_documented. If not, and one of them reads only
+    # 5) Data plane read. All data actions read. If one of them reads only
     #    because of the read-style list, the bucket is tool judgment.
     if data_actions:
-        for a in data_actions:
-            if a in SECRET_READ_SOURCES:
-                return _result(
-                    "data_read", a, BASIS_MICROSOFT_DOCUMENTED, SECRET_READ_SOURCES[a]
-                )
         if all(a.endswith("/read") for a in data_actions):
             return _rule("data_read", data_actions[0])
         return _judgment("data_read", data_actions[0])
@@ -502,7 +599,7 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
     # Writes that change a resource. Housekeeping entries do not count.
     control_write = _write_evidence([a for a in actions if not _is_housekeeping(a)])
 
-    # 5) Narrow resource control. The role writes, but it has no broad
+    # 6) Narrow resource control. The role writes, but it has no broad
     #    wildcard.
     if control_write:
         action, basis = control_write
@@ -510,7 +607,7 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
             return _rule("resource_control_narrow", action)
         return _judgment("resource_control_narrow", action)
 
-    # 6) Read only. No write remains. If every action ends in "/read", the
+    # 7) Read only. No write remains. If every action ends in "/read", the
     #    verb decides. If not, the read-style list or the housekeeping list
     #    decides.
     if all(a.endswith("/read") for a in actions):

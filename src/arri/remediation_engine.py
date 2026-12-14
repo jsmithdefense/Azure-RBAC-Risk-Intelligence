@@ -62,6 +62,7 @@ def _update_audit_record(path: Path, record_id: str, updates: dict[str, Any]) ->
 def _execute_remove_role_assignment(
     params: dict[str, Any],
     credential: Any,
+    client_factory: Any = None,
 ) -> dict[str, Any]:
     subscription_id = params["subscription_id"]
     scope = params["scope"]
@@ -69,7 +70,9 @@ def _execute_remove_role_assignment(
     role_name = params["role_name"]
 
     try:
-        client = AuthorizationManagementClient(credential, subscription_id)
+        # Read the module attribute at call time. Thus a test can replace it.
+        factory = client_factory or AuthorizationManagementClient
+        client = factory(credential, subscription_id)
 
         assignments = list(
             client.role_assignments.list_for_scope(
@@ -123,11 +126,17 @@ def _execute_remove_role_assignment(
         return {"status": "success", "error": f"Validation query failed: {exc}", "validation_result": None}
 
 
-def _execute_action(action: dict[str, Any], credential: Any) -> dict[str, Any]:
+def _execute_action(
+    action: dict[str, Any],
+    credential: Any,
+    client_factory: Any = None,
+) -> dict[str, Any]:
     action_type = action.get("action_type", "")
 
     if action_type == "remove_role_assignment":
-        return _execute_remove_role_assignment(action.get("parameters", {}), credential)
+        return _execute_remove_role_assignment(
+            action.get("parameters", {}), credential, client_factory
+        )
 
     if action_type == "convert_to_pim_eligible":
         print(
@@ -224,7 +233,19 @@ def _parse_selection(
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def run_remediation_engine(report_path: str, credential: Any) -> None:
+def run_remediation_engine(
+    report_path: str,
+    credential: Any,
+    *,
+    client_factory: Any = None,
+) -> None:
+    """
+    Show the remediation actions of the report and run the selected ones.
+
+    client_factory makes the authorization client. None means
+    AuthorizationManagementClient. Demo mode gives the fake demo client.
+    Thus a demo run cannot make an Azure call.
+    """
     # Read report
     try:
         report_file = _resolve_report_path(report_path)
@@ -297,7 +318,7 @@ def run_remediation_engine(report_path: str, credential: Any) -> None:
         }
         _append_audit_record(audit_path, audit_record)
 
-        result = _execute_action(action, credential)
+        result = _execute_action(action, credential, client_factory)
 
         audit_updates = {
             "status": result["status"],

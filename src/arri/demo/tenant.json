@@ -1,0 +1,261 @@
+{
+  "_comment": [
+    "This is the demo tenant for `arri --demo` and for arri-mcp with ARRI_DEMO=1.",
+    "All the data is fake. Each subscription, principal and assignment ID is a",
+    "placeholder of the form 00000000-0000-0000-0000-0000000000NN.",
+    "Each role definition ID is the real ID of a built-in role in",
+    "data/azure_builtin_roles.json. The demo loader examines each one.",
+    "Do not put a real tenant, subscription or object ID in this file."
+  ],
+  "subscriptions": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "name": "demo-sub-prod",
+      "state": "Enabled"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "name": "demo-sub-dev",
+      "state": "Enabled"
+    }
+  ],
+  "principals": [
+    {
+      "id": "00000000-0000-0000-0000-000000000011",
+      "name": "demo-owner",
+      "type": "User",
+      "note": "Owner of the production subscription. Also User Access Administrator on dev."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000012",
+      "name": "demo-contributor",
+      "type": "User",
+      "note": "Contributor on the production subscription."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000013",
+      "name": "demo-secrets-app",
+      "type": "ServicePrincipal",
+      "note": "Application that reads secrets from one key vault."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000014",
+      "name": "demo-identity",
+      "type": "ManagedIdentity",
+      "note": "Managed identity that writes blobs to one storage account."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000015",
+      "name": "demo-reader",
+      "type": "User",
+      "note": "Reader on both subscriptions."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000016",
+      "name": "demo-group",
+      "type": "Group",
+      "member_count": 4,
+      "note": "Group with Contributor on the dev subscription."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000017",
+      "name": "demo-stacker",
+      "type": "User",
+      "note": "No single assignment is Critical. The sum of the assignments is Critical."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000018",
+      "name": "demo-ci-pipeline",
+      "type": "ServicePrincipal",
+      "note": "Deployment pipeline that can assign roles in one resource group."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000019",
+      "name": "demo-backup-identity",
+      "type": "ManagedIdentity",
+      "note": "Managed identity that reads all blobs in production."
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000001a",
+      "name": "demo-network-team",
+      "type": "Group",
+      "member_count": 3,
+      "note": "Group with Network Contributor on one resource group."
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000001b",
+      "name": "demo-user-alice",
+      "type": "User",
+      "note": "Virtual Machine Contributor on one dev resource group."
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000001c",
+      "name": "demo-auditors",
+      "type": "Group",
+      "member_count": 2,
+      "note": "Group with Monitoring Reader on both subscriptions."
+    }
+  ],
+  "role_assignments": [
+    {
+      "name": "00000000-0000-0000-0000-000000000041",
+      "principal_id": "00000000-0000-0000-0000-000000000011",
+      "principal": "demo-owner",
+      "role": "Owner",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000042",
+      "principal_id": "00000000-0000-0000-0000-000000000011",
+      "principal": "demo-owner",
+      "role": "User Access Administrator",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/18d7d88d-d35e-4fb5-a5c3-7773c20a72d9",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000043",
+      "principal_id": "00000000-0000-0000-0000-000000000011",
+      "principal": "demo-owner",
+      "role": "Key Vault Administrator",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/00482a5a-887f-4fb3-b363-3b7fe8e74483",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000044",
+      "principal_id": "00000000-0000-0000-0000-000000000012",
+      "principal": "demo-contributor",
+      "role": "Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000045",
+      "principal_id": "00000000-0000-0000-0000-000000000013",
+      "principal": "demo-secrets-app",
+      "role": "Key Vault Secrets User",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/4633458b-17de-408a-b874-0445c86b69e6",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.KeyVault/vaults/kv-demo-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000046",
+      "principal_id": "00000000-0000-0000-0000-000000000014",
+      "principal": "demo-identity",
+      "role": "Storage Blob Data Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-data/providers/Microsoft.Storage/storageAccounts/stdemodata"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000047",
+      "principal_id": "00000000-0000-0000-0000-000000000015",
+      "principal": "demo-reader",
+      "role": "Reader",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000048",
+      "principal_id": "00000000-0000-0000-0000-000000000015",
+      "principal": "demo-reader",
+      "role": "Reader",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000049",
+      "principal_id": "00000000-0000-0000-0000-000000000016",
+      "principal": "demo-group",
+      "role": "Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002"
+    },
+    {
+      "name": "00000000-0000-0000-0000-00000000004a",
+      "principal_id": "00000000-0000-0000-0000-000000000017",
+      "principal": "demo-stacker",
+      "role": "Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-00000000004b",
+      "principal_id": "00000000-0000-0000-0000-000000000017",
+      "principal": "demo-stacker",
+      "role": "Key Vault Secrets User",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/4633458b-17de-408a-b874-0445c86b69e6",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-00000000004c",
+      "principal_id": "00000000-0000-0000-0000-000000000017",
+      "principal": "demo-stacker",
+      "role": "Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-00000000004d",
+      "principal_id": "00000000-0000-0000-0000-000000000017",
+      "principal": "demo-stacker",
+      "role": "Storage Blob Data Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-data"
+    },
+    {
+      "name": "00000000-0000-0000-0000-00000000004e",
+      "principal_id": "00000000-0000-0000-0000-000000000018",
+      "principal": "demo-ci-pipeline",
+      "role": "Role Based Access Control Administrator",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/f58310d9-a9f6-439a-9e8d-f62e7b41a168",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-00000000004f",
+      "principal_id": "00000000-0000-0000-0000-000000000018",
+      "principal": "demo-ci-pipeline",
+      "role": "Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000050",
+      "principal_id": "00000000-0000-0000-0000-000000000019",
+      "principal": "demo-backup-identity",
+      "role": "Storage Blob Data Reader",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000051",
+      "principal_id": "00000000-0000-0000-0000-00000000001a",
+      "principal": "demo-network-team",
+      "role": "Network Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/4d97b98b-1d4f-4787-a291-c67834d212e7",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-network"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000052",
+      "principal_id": "00000000-0000-0000-0000-00000000001b",
+      "principal": "demo-user-alice",
+      "role": "Virtual Machine Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/9980e02c-c2be-4d73-94e8-173b1dc7cf3c",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000053",
+      "principal_id": "00000000-0000-0000-0000-00000000001c",
+      "principal": "demo-auditors",
+      "role": "Monitoring Reader",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/43d0d8ad-25c7-4714-9337-8ba259a9fe05",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000054",
+      "principal_id": "00000000-0000-0000-0000-00000000001c",
+      "principal": "demo-auditors",
+      "role": "Monitoring Reader",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/43d0d8ad-25c7-4714-9337-8ba259a9fe05",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000002"
+    }
+  ]
+}

@@ -284,9 +284,13 @@ def analyze_subscription(
     subscription_name: str,
     credential: DefaultAzureCredential,
     cfg,
+    client_factory=None,
 ) -> tuple[list, dict, dict, dict]:
     """
     Analyze one subscription.
+
+    client_factory makes the authorization client. None means
+    AuthorizationManagementClient. Demo mode gives the fake demo client.
 
     Returns:
         (records, taxonomy, actions, classifications). See
@@ -294,7 +298,8 @@ def analyze_subscription(
     """
     print(f"\nAnalyzing subscription: {subscription_name} ({subscription_id})")
     
-    authz = AuthorizationManagementClient(credential, subscription_id)
+    factory = client_factory or AuthorizationManagementClient
+    authz = factory(credential, subscription_id)
     role_lookup = build_role_definition_lookup(authz, subscription_id)
     records = collect_role_assignments(authz, subscription_id, role_lookup)
     
@@ -317,15 +322,38 @@ def _run() -> None:
         action="store_true",
         help="Suppress AI enrichment output; only print progress lines",
     )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help=(
+            "Run on the demo tenant in the package. No Azure sign-in and no "
+            "Azure call. All IDs are placeholders."
+        ),
+    )
     args = parser.parse_args()
 
-    try:
-        credential = DefaultAzureCredential(exclude_interactive_browser_credential=True)
-        available_subs = enumerate_subscriptions(credential)
-    except ClientAuthenticationError:
-        print("\nError: Not authenticated with Azure.")
-        print("Run 'az login' and try again.\n")
-        sys.exit(1)
+    if args.demo:
+        # Demo mode: the demo module replaces each Azure part. Thus the run
+        # builds no Azure credential and makes no Azure call.
+        from . import demo
+
+        print("DEMO MODE: ARRI reads the demo tenant in the package. It makes no Azure call.")
+        credential = demo.DemoCredential()
+        available_subs = demo.enumerate_subscriptions(credential)
+        client_factory = demo.DemoAuthorizationClient
+        name_lookup = demo.principal_name
+        member_lookup = demo.group_member_count
+    else:
+        try:
+            credential = DefaultAzureCredential(exclude_interactive_browser_credential=True)
+            available_subs = enumerate_subscriptions(credential)
+        except ClientAuthenticationError:
+            print("\nError: Not authenticated with Azure.")
+            print("Run 'az login' and try again.\n")
+            sys.exit(1)
+        client_factory = AuthorizationManagementClient
+        name_lookup = resolve_principal_name
+        member_lookup = get_group_member_count
     
     if not available_subs:
         print("No active subscriptions found.")
@@ -355,6 +383,7 @@ def _run() -> None:
             sub['name'],
             credential,
             cfg,
+            client_factory=client_factory,
         )
         
         all_records.extend(records)
@@ -395,13 +424,13 @@ def _run() -> None:
     for p in top_principals:
         cache_key = (p.principal_id, p.principal_type)
         if cache_key not in name_cache:
-            name_cache[cache_key] = resolve_principal_name(
+            name_cache[cache_key] = name_lookup(
                 credential,
                 p.principal_id,
                 p.principal_type,
             )
         if p.principal_type == "Group" and p.principal_id not in member_count_cache:
-            member_count_cache[p.principal_id] = get_group_member_count(
+            member_count_cache[p.principal_id] = member_lookup(
                 credential,
                 p.principal_id,
             )
@@ -487,7 +516,7 @@ def _run() -> None:
     run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
     if run_remediation == "y":
         from .remediation_engine import run_remediation_engine
-        run_remediation_engine(report_path, credential)
+        run_remediation_engine(report_path, credential, client_factory=client_factory)
 
 
 def main() -> None:

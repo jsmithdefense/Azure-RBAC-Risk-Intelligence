@@ -51,7 +51,8 @@ def select_subscriptions_interactive(
     
     choice = input("Select subscriptions to analyze (comma-separated numbers, or 0 for all): ").strip()
     
-    if choice == "0":
+    # 0 or an empty line selects all subscriptions.
+    if choice == "0" or not choice:
         return available_subs
     
     try:

@@ -281,12 +281,14 @@ def resolve_config(
     if not base_url:
         raise LLMError(
             "No LLM endpoint is configured. Set LLM_BASE_URL, or add base_url to "
-            "config/llm.json. For example, use https://openrouter.ai/api/v1 for "
-            "OpenRouter, or http://localhost:11434/v1 for Ollama."
+            "the file that ARRI_LLM_CONFIG names. For example, use "
+            "https://openrouter.ai/api/v1 for OpenRouter, or "
+            "http://localhost:11434/v1 for Ollama."
         )
     if not model:
         raise LLMError(
-            "No model is configured. Set LLM_MODEL, or add model to config/llm.json."
+            "No model is configured. Set LLM_MODEL, or add model to the file "
+            "that ARRI_LLM_CONFIG names."
         )
 
     all_prices = file_defaults.get("pricing") or {}
@@ -413,7 +415,7 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
         raise LLMError(
             f"{cfg.base_url} did not answer in {cfg.timeout_seconds} seconds. "
             "A local model on a small computer can be slow. Increase "
-            "timeout_seconds in config/llm.json."
+            "timeout_seconds in the file that ARRI_LLM_CONFIG names."
         ) from exc
     except (http.client.HTTPException, OSError) as exc:
         # For example, the server closes the connection before the answer.
@@ -481,7 +483,8 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
         finish = choices[0].get("finish_reason")
         raise LLMError(
             f"{cfg.model} sent an empty answer (finish_reason={finish!r}). "
-            "If finish_reason is 'length', increase max_tokens in config/llm.json."
+            "If finish_reason is 'length', increase max_tokens in the file "
+            "that ARRI_LLM_CONFIG names."
         )
 
     return text

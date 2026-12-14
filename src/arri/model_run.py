@@ -18,7 +18,9 @@ These are the rules:
   that ARRI_LLM_CONFIG names. The packaged config/llm.json does not count.
   With no endpoint, the tool prints "No AI model is configured", makes no
   request and stops with exit code 2.
-- The tool never prints or writes the API key or a request header.
+- The tool never prints or writes the API key or a request header. It also
+  never prints or writes the user-info part of the endpoint URL
+  (`user:password@`), and it does not send that part.
 - One model error does not stop the run. The exit code is 0 when one
   principal or more gave a result. Otherwise it is 1.
 
@@ -32,9 +34,11 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -102,26 +106,58 @@ def _token_count(usage: Optional[dict[str, Any]], key: str, estimate: int) -> in
     return estimate
 
 
-def _scrub(text: str, cfg: LLMConfig) -> str:
-    """
-    Remove the API key from a text.
+# The user-info part of a URL: the text before "@" in the host part. The
+# scheme is optional here, because a wrong URL can lack it.
+_USER_INFO_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?([^/?#@]*(?:@[^/?#@]*)*)@")
 
-    An endpoint can repeat a part of the request in its error text. The key
-    must never go to the screen or into the output file.
+
+def _secret_texts(endpoint: str, api_key: Optional[str]) -> list[str]:
     """
-    if cfg.api_key:
-        text = text.replace(cfg.api_key, "[removed]")
+    List the texts that must never go to the screen or into the output
+    file: the API key, and the user name and the password of the endpoint
+    URL (`user:password@`).
+
+    The URL can hold the two values with percent codes. Thus the list has
+    each value in the two forms. The longest text is first, so that a short
+    value does not cut a long one.
+    """
+    found: set[str] = set()
+    if api_key:
+        found.add(api_key)
+    match = _USER_INFO_RE.match(endpoint.strip())
+    if match:
+        user_info = match.group(1)
+        found.add(user_info)
+        for part in user_info.split(":", 1):
+            found.add(part)
+            found.add(urllib.parse.unquote(part))
+    return sorted((text for text in found if text), key=len, reverse=True)
+
+
+def _scrub(text: str, secrets: list[str]) -> str:
+    """
+    Remove each secret text from a text.
+
+    An endpoint can repeat a part of the request in its error text, and an
+    error text can show the URL. A secret must never go to the screen or
+    into the output file.
+    """
+    for secret in secrets:
+        text = text.replace(secret, "[removed]")
     return text
 
 
-def run(cfg: LLMConfig, count: int) -> dict[str, Any]:
+def run(cfg: LLMConfig, count: int, secrets: Optional[list[str]] = None) -> dict[str, Any]:
     """
     Do the model run. Return the data for the output file.
 
     Each principal gets one request through engine.enrich_principal_detail.
     An error of one principal goes into its "error" value, and the next
-    principal continues.
+    principal continues. secrets are the texts that an error text must not
+    show. Without the argument, that is the API key.
     """
+    if secrets is None:
+        secrets = _secret_texts("", cfg.api_key)
     report = _demo_report(count)
     sub_id_to_name = engine.subscription_names(report)
     principals = report.get("principals", [])[:count]
@@ -145,7 +181,7 @@ def run(cfg: LLMConfig, count: int) -> dict[str, Any]:
                 {
                     "name": principal["name"],
                     "ok": False,
-                    "error": _scrub(message or type(exc).__name__, cfg),
+                    "error": _scrub(message or type(exc).__name__, secrets),
                     "seconds": round(time.perf_counter() - started, 3),
                     "raw_action_count": 0,
                     "kept_action_count": 0,
@@ -251,11 +287,12 @@ def _positive_int(text: str) -> int:
     return value
 
 
-def _model_config() -> LLMConfig:
+def _model_config() -> tuple[LLMConfig, list[str]]:
     """
     Find the model configuration with the rule of the MCP server.
 
-    When no endpoint is set, or the configuration is not usable, the function
+    Return the configuration and the secret texts (see _secret_texts). When
+    no endpoint is set, or the configuration is not usable, the function
     prints one message and stops with exit code 2.
     """
     env = dict(os.environ)
@@ -265,7 +302,8 @@ def _model_config() -> LLMConfig:
         print(f"The AI model configuration cannot be read: {exc}", file=sys.stderr)
         raise SystemExit(EXIT_NOT_CONFIGURED) from exc
 
-    if not operator_base_url(file_defaults, env):
+    endpoint = operator_base_url(file_defaults, env)
+    if not endpoint:
         print(
             "No AI model is configured for the model run. Set LLM_BASE_URL (and "
             f"LLM_MODEL), or set {LLM_CONFIG_ENV} to a JSON file with base_url and "
@@ -275,11 +313,20 @@ def _model_config() -> LLMConfig:
         )
         raise SystemExit(EXIT_NOT_CONFIGURED)
 
+    secrets = _secret_texts(endpoint, (env.get("LLM_API_KEY") or "").strip() or None)
     try:
-        return resolve_config(file_defaults, env)
+        cfg = resolve_config(file_defaults, env)
     except LLMError as exc:
-        print(str(exc), file=sys.stderr)
+        # For example, max_tokens is not a number.
+        print(_scrub(str(exc), secrets), file=sys.stderr)
         raise SystemExit(EXIT_NOT_CONFIGURED) from exc
+    except Exception as exc:  # noqa: BLE001  (each bad configuration is one message)
+        print(
+            _scrub(f"The AI model configuration is not usable: {type(exc).__name__}: {exc}", secrets),
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_NOT_CONFIGURED) from exc
+    return cfg, secrets
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -302,16 +349,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    cfg = _model_config()
+    cfg, secrets = _model_config()
 
     # Make the folder before the run. Thus a bad --out stops the tool before
     # the first request.
     out_path = args.out.expanduser()
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        data = run(cfg, args.principals)
+        data = run(cfg, args.principals, secrets)
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(_scrub(f"Error: {exc}", secrets), file=sys.stderr)
         return EXIT_NOT_CONFIGURED
 
     try:

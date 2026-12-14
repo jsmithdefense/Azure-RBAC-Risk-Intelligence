@@ -295,6 +295,20 @@ CREDENTIAL_ACTION_SOURCES: Dict[str, str] = {
 
 CREDENTIAL_ACTION_NAMES = frozenset(CREDENTIAL_ACTION_SOURCES)
 
+# These data actions read a secret value. Learn documents that. They do not
+# change the bucket. A role with only these reads stays data_read (sponsor
+# decision: cite, do not re-weight). They only give the basis
+# microsoft_documented and the source. They are not in
+# CREDENTIAL_ACTION_SOURCES, because that list makes a role data_write.
+# readMetadata/action is not here. Learn: "...but not its value."
+SECRET_READ_SOURCES: Dict[str, str] = {
+    # Microsoft.KeyVault/vaults/secrets/getSecret/action: "Gets the value of
+    # a secret." Contract rule 14.
+    "microsoft.keyvault/vaults/secrets/getsecret/action": (
+        _PERMISSIONS + "security#microsoftkeyvault"
+    ),
+}
+
 
 def _action_name(action: str) -> str | None:
     """
@@ -472,9 +486,15 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
     if data_write:
         return _judgment("data_write", data_write[0])
 
-    # 4) Data plane read. All data actions read. If one of them reads only
+    # 4) Data plane read. All data actions read. A documented secret read
+    #    gives microsoft_documented. If not, and one of them reads only
     #    because of the read-style list, the bucket is tool judgment.
     if data_actions:
+        for a in data_actions:
+            if a in SECRET_READ_SOURCES:
+                return _result(
+                    "data_read", a, BASIS_MICROSOFT_DOCUMENTED, SECRET_READ_SOURCES[a]
+                )
         if all(a.endswith("/read") for a in data_actions):
             return _rule("data_read", data_actions[0])
         return _judgment("data_read", data_actions[0])

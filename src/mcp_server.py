@@ -85,6 +85,9 @@ def capability_taxonomy() -> dict[str, Any]:
 
     return {
         "ordering": "most severe first, by risk_weight",
+        # The weights are a decision of this tool. Microsoft does not give
+        # them.
+        "weights_basis": "tool_judgment",
         "classifications": [
             {
                 "name": bucket,

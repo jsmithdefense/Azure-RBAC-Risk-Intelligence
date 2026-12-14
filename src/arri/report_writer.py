@@ -93,7 +93,7 @@ def write_report(
         "role_classifications": role_classifications,
     }
 
-    project_root = Path(__file__).resolve().parents[1]
+    project_root = Path(__file__).resolve().parents[2]
     reports_dir = project_root / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
 

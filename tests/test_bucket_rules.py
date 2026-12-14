@@ -24,9 +24,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from src.config_loader import load_risk_config
-from src.risk_model import CAPABILITY_BUCKETS
-from src.role_taxonomy_generator import classify_role_definition
+from arri.config_loader import load_risk_config
+from arri.risk_model import CAPABILITY_BUCKETS
+from arri.role_taxonomy_generator import classify_role_definition
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "learn_builtin_roles.json"
 ROLES = {r["roleName"]: r for r in json.loads(_FIXTURE.read_text(encoding="utf-8"))}

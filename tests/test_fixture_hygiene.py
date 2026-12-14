@@ -23,7 +23,7 @@ _TENANT_FIELD = re.compile(r'"tenantId"\s*:\s*"' + _GUID + '"', re.IGNORECASE)
 
 def _files() -> list[Path]:
     found: list[Path] = []
-    for folder in (_ROOT / "data", _ROOT / "tests" / "fixtures"):
+    for folder in (_ROOT / "src" / "arri" / "data", _ROOT / "tests" / "fixtures"):
         if folder.is_dir():
             found.extend(p for p in folder.rglob("*") if p.is_file())
     return found

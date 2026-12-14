@@ -15,12 +15,12 @@ from azure.mgmt.authorization import AuthorizationManagementClient
 def _resolve_report_path(report_path: str) -> Path:
     p = Path(report_path)
     if not p.is_absolute():
-        p = Path(__file__).resolve().parents[1] / p
+        p = Path(__file__).resolve().parents[2] / p
     return p
 
 
 def _audit_path() -> Path:
-    project_root = Path(__file__).resolve().parents[1]
+    project_root = Path(__file__).resolve().parents[2]
     reports_dir = project_root / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")

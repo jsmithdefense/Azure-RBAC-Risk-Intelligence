@@ -14,11 +14,11 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from src.analysis_api import _assignment_to_dict
-from src.config_loader import load_risk_config
-from src.mcp_server import capability_taxonomy
-from src.models import RoleAssignmentRecord
-from src.risk_model import score_records
+from arri.analysis_api import _assignment_to_dict
+from arri.config_loader import load_risk_config
+from arri.mcp_server import capability_taxonomy
+from arri.models import RoleAssignmentRecord
+from arri.risk_model import score_records
 
 _ROOT = Path(__file__).resolve().parent.parent
 _BASES = {"microsoft_rule", "microsoft_documented", "tool_judgment"}
@@ -49,7 +49,7 @@ def test_assignment_dict_carries_basis_and_source() -> None:
 
 def test_explain_role_returns_basis_and_source() -> None:
     # Source-text check: explain_role needs Azure clients.
-    text = (_ROOT / "src" / "analysis_api.py").read_text(encoding="utf-8")
+    text = (_ROOT / "src" / "arri" / "analysis_api.py").read_text(encoding="utf-8")
     tree = ast.parse(text)
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "explain_role")
     body = ast.get_source_segment(text, fn)

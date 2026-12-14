@@ -13,8 +13,8 @@ Start the test from the root of the repository:
 
 from __future__ import annotations
 
-from src.ai_enrichment import _normalize_action, _render_summary_text
-from src.pdf_report import _split_ai_sections
+from arri.ai_enrichment import _normalize_action, _render_summary_text
+from arri.pdf_report import _split_ai_sections
 
 SAMPLE = {
     "capability_summary": ["Controls every resource.", "Can grant itself more access."],

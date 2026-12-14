@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 
+# The package folder. The config/ and data/ folders are in it. Thus an
+# installed copy finds its files from any working directory.
+PACKAGE_DIR = Path(__file__).resolve().parent
+
 
 @dataclass(frozen=True)
 class RiskConfig:
@@ -35,7 +39,7 @@ def load_llm_defaults(project_root: Path | None = None) -> Dict[str, Any]:
     "presets" is a list of example endpoints. Neither is a setting. Thus this
     function removes both. This function never reads an API key from the file.
     """
-    root = project_root or Path(__file__).resolve().parents[1]
+    root = project_root or PACKAGE_DIR
     llm_path = root / "config" / "llm.json"
 
     if not llm_path.exists():
@@ -59,7 +63,7 @@ def load_risk_config(project_root: Path | None = None) -> RiskConfig:
     The taxonomy file is optional. If missing, roles will be classified
     dynamically using permission inspection.
     """
-    root = project_root or Path(__file__).resolve().parents[1]
+    root = project_root or PACKAGE_DIR
     cfg_dir = root / "config"
 
     weights_path = cfg_dir / "risk_weights.json"

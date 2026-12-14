@@ -79,7 +79,7 @@ def generate_pdf_report(
 ) -> str:
     json_report_path = Path(report_path)
     if not json_report_path.is_absolute():
-        json_report_path = Path(__file__).resolve().parents[1] / json_report_path
+        json_report_path = Path(__file__).resolve().parents[2] / json_report_path
 
     stem = json_report_path.stem
     timestamp_suffix = stem.removeprefix("rbac_risk_")

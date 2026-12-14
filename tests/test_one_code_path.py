@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from src.role_taxonomy_generator import resolve_role_classification
+from arri.role_taxonomy_generator import resolve_role_classification
 
 _ROOT = Path(__file__).resolve().parent.parent
 _FIXTURE = Path(__file__).parent / "fixtures" / "learn_builtin_roles.json"
@@ -51,12 +51,12 @@ def test_output_keeps_explain_keys() -> None:
 
 def test_main_and_analysis_api_call_it() -> None:
     for name in ("main.py", "analysis_api.py"):
-        text = (_ROOT / "src" / name).read_text(encoding="utf-8")
+        text = (_ROOT / "src" / "arri" / name).read_text(encoding="utf-8")
         assert "resolve_role_classification" in text, f"src/{name} must call resolve_role_classification"
 
 
 def test_analysis_api_has_no_name_overrides() -> None:
-    text = (_ROOT / "src" / "analysis_api.py").read_text(encoding="utf-8")
+    text = (_ROOT / "src" / "arri" / "analysis_api.py").read_text(encoding="utf-8")
     assert "ROLE_NAME_OVERRIDES" not in text, "src/analysis_api.py must not use ROLE_NAME_OVERRIDES"
 
 

@@ -4,7 +4,7 @@ plain English.
 
 The module does not depend on one supplier. The endpoint, the model and the
 credential come from config/llm.json and from the environment. Refer to
-src/llm_client.py. A remote service and a local model server use the same code.
+arri/llm_client.py. A remote service and a local model server use the same code.
 There is no special condition for one or the other. Thus a company can use its
 own endpoint, and the RBAC data stays in its network.
 
@@ -388,7 +388,7 @@ def _append_enrichment_to_report(
     """Write the summaries and the remediation actions into the report file."""
     report_file = Path(report_path)
     if not report_file.is_absolute():
-        report_file = Path(__file__).resolve().parents[1] / report_file
+        report_file = Path(__file__).resolve().parents[2] / report_file
 
     data = json.loads(report_file.read_text(encoding="utf-8"))
     for principal in data.get("principals", []):

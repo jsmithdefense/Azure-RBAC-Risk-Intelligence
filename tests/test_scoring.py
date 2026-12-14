@@ -18,9 +18,9 @@ values below come from config/risk_weights.json:
 
 from __future__ import annotations
 
-from src.config_loader import load_risk_config
-from src.models import RoleAssignmentRecord
-from src.risk_model import score_records
+from arri.config_loader import load_risk_config
+from arri.models import RoleAssignmentRecord
+from arri.risk_model import score_records
 
 
 def _record(role_name: str, scope_type: str, principal_type: str) -> RoleAssignmentRecord:

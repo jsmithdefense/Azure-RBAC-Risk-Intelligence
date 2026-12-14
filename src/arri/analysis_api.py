@@ -7,7 +7,7 @@ the CLI does.
 
 These are the design rules:
 
-1. This module does not change `src/main.py`. Thus the CLI operates as before.
+1. This module does not change `arri/main.py`. Thus the CLI operates as before.
    This module uses the same parts in a different sequence:
    `analyze_subscription`, `score_records`, `summarize_principal_risk` and
    others. It never calls `select_subscriptions_interactive`,

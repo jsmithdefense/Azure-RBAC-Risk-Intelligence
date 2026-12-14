@@ -20,8 +20,8 @@ before, and this test stops both of them:
 
 from __future__ import annotations
 
-from src.config_loader import load_risk_config
-from src.risk_model import CAPABILITY_BUCKETS, DEFAULT_BUCKET
+from arri.config_loader import load_risk_config
+from arri.risk_model import CAPABILITY_BUCKETS, DEFAULT_BUCKET
 
 # These classifications mean that the role can write, or can change access.
 # An unread role must always score less than each of these.
@@ -77,9 +77,9 @@ def test_security_visibility_is_removed() -> None:
     root = Path(__file__).resolve().parent.parent
     assert "security_visibility" not in CAPABILITY_BUCKETS
     assert "security_visibility" not in load_risk_config().role_weights
-    raw = json.loads((root / "config" / "risk_weights.json").read_text(encoding="utf-8"))
+    raw = json.loads((root / "src" / "arri" / "config" / "risk_weights.json").read_text(encoding="utf-8"))
     assert "security_visibility" not in raw["role_weights"]
-    taxonomy = json.loads((root / "config" / "role_taxonomy.json").read_text(encoding="utf-8"))
+    taxonomy = json.loads((root / "src" / "arri" / "config" / "role_taxonomy.json").read_text(encoding="utf-8"))
     assert "security_visibility" not in json.dumps(taxonomy), (
         "config/role_taxonomy.json still names security_visibility"
     )

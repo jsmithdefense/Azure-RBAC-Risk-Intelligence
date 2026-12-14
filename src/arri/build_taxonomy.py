@@ -11,11 +11,11 @@ Process:
 4. Write the resulting role -> bucket mapping to the taxonomy file used at runtime.
 
 Usage:
-    python -m src.build_taxonomy
-    python -m src.build_taxonomy --from-file data/azure_builtin_roles.json
+    python -m arri.build_taxonomy
+    python -m arri.build_taxonomy --from-file src/arri/data/azure_builtin_roles.json
 
 Output:
-config/role_taxonomy.json
+src/arri/config/role_taxonomy.json
 
 Notes:
 - This file is both generated and editable.
@@ -82,7 +82,7 @@ def main() -> None:
         taxonomy = _build_live()
 
     output_path = (
-        Path(__file__).resolve().parents[1]
+        Path(__file__).resolve().parent
         / "config"
         / "role_taxonomy.json"
     )

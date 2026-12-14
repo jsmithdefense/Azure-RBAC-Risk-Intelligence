@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from src.role_taxonomy_generator import (
+from arri.role_taxonomy_generator import (
     CREDENTIAL_OPERATIONS,
     classify_role_definition,
     explain_role_basis,

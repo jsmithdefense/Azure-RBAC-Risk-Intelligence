@@ -65,9 +65,6 @@ jobs:
 
   install:
     runs-on: ubuntu-24.04
-    env:
-      PIPX_HOME: ${{ runner.temp }}/pipx-home
-      PIPX_BIN_DIR: ${{ runner.temp }}/pipx-bin
     steps:
       # https://github.com/actions/checkout
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,10 +72,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+      # Job-level env cannot use the runner context. Source: GitHub Docs,
+      # "Contexts reference", Context availability (jobs.<job_id>.env).
+      # Thus this step sets the pipx paths from the shell variable
+      # RUNNER_TEMP and writes them to GITHUB_ENV for the next steps.
       - name: Install pipx
         run: |
           python -m pip install "pipx==1.21.3"
-          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
+          echo "PIPX_HOME=$RUNNER_TEMP/pipx-home" >> "$GITHUB_ENV"
+          echo "PIPX_BIN_DIR=$RUNNER_TEMP/pipx-bin" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/pipx-bin" >> "$GITHUB_PATH"
       - name: Install ARRI from the checkout with pipx
         run: python -m pipx install .
       - name: Start both commands with --help

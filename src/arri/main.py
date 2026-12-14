@@ -383,8 +383,6 @@ def _run() -> None:
     all_taxonomies = {}
     all_actions = {}
     all_classifications = {}
-    role_subscriptions = {}
-    sub_id_to_name = {sub['id']: sub['name'] for sub in selected_subs}
 
     for sub in selected_subs:
         records, taxonomy, actions, classifications = analyze_subscription(
@@ -400,11 +398,6 @@ def _run() -> None:
         all_actions.update(actions)
         all_classifications.update(classifications)
 
-    for record in all_records:
-        role_subscriptions.setdefault(record.role_name, set()).add(
-            sub_id_to_name.get(record.subscription_id, record.subscription_id)
-        )
-    
     # Aggregate and score across all subscriptions
     runtime_cfg = replace(cfg, role_taxonomy=all_taxonomies)
     scored = score_records(all_records, runtime_cfg)
@@ -507,17 +500,9 @@ def _run() -> None:
     export_pdf = input("Export report as PDF? [y/N]: ").strip().lower()
     if export_pdf == "y":
         try:
-            pdf_path = generate_pdf_report(
-                report_path=report_path,
-                selected_subs=selected_subs,
-                all_records=all_records,
-                all_taxonomies=all_taxonomies,
-                all_actions=all_actions,
-                role_subscriptions=role_subscriptions,
-                subscription_risks=subscription_risks,
-                top_principals=top_principals,
-                principal_names=name_cache,
-            )
+            # The PDF reads only the report file. Thus the PDF also shows the
+            # AI summaries that the AI step wrote into the file.
+            pdf_path = generate_pdf_report(report_path)
             print(f"PDF report saved to {pdf_path}")
         except Exception as exc:
             print(f"Failed to generate PDF report: {exc}")

@@ -34,6 +34,7 @@ the data goes before you send it.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import urllib.error
@@ -188,7 +189,9 @@ def complete_json(
     prose or in a markdown block.
 
     If the request fails, or if the answer is not JSON, the function raises
-    LLMError with a message that tells the user what to do.
+    LLMError with a message that tells the user what to do. A reply of the
+    wrong shape also raises LLMError. No other error type comes from a bad
+    reply.
     """
     body = {
         "model": cfg.model,
@@ -221,7 +224,7 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
 
     try:
         with urllib.request.urlopen(request, timeout=cfg.timeout_seconds) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            raw = response.read()
     except urllib.error.HTTPError as exc:
         detail = _read_error_body(exc)
         if exc.code in (401, 403):
@@ -250,6 +253,18 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
             "A local model on a small computer can be slow. Increase "
             "timeout_seconds in config/llm.json."
         ) from exc
+    except (http.client.HTTPException, OSError) as exc:
+        # For example, the server closes the connection before the answer.
+        raise LLMError(f"The connection to {cfg.base_url} failed: {exc}") from exc
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LLMError(
+            f"{url} sent an answer that is not JSON. Make sure that base_url is "
+            "an OpenAI-compatible API. These are the first 200 characters: "
+            + raw[:200].decode("utf-8", errors="replace")
+        ) from exc
 
     return _extract_message_text(payload, cfg)
 
@@ -270,6 +285,9 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
     Some models put the text in ``reasoning`` and leave ``content`` empty. Thus
     the function examines ``reasoning`` also, before it raises an error.
     """
+    if not isinstance(payload, dict):
+        raise LLMError(f"{cfg.base_url} sent JSON that is not an object. It is not an OpenAI-compatible answer.")
+
     choices = payload.get("choices") or []
     if not choices:
         error = payload.get("error")
@@ -280,12 +298,24 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
             f"{cfg.base_url} sent no choices. Usually this means that the model "
             f"'{cfg.model}' is not available at that endpoint."
         )
+    if not isinstance(choices, list) or not isinstance(choices[0], dict):
+        raise LLMError(f"{cfg.base_url} sent 'choices' of the wrong shape. It is not an OpenAI-compatible answer.")
 
     message = choices[0].get("message") or {}
-    text = (message.get("content") or "").strip()
+    if not isinstance(message, dict):
+        raise LLMError(f"{cfg.base_url} sent a 'message' that is not an object.")
+
+    content = message.get("content")
+    if content is not None and not isinstance(content, str):
+        raise LLMError(
+            f"{cfg.base_url} sent a 'content' that is not text "
+            f"({type(content).__name__}). The tool needs the answer as one text."
+        )
+    text = (content or "").strip()
 
     if not text:
-        text = (message.get("reasoning") or "").strip()
+        reasoning = message.get("reasoning")
+        text = reasoning.strip() if isinstance(reasoning, str) else ""
 
     if not text:
         finish = choices[0].get("finish_reason")

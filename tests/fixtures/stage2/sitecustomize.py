@@ -8,6 +8,11 @@ start-up, and the guard operates in the subprocess.
 The guard does these steps:
 - It blocks each outbound socket connection (AF_INET and AF_INET6) and each
   DNS lookup. The call raises ConnectionRefusedError.
+- Stage 3a: when ARRI_TEST_GUARD_ALLOW_LOOPBACK=1 (or install() gets
+  allow_loopback=True), the guard lets a connection go to 127.0.0.1 and ::1
+  only. The stage 3a tests start a fake model server there. The guard
+  records each such connection as a "loopback" event. All other hosts stay
+  blocked. Without the flag, the guard operates as in stage 2.
 - It makes each credential class in azure.identity raise an error when code
   makes an instance of it.
 - It records each file open and each subprocess start, if the caller asks.
@@ -28,7 +33,22 @@ import os
 import socket
 import sys
 
-_STATE: dict = {"fd": None, "saved": [], "busy": False}
+_STATE: dict = {"fd": None, "saved": [], "busy": False, "loopback": False}
+
+# These are the only hosts that the loopback option lets through.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+
+
+def _loopback_allowed(address) -> bool:
+    """Return True if the loopback option is on and the address is loopback."""
+    if not _STATE["loopback"]:
+        return False
+    if not isinstance(address, tuple) or not address:
+        return False
+    host = address[0]
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    return isinstance(host, str) and host in _LOOPBACK_HOSTS
 
 
 def _log(kind: str, detail) -> None:
@@ -43,6 +63,9 @@ def _log(kind: str, detail) -> None:
 def _blocked_connect(original):
     def connect(self, address, *args, **kwargs):
         if self.family in (socket.AF_INET, socket.AF_INET6):
+            if _loopback_allowed(address):
+                _log("loopback", repr(address))
+                return original(self, address, *args, **kwargs)
             _log("connect", repr(address))
             raise ConnectionRefusedError("judge guard: network is blocked")
         return original(self, address, *args, **kwargs)
@@ -50,14 +73,26 @@ def _blocked_connect(original):
     return connect
 
 
-def _blocked_create_connection(address, *args, **kwargs):
-    _log("connect", repr(address))
-    raise ConnectionRefusedError("judge guard: network is blocked")
+def _blocked_create_connection(original):
+    def create_connection(address, *args, **kwargs):
+        if _loopback_allowed(address):
+            # The original function calls socket.getaddrinfo and
+            # socket.connect. The guard also examines those calls.
+            return original(address, *args, **kwargs)
+        _log("connect", repr(address))
+        raise ConnectionRefusedError("judge guard: network is blocked")
+
+    return create_connection
 
 
-def _blocked_getaddrinfo(host, *args, **kwargs):
-    _log("getaddrinfo", repr(host))
-    raise socket.gaierror("judge guard: DNS is blocked")
+def _blocked_getaddrinfo(original):
+    def getaddrinfo(host, *args, **kwargs):
+        if _loopback_allowed((host,)):
+            return original(host, *args, **kwargs)
+        _log("getaddrinfo", repr(host))
+        raise socket.gaierror("judge guard: DNS is blocked")
+
+    return getaddrinfo
 
 
 def _blocked_credential_init(cls_name):
@@ -121,14 +156,15 @@ def _audit(event: str, args) -> None:
         _STATE["busy"] = False
 
 
-def install(log_path: str, audit: bool = False) -> None:
+def install(log_path: str, audit: bool = False, allow_loopback: bool = False) -> None:
     """Start the guard. Write events to log_path."""
     if _STATE["fd"] is None:
         _STATE["fd"] = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    _STATE["loopback"] = bool(allow_loopback)
     _patch(socket.socket, "connect", _blocked_connect(socket.socket.connect))
     _patch(socket.socket, "connect_ex", _blocked_connect(socket.socket.connect_ex))
-    _patch(socket, "create_connection", _blocked_create_connection)
-    _patch(socket, "getaddrinfo", _blocked_getaddrinfo)
+    _patch(socket, "create_connection", _blocked_create_connection(socket.create_connection))
+    _patch(socket, "getaddrinfo", _blocked_getaddrinfo(socket.getaddrinfo))
     _patch_credentials()
     if audit:
         sys.addaudithook(_audit)
@@ -139,6 +175,7 @@ def uninstall() -> None:
     while _STATE["saved"]:
         obj, name, value = _STATE["saved"].pop()
         setattr(obj, name, value)
+    _STATE["loopback"] = False
     if _STATE["fd"] is not None:
         os.close(_STATE["fd"])
         _STATE["fd"] = None
@@ -153,4 +190,8 @@ def read_log(log_path: str) -> list[dict]:
 
 
 if os.environ.get("ARRI_TEST_GUARD") == "1" and os.environ.get("ARRI_TEST_GUARD_LOG"):
-    install(os.environ["ARRI_TEST_GUARD_LOG"], audit=True)
+    install(
+        os.environ["ARRI_TEST_GUARD_LOG"],
+        audit=True,
+        allow_loopback=os.environ.get("ARRI_TEST_GUARD_ALLOW_LOOPBACK") == "1",
+    )

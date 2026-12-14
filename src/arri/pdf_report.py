@@ -4,7 +4,6 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -34,6 +33,11 @@ def _footer(canvas, doc, timestamp: str) -> None:
     canvas.drawString(doc.leftMargin, 0.35 * inch, f"Generated: {timestamp}")
     canvas.drawRightString(letter[0] - doc.rightMargin, 0.35 * inch, f"Page {canvas.getPageNumber()}")
     canvas.restoreState()
+
+
+# Rule: each string from the report goes into a Paragraph only through _p or
+# through escape(). A Paragraph reads its text as markup. Thus a name such as
+# <a href="..."> would otherwise make a link, and <img> would stop the export.
 
 
 def _p(text: str, style: ParagraphStyle) -> Paragraph:
@@ -66,19 +70,20 @@ def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str]]:
     return cap, rec
 
 
-def generate_pdf_report(
-    report_path: str,
-    selected_subs: list[dict[str, str]],
-    all_records: list[Any],
-    all_taxonomies: dict[str, str],
-    all_actions: dict[str, str],
-    role_subscriptions: dict[str, set[str]],
-    subscription_risks: list[dict[str, Any]],
-    top_principals: list[Any],
-    principal_names: dict[tuple[str, str], str],
-) -> str:
+def generate_pdf_report(report_path: str) -> str:
+    """
+    Make a PDF from one report JSON file. Return the path of the PDF.
+
+    The function reads only the report file. The report has all the data:
+    the metadata, the subscription ranking, the role classifications with
+    their subscriptions, the principals and the AI summaries. The CLI and the
+    MCP server both call this function.
+
+    The PDF goes in the folder of the report, with the same name and .pdf.
+    The return value has the same form as report_path (relative or absolute).
+    """
     # A relative path is relative to the working directory. report_writer
-    # writes the report there.
+    # gives that path.
     json_report_path = Path(report_path)
 
     stem = json_report_path.stem
@@ -87,12 +92,11 @@ def generate_pdf_report(
     pdf_report_path = json_report_path.with_name(pdf_name)
 
     json_payload = json.loads(json_report_path.read_text(encoding="utf-8"))
+    metadata = json_payload.get("metadata", {})
+    selected_subs = metadata.get("subscriptions_analyzed", [])
+    subscription_risks = json_payload.get("subscription_risk_ranking", [])
+    role_classifications = json_payload.get("role_classifications", [])
     principals_from_json = json_payload.get("principals", [])
-    enriched_map = {
-        (p.get("id", ""), p.get("type", "")): p.get("capability_summary", "")
-        for p in principals_from_json
-        if p.get("capability_summary")
-    }
 
     doc = SimpleDocTemplate(
         str(pdf_report_path),
@@ -115,17 +119,23 @@ def generate_pdf_report(
     story = []
 
     tenant_name = "Multi-Subscription Analysis" if len(selected_subs) != 1 else selected_subs[0]["name"]
-    generated_iso = json_payload.get("metadata", {}).get("generated_timestamp", datetime.now().isoformat(timespec="seconds"))
+    generated_iso = metadata.get("generated_timestamp", datetime.now().isoformat(timespec="seconds"))
 
     # Title page
     story.append(_p("Azure RBAC Risk Report", title_style))
-    story.append(Paragraph(f"<b>{tenant_name}</b>", styles["Heading3"]))
+    story.append(Paragraph(f"<b>{escape(str(tenant_name))}</b>", styles["Heading3"]))
     story.append(Spacer(1, 0.18 * inch))
     story.append(_p(f"Generated: {generated_iso}", body))
     story.append(Spacer(1, 0.08 * inch))
     story.append(_p("Subscriptions analyzed:", body))
     for sub in selected_subs:
-        story.append(Paragraph(f"- {sub['name']} (<font name='Courier'>{sub['id']}</font>)", body))
+        story.append(
+            Paragraph(
+                f"- {escape(str(sub.get('name', '')))} "
+                f"(<font name='Courier'>{escape(str(sub.get('id', '')))}</font>)",
+                body,
+            )
+        )
     story.append(PageBreak())
 
     # Section 1
@@ -133,8 +143,8 @@ def generate_pdf_report(
     summary_table = Table(
         [
             ["Subscriptions analyzed", str(len(selected_subs))],
-            ["Total assignments", str(len(all_records))],
-            ["Unique roles", str(len(all_taxonomies))],
+            ["Total assignments", str(metadata.get("total_assignments", 0))],
+            ["Unique roles", str(metadata.get("unique_roles", len(role_classifications)))],
         ],
         colWidths=[2.4 * inch, 1.2 * inch],
     )
@@ -204,13 +214,15 @@ def generate_pdf_report(
             _p("Subscriptions", tbl_hdr),
         ]
     ]
-    for role_name in sorted(all_taxonomies.keys(), key=str.lower):
-        subs = sorted(role_subscriptions.get(role_name, set()))
+    # report_writer sorts the roles by name. A report from before stage 3a
+    # has no "subscriptions" field. Then the cell shows N/A.
+    for role in sorted(role_classifications, key=lambda r: str(r.get("role", "")).lower()):
+        subs = sorted(role.get("subscriptions") or [])
         role_rows.append(
             [
-                _p(role_name, tbl_cell),
-                _p(all_taxonomies.get(role_name, "custom_or_unknown"), tbl_cell),
-                _p(all_actions.get(role_name, "") or "N/A", tbl_cell),
+                _p(role.get("role", ""), tbl_cell),
+                _p(role.get("bucket") or "custom_or_unknown", tbl_cell),
+                _p(role.get("triggering_action") or "N/A", tbl_cell),
                 _p(", ".join(subs) if subs else "N/A", tbl_cell),
             ]
         )
@@ -236,20 +248,20 @@ def generate_pdf_report(
     # Section 4
     story.append(_p("Section 4: Principal Risk Analysis", h_style))
     sub_id_to_name = {s["id"]: s["name"] for s in selected_subs}
-    for principal in top_principals:
-        p_name = principal_names.get((principal.principal_id, principal.principal_type), principal.principal_id)
-        sev = principal.cumulative_severity
+    for principal in principals_from_json:
+        p_name = principal.get("name") or principal.get("id", "")
+        sev = principal.get("severity", "")
         sev_color = _severity_color(sev)
         story.append(
             Paragraph(
-                f"<b>{p_name}</b> | Type: {principal.principal_type} | "
-                f"Severity: <font color='{sev_color}'><b>{sev}</b></font> | "
-                f"Score: <b>{principal.cumulative_score}</b> | "
-                f"Riskiest Role: {principal.highest_assignment.record.role_name}",
+                f"<b>{escape(str(p_name))}</b> | Type: {escape(str(principal.get('type', '')))} | "
+                f"Severity: <font color='{sev_color}'><b>{escape(str(sev))}</b></font> | "
+                f"Score: <b>{escape(str(principal.get('cumulative_score', '')))}</b> | "
+                f"Riskiest Role: {escape(str(principal.get('riskiest_role', '')))}",
                 body,
             )
         )
-        story.append(Paragraph(f"ID: <font name='Courier'>{principal.principal_id}</font>", mono))
+        story.append(Paragraph(f"ID: <font name='Courier'>{escape(str(principal.get('id', '')))}</font>", mono))
         assign_rows = [
             [
                 _p("Severity", tbl_hdr),
@@ -261,23 +273,22 @@ def generate_pdf_report(
                 _p("Subscription", tbl_hdr),
             ]
         ]
-        for sa in principal.risky_assignments:
-            r = sa.record
-            scope_disp = extract_scope_display_name(r.scope, r.scope_type)
-            sev_color = _severity_color(sa.severity)
-            sub_nm = sub_id_to_name.get(r.subscription_id, r.subscription_id)
+        for a in principal.get("assignments", []):
+            scope_disp = extract_scope_display_name(a["scope"], a["scope_type"])
+            sev_color = _severity_color(a.get("severity", ""))
+            sub_nm = sub_id_to_name.get(a["subscription_id"], a["subscription_id"])
             assign_rows.append(
                 [
                     Paragraph(
-                        f"<font color='{sev_color}'><b>{escape(sa.severity)}</b></font>",
+                        f"<font color='{sev_color}'><b>{escape(str(a.get('severity', '')))}</b></font>",
                         tbl_cell,
                     ),
-                    _p(str(sa.score), tbl_cell_right),
-                    _p(r.role_name, tbl_cell),
-                    _p(sa.bucket, tbl_cell),
-                    _p(sa.triggering_action or "N/A", tbl_cell),
+                    _p(str(a.get("score", "")), tbl_cell_right),
+                    _p(a.get("role", ""), tbl_cell),
+                    _p(a.get("classification", ""), tbl_cell),
+                    _p(a.get("triggering_action") or "N/A", tbl_cell),
                     Paragraph(
-                        f"<font name='Courier'>{escape(scope_disp)} ({escape(r.scope_type)})</font>",
+                        f"<font name='Courier'>{escape(str(scope_disp))} ({escape(str(a['scope_type']))})</font>",
                         tbl_cell_mono,
                     ),
                     _p(sub_nm, tbl_cell),
@@ -303,17 +314,14 @@ def generate_pdf_report(
         story.append(Spacer(1, 0.12 * inch))
 
     # Section 5 (optional)
-    if enriched_map:
+    enriched = [p for p in principals_from_json if p.get("capability_summary")]
+    if enriched:
         story.append(PageBreak())
         story.append(_p("Section 5: AI Enrichment Summary", h_style))
-        for principal in top_principals:
-            key = (principal.principal_id, principal.principal_type)
-            summary = enriched_map.get(key, "")
-            if not summary:
-                continue
-            p_name = principal_names.get(key, principal.principal_id)
-            story.append(Paragraph(f"<b>{p_name}</b>", styles["Heading4"]))
-            cap_lines, rec_lines = _split_ai_sections(summary)
+        for principal in enriched:
+            p_name = principal.get("name") or principal.get("id", "")
+            story.append(Paragraph(f"<b>{escape(str(p_name))}</b>", styles["Heading4"]))
+            cap_lines, rec_lines = _split_ai_sections(principal["capability_summary"])
             story.append(Paragraph("<b>Capability Summary</b>", body))
             for line in cap_lines:
                 story.append(_p(line, body))
@@ -324,4 +332,4 @@ def generate_pdf_report(
             story.append(Spacer(1, 0.10 * inch))
 
     doc.build(story, onFirstPage=lambda c, d: _footer(c, d, generated_iso), onLaterPages=lambda c, d: _footer(c, d, generated_iso))
-    return str(Path("reports") / pdf_name)
+    return str(pdf_report_path)

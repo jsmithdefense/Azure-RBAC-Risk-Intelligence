@@ -19,8 +19,10 @@ These are the design rules:
    stderr.
 3. Each result is a dict or a list of dicts, and JSON can hold it. Thus the
    caller can send the result directly to a structured-output channel.
-4. This module only reads. It does not write, and it does not do remediation.
-   That is intentional, and it is the limit of version 1.
+4. This module only reads Azure. It does not do remediation. The only file
+   that it writes is the local report file, and only when the caller asks
+   for it (`run_analysis(save_report=True)`). It uses the same writer as the
+   CLI.
 """
 
 from __future__ import annotations
@@ -29,12 +31,14 @@ import contextlib
 import os
 import sys
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import demo as _demo
+from . import engine
 from .config_loader import load_risk_config
 from .main import (
     analyze_subscription,
@@ -44,6 +48,7 @@ from .main import (
     resolve_principal_name,
 )
 from .rbac_collector import enumerate_subscriptions
+from .report_writer import write_report
 from .scope_utils import extract_scope_display_name
 from .risk_model import (
     CAPABILITY_BUCKETS,
@@ -220,6 +225,7 @@ def run_analysis(
     top_n: int = 10,
     resolve_names: bool = True,
     progress: Optional[Callable[[float, float, str], None]] = None,
+    save_report: bool = False,
 ) -> dict[str, Any]:
     """
     Run the full read-only RBAC analysis and return structured results.
@@ -233,6 +239,10 @@ def run_analysis(
         top_n: How many principals to return, ranked by cumulative score.
         resolve_names: Resolve principal ids to display names via Graph.
         progress: Optional callback(current, total, message) for long runs.
+        save_report: Write a report file with the top_n principals. The
+            writer is the same as in the CLI. The result then also has
+            report_id and report_path (an absolute path). If the write fails
+            with OSError, both are None, and report_error tells why.
 
     Returns:
         A JSON-serializable dict with tenant summary, subscription ranking,
@@ -291,7 +301,7 @@ def run_analysis(
     with _silenced():
         subscription_risks = calculate_subscription_risk_scores(scored, selected_subs)
 
-    return {
+    result = {
         "summary": {
             "subscriptions_analyzed": len(selected_subs),
             "total_assignments": len(all_records),
@@ -315,6 +325,43 @@ def run_analysis(
         ],
         "principals": principals,
     }
+
+    if save_report:
+        # Give the writer the names and the member counts that the step above
+        # found. Thus the report and the result agree.
+        names = {(p["principal_id"], p["principal_type"]): p["display_name"] for p in principals}
+        member_counts = {
+            p["principal_id"]: p["group_member_count"]
+            for p in principals
+            if p["group_member_count"] is not None
+        }
+        try:
+            report_path = Path(
+                write_report(
+                    selected_subs=selected_subs,
+                    all_records=all_records,
+                    all_taxonomies=all_taxonomies,
+                    all_actions=all_actions,
+                    subscription_risks=subscription_risks,
+                    top_principals=top_principals,
+                    principal_names=names,
+                    group_member_counts=member_counts,
+                )
+            )
+        except OSError as exc:
+            # The analysis is still correct. Thus give it, and tell why no
+            # report file exists.
+            result["report_id"] = None
+            result["report_path"] = None
+            result["report_error"] = (
+                f"The report could not be written to the folder {engine.reports_dir()}: {exc}. "
+                f"Set {engine.REPORTS_DIR_ENV} to a folder that the server can write."
+            )
+        else:
+            result["report_id"] = report_path.stem
+            result["report_path"] = str(report_path.resolve())
+
+    return result
 
 
 def get_high_risk_principals(

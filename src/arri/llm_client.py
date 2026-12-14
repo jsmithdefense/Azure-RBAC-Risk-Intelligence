@@ -34,6 +34,8 @@ the data goes before you send it.
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
 import urllib.error
 import urllib.parse
@@ -41,9 +43,10 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
 
-# These hosts are on your machine or in your network. The tool uses this set only
-# to tell the user where the data goes. The tool does not block remote endpoints.
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
+# These host names are on your machine. An IP literal is examined with
+# ipaddress, not with this set. The tool uses these rules only to tell the user
+# where the data goes. The tool does not block remote endpoints.
+_MACHINE_HOSTS = {"localhost", "0.0.0.0", "host.docker.internal"}
 
 
 class LLMError(RuntimeError):
@@ -74,19 +77,37 @@ class LLMConfig:
     def host(self) -> str:
         return urllib.parse.urlparse(self.base_url).hostname or ""
 
+    def _ip(self) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        """Give the host as an IP address. Give None if the host is a name."""
+        try:
+            return ipaddress.ip_address(self.host)
+        except ValueError:
+            return None
+
+    @property
+    def is_loopback(self) -> bool:
+        """
+        Return True if the endpoint is on this machine.
+
+        Then the RBAC data does not go out of the machine.
+        """
+        if self.host.lower() in _MACHINE_HOSTS:
+            return True
+        ip = self._ip()
+        return ip is not None and ip.is_loopback
+
     @property
     def is_local(self) -> bool:
-        """Return True if the endpoint is on your machine or in your network."""
-        host = self.host.lower()
-        if host in _LOCAL_HOSTS:
+        """
+        Return True if the endpoint is on your machine or in your network.
+
+        A private IP literal is local. A host name is never local only
+        because it starts with digits, for example 10.example.com.
+        """
+        if self.is_loopback:
             return True
-        # These are the private IPv4 ranges. Thus a model server in your network
-        # is also local.
-        return (
-            host.startswith("10.")
-            or host.startswith("192.168.")
-            or any(host.startswith(f"172.{n}.") for n in range(16, 32))
-        )
+        ip = self._ip()
+        return ip is not None and ip.is_private
 
     def describe_endpoint(self) -> str:
         """
@@ -168,7 +189,9 @@ def complete_json(
     prose or in a markdown block.
 
     If the request fails, or if the answer is not JSON, the function raises
-    LLMError with a message that tells the user what to do.
+    LLMError with a message that tells the user what to do. A reply of the
+    wrong shape also raises LLMError. No other error type comes from a bad
+    reply.
     """
     body = {
         "model": cfg.model,
@@ -201,7 +224,7 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
 
     try:
         with urllib.request.urlopen(request, timeout=cfg.timeout_seconds) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            raw = response.read()
     except urllib.error.HTTPError as exc:
         detail = _read_error_body(exc)
         if exc.code in (401, 403):
@@ -230,6 +253,18 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> str:
             "A local model on a small computer can be slow. Increase "
             "timeout_seconds in config/llm.json."
         ) from exc
+    except (http.client.HTTPException, OSError) as exc:
+        # For example, the server closes the connection before the answer.
+        raise LLMError(f"The connection to {cfg.base_url} failed: {exc}") from exc
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LLMError(
+            f"{url} sent an answer that is not JSON. Make sure that base_url is "
+            "an OpenAI-compatible API. These are the first 200 characters: "
+            + raw[:200].decode("utf-8", errors="replace")
+        ) from exc
 
     return _extract_message_text(payload, cfg)
 
@@ -250,6 +285,9 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
     Some models put the text in ``reasoning`` and leave ``content`` empty. Thus
     the function examines ``reasoning`` also, before it raises an error.
     """
+    if not isinstance(payload, dict):
+        raise LLMError(f"{cfg.base_url} sent JSON that is not an object. It is not an OpenAI-compatible answer.")
+
     choices = payload.get("choices") or []
     if not choices:
         error = payload.get("error")
@@ -260,12 +298,24 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
             f"{cfg.base_url} sent no choices. Usually this means that the model "
             f"'{cfg.model}' is not available at that endpoint."
         )
+    if not isinstance(choices, list) or not isinstance(choices[0], dict):
+        raise LLMError(f"{cfg.base_url} sent 'choices' of the wrong shape. It is not an OpenAI-compatible answer.")
 
     message = choices[0].get("message") or {}
-    text = (message.get("content") or "").strip()
+    if not isinstance(message, dict):
+        raise LLMError(f"{cfg.base_url} sent a 'message' that is not an object.")
+
+    content = message.get("content")
+    if content is not None and not isinstance(content, str):
+        raise LLMError(
+            f"{cfg.base_url} sent a 'content' that is not text "
+            f"({type(content).__name__}). The tool needs the answer as one text."
+        )
+    text = (content or "").strip()
 
     if not text:
-        text = (message.get("reasoning") or "").strip()
+        reasoning = message.get("reasoning")
+        text = reasoning.strip() if isinstance(reasoning, str) else ""
 
     if not text:
         finish = choices[0].get("finish_reason")

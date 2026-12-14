@@ -248,6 +248,10 @@ def run_analysis(
         A JSON-serializable dict with tenant summary, subscription ranking,
         role classifications, and ranked principals.
     """
+    # Read the weights first. Thus a bad ARRI_RISK_WEIGHTS file stops the
+    # analysis before the first Azure call.
+    cfg = load_risk_config()
+
     credential = _credential()
     selected_subs = _resolve_target_subscriptions(credential, subscription_ids)
 
@@ -260,8 +264,6 @@ def run_analysis(
         step += 1
         if progress:
             progress(float(step), float(total_steps), message)
-
-    cfg = load_risk_config()
 
     all_records: list = []
     all_taxonomies: dict[str, str] = {}
@@ -346,6 +348,7 @@ def run_analysis(
                     top_principals=top_principals,
                     principal_names=names,
                     group_member_counts=member_counts,
+                    custom_weights=cfg.custom_weights,
                 )
             )
         except OSError as exc:
@@ -408,6 +411,8 @@ def explain_role(
         raise ValueError("role_name is required")
 
     role_name = role_name.strip()
+    # Read the weights first, as run_analysis does.
+    cfg = load_risk_config()
     credential = _credential()
     selected = _resolve_target_subscriptions(
         credential,
@@ -451,7 +456,6 @@ def explain_role(
     # Classify exactly as the analyzer does. This is the same function that
     # main.build_runtime_taxonomy calls. The definition is given, so the
     # bucket comes from the permissions.
-    cfg = load_risk_config()
     resolved = resolve_role_classification(match, match.role_name, cfg.role_taxonomy)
     classification = resolved["bucket"]
     role_weight = cfg.role_weights.get(classification)

@@ -21,7 +21,7 @@ from .rbac_collector import (
     enumerate_subscriptions,
     select_subscriptions_interactive,
 )
-from .risk_model import score_records, summarize_principal_risk
+from .risk_model import score_records, scoring_label, scoring_metadata, summarize_principal_risk
 from .scope_utils import extract_scope_display_name
 from .report_writer import write_report
 from .role_taxonomy_generator import resolve_role_classification
@@ -341,6 +341,14 @@ def _run() -> None:
     )
     args = parser.parse_args()
 
+    # Read the weights first. Thus a bad ARRI_RISK_WEIGHTS file stops the run
+    # before the sign-in and before the scan.
+    try:
+        cfg = load_risk_config()
+    except (OSError, ValueError) as exc:
+        print(f"\nError: {exc}", file=sys.stderr)
+        sys.exit(1)
+
     if args.demo:
         # Demo mode: the demo module replaces each Azure part. Thus the run
         # builds no Azure credential and makes no Azure call.
@@ -375,9 +383,7 @@ def _run() -> None:
         sys.exit(1)
     
     print(f"\nAnalyzing {len(selected_subs)} subscription(s)...\n")
-    
-    cfg = load_risk_config()
-    
+
     # Collect data from all selected subscriptions
     all_records = []
     all_taxonomies = {}
@@ -487,7 +493,11 @@ def _run() -> None:
         top_principals=top_principals,
         principal_names=name_cache,
         group_member_counts=member_count_cache,
+        custom_weights=cfg.custom_weights,
     )
+    # This line tells the user that the scores are tool judgment. Print it
+    # before the AI step, also with --quiet.
+    print(scoring_label(scoring_metadata(cfg.custom_weights)))
     print(f"Report saved to {report_path}")
     run_ai_enrichment(
         report_path=report_path,

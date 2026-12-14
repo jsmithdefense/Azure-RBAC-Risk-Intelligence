@@ -472,6 +472,9 @@ def _run() -> None:
     # one line on stderr. It never stops the scan, also with --quiet.
     note = model_setup_note()
     if note:
+        # Write the stdout text first. Thus the note is in its place when
+        # stdout and stderr go to the same file.
+        sys.stdout.flush()
         print(note, file=sys.stderr)
 
     if not available_subs:

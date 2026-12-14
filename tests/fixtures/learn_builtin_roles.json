@@ -383,5 +383,39 @@
         "notDataActions": []
       }
     ]
+  },
+  {
+    "roleName": "Key Vault Certificate User",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security#key-vault-certificate-user",
+    "permissions": [
+      {
+        "actions": [],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.KeyVault/vaults/certificates/read",
+          "Microsoft.KeyVault/vaults/secrets/getSecret/action",
+          "Microsoft.KeyVault/vaults/secrets/readMetadata/action",
+          "Microsoft.KeyVault/vaults/keys/read"
+        ],
+        "notDataActions": []
+      }
+    ]
+  },
+  {
+    "roleName": "Azure Kubernetes Service Cluster Admin Role",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/containers#azure-kubernetes-service-cluster-admin-role",
+    "permissions": [
+      {
+        "actions": [
+          "Microsoft.ContainerService/managedClusters/listClusterAdminCredential/action",
+          "Microsoft.ContainerService/managedClusters/accessProfiles/listCredential/action",
+          "Microsoft.ContainerService/managedClusters/read",
+          "Microsoft.ContainerService/managedClusters/runcommand/action"
+        ],
+        "notActions": [],
+        "dataActions": [],
+        "notDataActions": []
+      }
+    ]
   }
 ]

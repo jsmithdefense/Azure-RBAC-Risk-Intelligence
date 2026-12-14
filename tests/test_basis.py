@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 
 from src.role_taxonomy_generator import (
-    CREDENTIAL_ACTION_SOURCES,
+    CREDENTIAL_OPERATIONS,
     classify_role_definition,
     explain_role_basis,
 )
@@ -90,30 +90,50 @@ def test_empty_custom_role_is_unknown_tool_judgment() -> None:
         assert out["source"] is None
 
 
-def test_key_vault_secrets_user_is_documented_data_read() -> None:
-    # Rule 14. Learn: getSecret/action "Gets the value of a secret."
-    # The bucket stays data_read. Only the basis and source change.
+_KV_SOURCE = "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault"
+
+
+def test_key_vault_secrets_user_is_credential_access() -> None:
+    # Rules 14 and 15. Learn: getSecret/action "Gets the value of a secret."
     out = explain_role_basis(ROLES["Key Vault Secrets User"])
-    assert out["bucket"] == "data_read", f"got {out['bucket']}"
+    assert out["bucket"] == "credential_access", f"got {out['bucket']}"
     assert out["basis"] == "microsoft_documented", f"got {out['basis']}"
     assert "getsecret" in out["trigger"].lower(), f"got {out['trigger']!r}"
-    assert out["source"] == (
-        "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault"
-    ), f"got {out['source']!r}"
+    assert out["source"] == _KV_SOURCE, f"got {out['source']!r}"
+
+
+def test_credential_roles_from_learn() -> None:
+    # Learn pages: built-in-roles/security and built-in-roles/containers.
+    for name in (
+        "Key Vault Secrets User",
+        "Key Vault Certificate User",
+        "Storage Account Key Operator Service Role",
+        "Azure Kubernetes Service Cluster Admin Role",
+    ):
+        out = explain_role_basis(ROLES[name])
+        assert out["bucket"] == "credential_access", f"{name}: got {out['bucket']}"
+        assert out["basis"] == "microsoft_documented", f"{name}: got {out['basis']}"
+        assert out["source"].startswith(_LEARN), f"{name}: got {out['source']!r}"
 
 
 def test_key_vault_reader_is_not_documented() -> None:
     # Key Vault Reader reads metadata only. That is not a credential read.
     out = explain_role_basis(ROLES["Key Vault Reader"])
     assert out["basis"] != "microsoft_documented", f"got {out['basis']}"
+    assert out["bucket"] == "data_read", f"got {out['bucket']}"
 
 
-def test_credential_sources_all_cite_learn() -> None:
-    assert CREDENTIAL_ACTION_SOURCES, "the credential list must not be empty"
-    for action, url in CREDENTIAL_ACTION_SOURCES.items():
+def test_credential_operations_are_full_and_cited() -> None:
+    assert CREDENTIAL_OPERATIONS, "the credential list must not be empty"
+    for op, url in CREDENTIAL_OPERATIONS.items():
+        assert op == op.lower(), f"{op}: key must be lower case"
+        assert op.count("/") >= 2, f"{op}: key must be a full operation string"
         assert isinstance(url, str) and url.startswith("https://learn.microsoft.com/"), (
-            f"{action}: citation must start with https://learn.microsoft.com/, got {url!r}"
+            f"{op}: citation must start with https://learn.microsoft.com/, got {url!r}"
         )
+    for op in ("microsoft.storage/storageaccounts/listkeys/action",
+               "microsoft.keyvault/vaults/secrets/getsecret/action"):
+        assert op in CREDENTIAL_OPERATIONS, f"{op} must be listed"
 
 
 if __name__ == "__main__":

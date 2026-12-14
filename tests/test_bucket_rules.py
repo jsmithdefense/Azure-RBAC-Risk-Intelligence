@@ -129,6 +129,52 @@ def test_several_provider_wildcards_are_narrow() -> None:
     assert got == "resource_control_narrow", f"no service-family count; expected narrow, got {got}"
 
 
+# --- credential_access (contract rule 15) ----------------------------------
+
+_LISTKEYS = "Microsoft.Storage/storageAccounts/listKeys/action"
+
+
+def test_credential_wildcard_grants() -> None:
+    assert _cls(_syn(actions=["Microsoft.Storage/storageAccounts/*"])) == "credential_access"
+    assert _cls(_syn(actions=[_LISTKEYS])) == "credential_access"
+    assert _cls(_syn(data_actions=["Microsoft.KeyVault/vaults/*"])) == "credential_access"
+
+
+def test_credential_removed_by_not_actions() -> None:
+    role = _syn(actions=["Microsoft.Storage/storageAccounts/*"], not_actions=[_LISTKEYS])
+    got = _cls(role)
+    assert got != "credential_access", f"listKeys is removed; got {got}"
+    assert got in CAPABILITY_BUCKETS
+
+
+def test_key_vault_control_plane_is_not_credential_access() -> None:
+    got = _cls(_syn(actions=["Microsoft.KeyVault/vaults/write"]))
+    assert got != "credential_access", f"got {got}"
+
+
+def test_credential_precedence_and_neighbours() -> None:
+    assert _cls(ROLES["Owner"]) == "privilege_escalation"
+    assert _cls(ROLES["Contributor"]) == "resource_control_broad"
+    assert _cls(ROLES["Storage Blob Data Contributor"]) == "data_write"
+    assert _cls(ROLES["Key Vault Reader"]) == "data_read"
+
+
+def test_credential_weight_equals_broad() -> None:
+    w = load_risk_config().role_weights
+    assert w["credential_access"] == 35 == w["resource_control_broad"]
+
+
+def test_secrets_user_scores_between_blob_contributor_and_contributor() -> None:
+    # Same scope and principal means the scope and principal terms are equal.
+    # So the order of the scores is the order of the bucket weights.
+    w = load_risk_config().role_weights
+    secrets = w[_cls(ROLES["Key Vault Secrets User"])]
+    blob = w[_cls(ROLES["Storage Blob Data Contributor"])]
+    contrib = w[_cls(ROLES["Contributor"])]
+    assert secrets > blob, f"Secrets User {secrets} must exceed Blob Data Contributor {blob}"
+    assert secrets <= contrib, f"Secrets User {secrets} must not exceed Contributor {contrib}"
+
+
 # --- security_visibility is gone; Learn roles ------------------------------
 
 def test_monitoring_and_security_reader_are_read_only() -> None:

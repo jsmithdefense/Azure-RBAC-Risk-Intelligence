@@ -30,6 +30,7 @@ _KNOWN_WRITE_BUCKETS = (
     "resource_control_broad",
     "resource_control_narrow",
     "data_write",
+    "credential_access",
 )
 
 
@@ -89,6 +90,7 @@ def test_weights_are_unchanged() -> None:
     expected = {
         "privilege_escalation": 50,
         "resource_control_broad": 35,
+        "credential_access": 35,
         "data_write": 30,
         "data_read": 25,
         "resource_control_narrow": 20,

@@ -32,6 +32,14 @@ WEIGHT_SECTIONS = (
 # float.
 Weight = Union[int, float]
 
+# The limits of a value in a custom weights file. A score is a sum of weights,
+# so a very large weight gives a score that has no meaning. Only a principal
+# modifier can be less than 0.
+WEIGHT_LIMIT = 1000000
+THRESHOLD_SECTIONS = ("severity_thresholds", "cumulative_severity_thresholds")
+# The severity levels of a threshold section, from the highest to the lowest.
+THRESHOLD_ORDER = ("critical", "high", "medium")
+
 
 @dataclass(frozen=True)
 class RiskConfig:
@@ -97,23 +105,42 @@ def _without_comments(data: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in data.items() if not str(key).startswith("_")}
 
 
+def _short(value: Any) -> str:
+    """Give a value as a short text for an error message."""
+    try:
+        text = repr(value)
+    except ValueError:
+        # Python does not print an integer with too many digits.
+        return "an integer with too many digits"
+    return text if len(text) <= 40 else f"{text[:37]}..."
+
+
 def _load_custom_weights(path: Path, packaged: Dict[str, Any]) -> Dict[str, Dict[str, Weight]]:
     """
     Read and examine the weights file that ARRI_RISK_WEIGHTS names.
 
     The file must have the same sections and the same keys as the packaged
-    file. Each value must be an integer or a float. A key that starts with an
-    underscore is a comment, at the top level and in a section. Each other
-    difference raises ValueError. The message names the file, the section
-    and the key. Thus a wrong file never gives a wrong score silently.
+    file. A key that starts with an underscore is a comment, at the top level
+    and in a section.
+
+    Each value must be a finite number, from 0 to 1000000. A value in
+    principal_modifiers can also be less than 0, down to -1000000. In each
+    threshold section, critical must be more than high, and high must be
+    more than medium.
+
+    Each other file raises ValueError. The message names the file, the
+    section and the key. Thus a wrong file never gives a wrong score
+    silently.
     """
     if not path.is_file():
         raise FileNotFoundError(f"{RISK_WEIGHTS_ENV} names a file that does not exist: {path}")
 
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         # json.JSONDecodeError and UnicodeDecodeError are ValueError types.
+        # Python also raises ValueError for an integer with too many digits.
+        # RecursionError is for a file with too many levels.
         raise ValueError(f"{path} ({RISK_WEIGHTS_ENV}) is not correct JSON: {exc}") from exc
     if not isinstance(raw, dict):
         raise ValueError(f"{path} ({RISK_WEIGHTS_ENV}) must be a JSON object with the weight sections.")
@@ -148,14 +175,31 @@ def _load_custom_weights(path: Path, packaged: Dict[str, Any]) -> Dict[str, Dict
                 )
             # bool is a subclass of int in Python, but true is not a weight.
             # NaN and Infinity are floats, but they are not usable weights.
+            # JSON gives Infinity for a number that is too large for a float,
+            # for example 1e400.
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
-                or not math.isfinite(value)
+                or (isinstance(value, float) and not math.isfinite(value))
             ):
                 raise ValueError(
                     f"{path} ({RISK_WEIGHTS_ENV}): the value of '{key}' in the section '{section}' "
-                    f"must be a number. It is {value!r}."
+                    f"must be a finite number. It is {_short(value)}."
+                )
+            lowest = -WEIGHT_LIMIT if section == "principal_modifiers" else 0
+            if not lowest <= value <= WEIGHT_LIMIT:
+                raise ValueError(
+                    f"{path} ({RISK_WEIGHTS_ENV}): the value of '{key}' in the section '{section}' "
+                    f"must be from {lowest} to {WEIGHT_LIMIT}. It is {_short(value)}."
+                )
+        if section in THRESHOLD_SECTIONS:
+            levels = [values[name] for name in THRESHOLD_ORDER if name in values]
+            if any(high <= low for high, low in zip(levels, levels[1:])):
+                raise ValueError(
+                    f"{path} ({RISK_WEIGHTS_ENV}): the section '{section}' must have "
+                    f"{' > '.join(THRESHOLD_ORDER)}. It has "
+                    + ", ".join(f"{name} {_short(values[name])}" for name in THRESHOLD_ORDER if name in values)
+                    + "."
                 )
         out[section] = dict(values)
     return out

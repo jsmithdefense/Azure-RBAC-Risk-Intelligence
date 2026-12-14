@@ -30,14 +30,26 @@ How the judge reads the contract:
 - R2 the output file has exactly the keys of the contract, and each
   principal has exactly its nine keys. endpoint_host is "127.0.0.1" (no
   scheme, no port). run_at ends with "Z" or "+00:00".
-- R2 estimated_cost_usd: None when no price is configured. With a price
-  and a usage object, it is a number above 0. The contract gives no
-  formula, so the tests do not check the amount. `totals` is an object. The
-  contract gives no keys for it.
-- R2 a principal with a model error: ok is False and error is a text. The
-  contract does not give its other values, so the tests do not check them.
-- R2 "Exit code ... else 1": the output file is still written when no
-  principal worked, and sample_summary is then None or empty.
+- R2 estimated_cost_usd, ruling L7: None when the config has no price for
+  the model. With a price and a usage object, the cost is
+  prompt_tokens / 1e6 * input_per_mtok + completion_tokens / 1e6 *
+  output_per_mtok (the test permits 2 percent, for rounding). With a price
+  and no usage object, ARRI uses its token estimate: the test checks only
+  that the cost is a number above 0.
+- R2 totals, ruling L7: exactly the keys principals, ok, errors, seconds and
+  estimated_cost_usd. principals is the number of principals in the run, ok
+  and errors are the counts of the "ok" values. seconds is a number (a JSON
+  integer is also accepted) that is not less than the sum of the seconds
+  of the principals, so a sum and a full run time are both correct. The
+  cost is None with no price. When each principal worked, it is the sum of
+  the costs of the principals.
+- R2 a principal with a model error, ruling L7: ok is False, error is a
+  text, seconds is a number that is 0 or more, the three counts are 0 and
+  usage is None. The ruling does not give its estimated_cost_usd, so the
+  tests do not check that value, and they do not check the cost in totals
+  for a run with a price and an error.
+- R2 ruling L7: the output file is written also when no principal worked.
+  sample_summary is then None or empty.
 - R2 "No AI model is configured": exit code 2, no request, also when only
   the packaged config/llm.json has a base_url.
 - R2 "--out FILE": the option is necessary. Without it the exit code is 2
@@ -82,7 +94,11 @@ _OUT_PRINCIPAL_KEYS = {
     "name", "ok", "error", "seconds", "raw_action_count", "kept_action_count", "changed_action_count", "usage",
     "estimated_cost_usd",
 }
+_TOTALS_KEYS = {"principals", "ok", "errors", "seconds", "estimated_cost_usd"}
 _BODY_KEYS = {"model", "max_tokens", "temperature", "messages", "response_format"}
+# The prices of UsageModel.llm_config(pricing=True) with DEFAULT_USAGE:
+# 1234 / 1e6 * 1.5 + 321 / 1e6 * 4.0.
+_COST_WITH_USAGE = 0.003135
 _TOP3 = [js.DEMO_OWNER_ID, js.DEMO_STACKER_ID, js.DEMO_CI_ID]
 _NO_MODEL = "No AI model is configured"
 # This value is a dummy. It is not a key of a real service.
@@ -404,6 +420,41 @@ def _expected_names(n: int) -> list[str]:
     return [p["name"] for p in _demo_report()["principals"][:n]]
 
 
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_totals(out: dict, principals: int, ok: int) -> dict:
+    """Do the checks of ruling L7 on `totals`. Return it."""
+    totals = out["totals"]
+    assert isinstance(totals, dict), totals
+    assert set(totals) == _TOTALS_KEYS, sorted(totals)
+    for key in ("principals", "ok", "errors"):
+        assert _is_count(totals[key]), f"totals.{key}: {totals[key]!r}"
+    assert (totals["principals"], totals["ok"], totals["errors"]) == (principals, ok, principals - ok), totals
+    assert _is_number(totals["seconds"]) and totals["seconds"] >= 0, totals
+    measured = sum(p["seconds"] for p in out["principals"])
+    # A small tolerance, because the tool can round the values.
+    assert totals["seconds"] >= measured - 0.01 * len(out["principals"]) - 0.01, (totals["seconds"], measured)
+    cost = totals["estimated_cost_usd"]
+    assert cost is None or _is_number(cost), f"totals.estimated_cost_usd: {cost!r}"
+    return totals
+
+
+def _check_failed(p: dict) -> None:
+    """Do the checks of ruling L7 on one principal with a model error."""
+    assert set(p) == _OUT_PRINCIPAL_KEYS, sorted(p)
+    assert p["ok"] is False, p
+    assert isinstance(p["error"], str) and p["error"].strip(), p
+    assert _is_number(p["seconds"]) and p["seconds"] >= 0, p
+    assert (p["raw_action_count"], p["kept_action_count"], p["changed_action_count"]) == (0, 0, 0), p
+    assert p["usage"] is None, p
+
+
 def test_r2_is_not_a_console_script() -> None:
     scripts = tomllib.loads((sb.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
     assert set(scripts) == {"arri", "arri-mcp"}, f"console scripts: {scripts}"
@@ -425,7 +476,14 @@ def test_r2_default_run_exits_0_and_writes_the_file() -> None:
     assert out["arri_version"] == arri.__version__
     run_at = sb.parse_utc(out["run_at"])
     assert result.started - timedelta(seconds=5) <= run_at <= result.ended + timedelta(seconds=5), out["run_at"]
-    assert isinstance(out["totals"], dict), out["totals"]
+
+
+def test_r2_default_run_totals() -> None:
+    out = _default_result().out()
+    totals = _check_totals(out, principals=3, ok=3)
+    cost = totals["estimated_cost_usd"]
+    assert _is_number(cost), f"totals.estimated_cost_usd with a price: {cost!r}"
+    assert cost == pytest.approx(3 * _COST_WITH_USAGE, rel=0.02), cost
 
 
 def test_r2_default_run_uses_the_top_three_demo_principals() -> None:
@@ -450,9 +508,9 @@ def test_r2_default_run_principal_values() -> None:
         assert (p["raw_action_count"], p["kept_action_count"], p["changed_action_count"]) == (4, 3, 1), p
         assert p["usage"] == sb.DEFAULT_USAGE, p
         cost = p["estimated_cost_usd"]
-        assert isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0, (
-            f"estimated_cost_usd with a price and a usage object: {cost!r}"
-        )
+        assert _is_number(cost), f"estimated_cost_usd with a price and a usage object: {cost!r}"
+        # Ruling L7: the usage token counts and the prices of the config.
+        assert cost == pytest.approx(_COST_WITH_USAGE, rel=0.02), cost
 
 
 def test_r2_default_run_sample_summary_is_the_first_summary() -> None:
@@ -505,6 +563,23 @@ def test_r2_principals_option() -> None:
         assert p["ok"] is True and p["usage"] is None, p
         # No price is configured. Thus the cost is not known.
         assert p["estimated_cost_usd"] is None, p
+    totals = _check_totals(out, principals=2, ok=2)
+    assert totals["estimated_cost_usd"] is None, totals
+
+
+def test_r2_price_and_no_usage_gives_an_estimated_cost() -> None:
+    # Ruling L7: with a price and no usage object, the cost comes from
+    # ARRI's token estimate.
+    with _Model(usage=None) as model:
+        result = _run(model, args=("--principals", "1"), pricing=True)
+    assert result.run.returncode == 0, result.run.detail()
+    _assert_guard_clean(result)
+    out = result.out()
+    p = out["principals"][0]
+    assert p["ok"] is True and p["usage"] is None, p
+    assert _is_number(p["estimated_cost_usd"]) and p["estimated_cost_usd"] > 0, p
+    totals = _check_totals(out, principals=1, ok=1)
+    assert _is_number(totals["estimated_cost_usd"]) and totals["estimated_cost_usd"] > 0, totals
 
 
 def test_r2_env_base_url_is_a_model() -> None:
@@ -558,9 +633,8 @@ def test_r2_one_model_error_does_not_stop_the_run() -> None:
     assert [r["payload"]["principal_id"] for r in model.requests] == _TOP3
     assert [p["name"] for p in out["principals"]] == _expected_names(3)
     assert [p["ok"] for p in out["principals"]] == [False, True, True]
-    failed = out["principals"][0]
-    assert set(failed) == _OUT_PRINCIPAL_KEYS, sorted(failed)
-    assert isinstance(failed["error"], str) and failed["error"].strip(), failed
+    _check_failed(out["principals"][0])
+    _check_totals(out, principals=3, ok=2)
     for p in out["principals"][1:]:
         assert p["error"] is None and p["kept_action_count"] == 3, p
     # The sample is the first good summary: the second principal.
@@ -578,7 +652,12 @@ def test_r2_all_model_errors_exit_1() -> None:
     out = result.out()
     assert len(model.requests) == 3, "the run stopped at the first error"
     assert [p["ok"] for p in out["principals"]] == [False, False, False]
-    assert all(isinstance(p["error"], str) and p["error"].strip() for p in out["principals"])
+    for p in out["principals"]:
+        _check_failed(p)
+    assert set(out) == _OUT_KEYS, sorted(out)
+    totals = _check_totals(out, principals=3, ok=0)
+    # No price is configured in this run.
+    assert totals["estimated_cost_usd"] is None, totals
     assert not out["sample_summary"], out["sample_summary"]
     assert "Traceback" not in result.run.text
     assert _DUMMY_KEY not in result.run.text and _DUMMY_KEY not in result.out_text()

@@ -24,8 +24,8 @@ How the judge reads the contract:
   keys. `record` is the text that AuthenticationRecord.serialize() gives (a
   str), and AuthenticationRecord.deserialize() reads it. signed_in_at ends
   with "Z" or "+00:00".
-- S2 modes: checked for a folder that login() made. The contract does not
-  tell what happens to a folder that exists with a different mode.
+- S2 modes: checked for a folder that login() made. Ruling L6: login() does
+  not change the mode of a state folder that exists. The file is still 0600.
 - S2 "missing, not JSON, or lacks a key": the tests add three near cases
   that also count as "not signed in" and not as an error: a JSON list, a
   signed_in_at that is not a time, and a record that is not a record.
@@ -36,16 +36,17 @@ How the judge reads the contract:
   "1w" are errors. "shows the valid form": the message has an example such
   as 30m, 12h or 7d.
 - S3 status(): for a missing or bad state file, the four other values are
-  None. For a sign-in that is too old, the tests check only signed_in.
-  expires_at is signed_in_at + max_age().
+  None. Ruling L6: for a sign-in that is too old, signed_in is False and the
+  four other values are filled. expires_at is signed_in_at + max_age(), so
+  it is then in the past.
 - S4 login(): authenticate gets scopes as a keyword, as the real class
   needs. Without tenant_id, the credential gets no tenant_id (or None).
-  When the browser sign-in fails, login() raises and writes no state file.
-  The contract gives no error type for that.
-- S4 logout(): the seam is called before the state file is deleted. When
-  the seam returns False (no account in the cache) but a state file
-  existed, the contract is not clear about the return value. The test does
-  not check it then.
+  Ruling L5: when the browser sign-in fails, login() raises SignInError and
+  writes no state file.
+- S4 logout(): the seam is called before the state file is deleted. Ruling
+  L4: logout() returns True when a state file existed, whatever the cache
+  held. The judge reads "a state file existed" to include a state file that
+  is not valid JSON: logout() deletes it and returns True.
 - S4 "says the token may remain in the cache": the message has "cache" and
   "remain".
 - S5 valid sign-in: the object that answers get_token() was built with
@@ -61,10 +62,14 @@ How the judge reads the contract:
   browser opens. An object without cache_persistence_options operates in
   memory. Thus the code must find the condition through the credential.
   It must not examine the real cache.
-  interactive=False: the tests use the usual case of such a machine, with
-  no state file (ARRI never writes one there). The error must say that
-  encrypted storage is not available: the text has "encrypt" and "not
-  available" or "unavailable".
+- S5 interactive=False, ruling L3: with no valid sign-in, get_credential
+  raises SignInError with `arri login`, and it builds no credential object
+  (the tests count the objects of the fake class). The encryption case for
+  a caller without a user is only this: a valid state file exists, and the
+  token request raises ValueError or NotImplementedError. Then each MCP
+  tool gives a tool error, and its text has "encrypt" and "not available".
+  The CLI starts the in-memory fallback then: exactly one new browser
+  sign-in, the `not saved` line, and exit code 0.
 - S5 "a silent token request later raises AuthenticationRequiredError":
   the CLI does exactly one new browser sign-in and the scan ends with exit
   code 0. The MCP tool gives a tool error with `arri login` and opens no
@@ -78,9 +83,9 @@ How the judge reads the contract:
   traceback (main() raises no exception other than SystemExit).
 - S6 "--tenant on a scan is not added": `arri --tenant X --demo` does not
   run a scan and does not exit with code 0.
-- S7 azure_rbac_get_high_risk has no "summary" today. The test needs
-  result["summary"]["signed_in_as"] outside demo mode, and no other key in
-  that summary is checked.
+- S7, ruling L2: azure_rbac_get_high_risk gets no "summary". Outside demo
+  mode its result has exactly the keys principals and signed_in_as. In demo
+  mode it has exactly the key principals.
 - S7 build_taxonomy: an AST check only. A run of its live path would write
   into the package.
 """
@@ -307,6 +312,18 @@ def test_s2_file_mode_600_and_folder_mode_700(env) -> None:
         os.umask(old_umask)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_s2_login_keeps_the_mode_of_a_folder_that_exists(env) -> None:
+    # Ruling L6: ARRI does not change the mode of a state folder that exists.
+    env.require_seam()
+    env.state_dir.mkdir(parents=True)
+    os.chmod(env.state_dir, 0o755)
+    env.signin.login()
+    assert env.state_file.is_file()
+    assert sb.file_mode(env.state_dir) == 0o755, oct(sb.file_mode(env.state_dir))
+    assert sb.file_mode(env.state_file) == 0o600, oct(sb.file_mode(env.state_file))
+
+
 def _break_state(env, case: str) -> None:
     """Change the good state file into one bad case."""
     path = env.state_file
@@ -346,6 +363,7 @@ def test_s2_bad_state_file_is_not_signed_in(env, case) -> None:
     env.sign_in()
     _break_state(env, case)
     opens = env.identity.browser_opens
+    built = len(env.identity.instances)
 
     status = env.signin.status()  # It must not raise.
     assert status["signed_in"] is False, status
@@ -353,6 +371,8 @@ def test_s2_bad_state_file_is_not_signed_in(env, case) -> None:
     message = _raises_signin_error(env, interactive=False)
     assert _LOGIN_HINT in message, message
     assert env.identity.browser_opens == opens, "a browser opened with interactive=False"
+    # Ruling L3: no probe and no credential.
+    assert len(env.identity.instances) == built, "get_credential(interactive=False) built a credential"
 
 
 @pytest.mark.parametrize("case", ["not_json", "no_signed_in_at", "record_is_not_a_record"])
@@ -484,10 +504,17 @@ def test_s3_status_with_no_state_file(env) -> None:
 
 def test_s3_status_of_an_old_sign_in(env) -> None:
     env.sign_in()
-    env.age_sign_in(timedelta(hours=13))
+    text = env.age_sign_in(timedelta(hours=13))
     status = env.signin.status()
     assert set(status) == _STATUS_KEYS
     assert status["signed_in"] is False
+    # Ruling L6: the four other values are still filled.
+    assert status["username"] == sb.USERNAME
+    assert status["tenant_id"] == sb.TENANT_ID
+    assert sb.parse_utc(status["signed_in_at"]) == sb.parse_utc(text)
+    expires = sb.parse_utc(status["expires_at"])
+    assert abs(expires - (sb.parse_utc(text) + timedelta(hours=12))) < timedelta(seconds=1), status
+    assert expires < datetime.now(timezone.utc), "expires_at of an old sign-in is not in the past"
 
 
 def test_s3_status_builds_no_credential(env) -> None:
@@ -549,7 +576,8 @@ def test_s4_login_failure_writes_no_state_file(env) -> None:
 
     env.require_seam()
     env.identity.auth_error = ClientAuthenticationError("judge: the sign-in did not complete")
-    with pytest.raises(Exception):
+    # Ruling L5: the error is SignInError.
+    with pytest.raises(env.signin.SignInError):
         env.signin.login()
     assert not env.state_file.exists(), "a failed login wrote a state file"
     assert env.signin.status()["signed_in"] is False
@@ -597,9 +625,21 @@ def test_s4_after_logout_get_credential_needs_a_login(env) -> None:
 def test_s4_logout_deletes_state_file_when_cache_has_no_account(env) -> None:
     env.sign_in()
     env.identity.cache.clear()  # The seam then returns False.
-    env.signin.logout()  # The return value is not clear in the contract.
+    # Ruling L4: a state file existed. Thus the result is True.
+    assert env.signin.logout() is True
     assert not env.state_file.exists()
     assert len(env.identity.remove_calls) == 1
+    assert env.signin.logout() is False
+
+
+def test_s4_logout_with_a_bad_state_file_returns_true(env) -> None:
+    # Ruling L4: "a state file existed" includes a file that is not JSON.
+    env.sign_in()
+    _break_state(env, "not_json")
+    assert env.signin.logout() is True
+    assert not env.state_file.exists(), "logout did not delete the bad state file"
+    assert env.identity.browser_opens == 1, "logout opened a browser"
+    assert env.signin.logout() is False
 
 
 @pytest.mark.parametrize("error", [RuntimeError("judge: the cache is locked"), OSError("judge: the keychain failed")])
@@ -649,8 +689,9 @@ def test_s5_not_signed_in_and_not_interactive_raises(env) -> None:
     assert env.identity.browser_opens == 0
     assert env.identity.authenticate_calls() == []
     assert not env.state_file.exists()
-    # A credential that the code built here must not be able to open a browser.
-    assert all(obj.no_auto for obj in env.identity.instances), "a credential could open a browser"
+    # Ruling L3: no probe and no credential.
+    assert env.identity.instances == [], f"get_credential(interactive=False) built a credential: {env.identity.summary()}"
+    assert env.identity.events == [], env.identity.summary()
 
 
 def test_s5_too_old_and_not_interactive_raises(env) -> None:
@@ -660,7 +701,9 @@ def test_s5_too_old_and_not_interactive_raises(env) -> None:
     assert _LOGIN_HINT in message, message
     assert env.identity.browser_opens == 1
     assert len(env.identity.authenticate_calls()) == 1
-    assert all(obj.no_auto for obj in env.identity.instances[1:]), "a credential could open a browser"
+    # Ruling L3: no probe and no credential. The one object is from login().
+    assert len(env.identity.instances) == 1, f"get_credential(interactive=False) built a credential: {env.identity.summary()}"
+    assert env.identity.token_calls() == [], "get_credential(interactive=False) made a token request"
 
 
 def test_s5_not_signed_in_and_interactive_signs_in_once(env) -> None:
@@ -719,17 +762,17 @@ def test_s5_no_encrypted_cache_interactive_uses_memory(env, make_error) -> None:
 
 
 @pytest.mark.parametrize("make_error", _CACHE_ERRORS, ids=["ValueError", "NotImplementedError"])
-def test_s5_no_encrypted_cache_not_interactive_raises(env, make_error) -> None:
+def test_s5_no_sign_in_and_no_encrypted_cache_not_interactive_needs_a_login(env, make_error) -> None:
+    # Ruling L3: with no valid sign-in, the error is the `arri login` error.
+    # The code makes no probe, so it does not see the cache condition.
     env.require_seam()
     ident = env.identity
     ident.cache_error = make_error
     message = _raises_signin_error(env, interactive=False)
-    low = message.lower()
-    assert "encrypt" in low and ("not available" in low or "unavailable" in low), (
-        f"the message does not say that encrypted token storage is not available: {message}"
-    )
+    assert _LOGIN_HINT in message, message
     assert ident.browser_opens == 0
     assert ident.authenticate_calls() == []
+    assert ident.instances == [], f"get_credential(interactive=False) built a credential: {ident.summary()}"
     assert not env.state_file.exists()
 
 
@@ -901,6 +944,24 @@ def test_s6_scan_with_no_encrypted_cache_prints_not_saved(azure_env, capsys, mak
     assert len(_report_names(env)) > 0
 
 
+@pytest.mark.parametrize("make_error", _CACHE_ERRORS, ids=["ValueError", "NotImplementedError"])
+def test_s6_scan_valid_state_then_no_encrypted_cache_uses_memory(azure_env, capsys, make_error) -> None:
+    # Ruling L3: a valid state file exists, and the token request raises the
+    # encryption error of the library. The CLI starts the in-memory fallback.
+    env = azure_env
+    env.sign_in()
+    ident = env.identity
+    ident.cache_error = make_error
+    run = sb.run_cli(env, capsys, [], sb.SCAN_INPUT)
+    assert run.exc is None and run.code == 0, run.detail()
+    lines = run.lines_with("not saved")
+    assert len(lines) == 1, f"expected one line with 'not saved', found {lines}\n" + run.detail()
+    assert ident.browser_opens == 2, f"expected exactly one new browser sign-in: {ident.summary()}"
+    assert ident.last_token_instance().persistent is False, "the tokens did not come from an in-memory credential"
+    assert "Traceback" not in run.text
+    assert len(_report_names(env)) > 0
+
+
 def test_s6_tenant_option_is_not_on_the_scan(env, capsys) -> None:
     run = sb.run_cli(env, capsys, ["--tenant", sb.OTHER_TENANT_ID, "--demo"], sb.SCAN_INPUT)
     assert run.exc is None, run.detail()
@@ -1063,6 +1124,28 @@ def test_s7_tools_give_login_error_when_token_is_revoked(azure_env, tool, args) 
     assert len(env.identity.authenticate_calls()) == 1
 
 
+@pytest.mark.parametrize("make_error", _CACHE_ERRORS, ids=["ValueError", "NotImplementedError"])
+@pytest.mark.parametrize(
+    "tool, args",
+    [(_ANALYZE, {}), (_HIGH, {"limit": 3}), (_EXPLAIN, {"role_name": "Owner"})],
+)
+def test_s7_tools_say_encrypted_storage_is_not_available(azure_env, tool, args, make_error) -> None:
+    # Ruling L3: a valid state file exists, and the token request raises the
+    # encryption error of the library.
+    env = azure_env
+    env.sign_in()
+    env.identity.cache_error = make_error
+    text = mt.call_error(tool, args)
+    low = text.lower()
+    assert "encrypt" in low and "not available" in low, (
+        f"{tool}: the tool error does not say that encrypted token storage is not available: {text}"
+    )
+    assert "Traceback" not in text
+    assert env.identity.browser_opens == 1, "the MCP server opened a browser"
+    assert len(env.identity.authenticate_calls()) == 1
+    assert js.snapshot(env.reports) == {}
+
+
 def test_s7_analyze_adds_signed_in_as(azure_env) -> None:
     env = azure_env
     env.sign_in()
@@ -1081,9 +1164,11 @@ def test_s7_get_high_risk_adds_signed_in_as(azure_env) -> None:
     env.sign_in()
     data = mt.call_ok(_HIGH, {"limit": 3})
     assert len(data["principals"]) == 3
-    assert isinstance(data.get("summary"), dict), f"the result has no summary: {sorted(data)}"
-    assert data["summary"].get("signed_in_as") == _SIGNED_IN_AS, data["summary"]
+    # Ruling L2: no summary. signed_in_as is a top-level key.
+    assert set(data) == {"principals", "signed_in_as"}, sorted(data)
+    assert data["signed_in_as"] == _SIGNED_IN_AS, data["signed_in_as"]
     assert env.identity.browser_opens == 1
+    assert sb.FAKE_TOKEN not in json.dumps(data)
 
 
 def test_s7_explain_role_works_with_a_valid_sign_in(azure_env) -> None:

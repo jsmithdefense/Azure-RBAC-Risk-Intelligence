@@ -35,13 +35,12 @@ How the judge reads the contract:
 - S2 state_dir(): the test for the default removes ARRI_STATE_DIR for one
   call of state_dir() only. HOME is a temporary folder then, and the call
   reads and writes nothing.
-- S3 "Any other value": "12H" (upper case), "0m", "-1h", "1.5h", "12" and
-  "1w" are errors. "shows the valid form": the message has an example such
-  as 30m, 12h or 7d.
-- S3 status(): for a missing or bad state file, the four other values are
-  None. Ruling L6: for a sign-in that is too old, signed_in is False and the
-  four other values are filled. expires_at is signed_in_at + max_age(), so
-  it is then in the past.
+- S3 and ruling P9 (second form; it wins over S3, N1, the maximum-age
+  parts of N3, and O4): ARRI has no age limit for a sign-in. This file has
+  no test of the maximum age, of ARRI_SIGNIN_MAX_AGE, of expires_at, of a
+  sign-in that is too old or of a sign-in time in the future. status() has
+  four values. For a missing or bad state file, the three other values are
+  None. The tests of P9 are in test_stage3b_rulings_p.py.
 - S4 login(): authenticate gets scopes as a keyword, as the real class
   needs. Without tenant_id, the credential gets no tenant_id (or None).
   Ruling L5: when the browser sign-in fails, login() raises SignInError and
@@ -57,16 +56,20 @@ How the judge reads the contract:
   authentication_record (the saved record), the cache name "arri" and
   disable_automatic_authentication=True. The returned object can be a
   wrapper. The tests check it through get_token().
-- S5 interactive=True, too old: exactly one call of the removal seam, then
-  exactly one browser sign-in. An error from the seam is not an error.
-  Ruling M3: login() makes that one call itself, before the browser.
-- S5 "the encrypted cache is not available": the fake signals it as the
-  real class does. An object that was built with cache_persistence_options
-  raises the error of azure/identity/_persistent_cache.py (ValueError or
-  NotImplementedError) from authenticate() and get_token(), before the
-  browser opens. An object without cache_persistence_options operates in
-  memory. Thus the code must find the condition through the credential.
-  It must not examine the real cache.
+- Ruling M3: login() makes one call of the removal seam itself, before
+  the browser. (The S5 case "too old" is void, ruling P9. The order for
+  each new sign-in is tested in test_stage3b_rulings_p.py, ruling P4.)
+- S5 "the encrypted cache is not available", for a new sign-in (ruling
+  P4, second form): the fake of arri.signin._test_token_store raises the
+  error. That is the store test that comes before the browser. The fake
+  raises the raw error forms only, because the store test does not go
+  through the token functions of azure-identity. The in-memory sign-in
+  starts only then. No test opens the real token store.
+- S5 "the encrypted cache is not available", for a saved sign-in that is
+  valid: an object that was built with cache_persistence_options raises
+  the error of azure/identity/_persistent_cache.py (ValueError or
+  NotImplementedError) from get_token(). An object without
+  cache_persistence_options operates in memory.
 - S5 interactive=False, ruling L3: with no valid sign-in, get_credential
   raises SignInError with `arri login`, and it builds no credential object
   (the tests count the objects of the fake class). The encryption case for
@@ -75,10 +78,12 @@ How the judge reads the contract:
   tool gives a tool error, and its text has "encrypt" and "not available".
   The CLI starts the in-memory fallback then: exactly one new browser
   sign-in, the `not saved` line, and exit code 0.
-- Rulings M1 and N9: each test of the encryption case runs for each error
-  form of sb.cache_error_forms(): ValueError, NotImplementedError, the four
-  msal-extensions PersistenceError classes and the macOS KeychainError, raw
-  and as the __cause__ of ClientAuthenticationError. For the N9 classes
+- Rulings M1 and N9: each test of the encryption case at a token request
+  runs for each error form of sb.cache_error_forms(): ValueError,
+  NotImplementedError, the four msal-extensions PersistenceError classes
+  and the macOS KeychainError, raw and as the __cause__ of
+  ClientAuthenticationError. Each test of the store test runs for the raw
+  forms (sb.store_test_error_forms()). For the N9 classes
   "the message to the user includes the reason text of the cause" is read
   as: the text is in the MCP tool error, in the output of `arri login`,
   and in the output of a scan that starts the in-memory fallback. str() of
@@ -97,17 +102,17 @@ How the judge reads the contract:
   in or to select a subscription: "az login", "az logout" or "az account".
   A text that names the file format of `az role definition list` is
   permitted. No string of rbac_collector.get_subscription_id has "az".
-- Ruling N1: the seam call comes before the state file is deleted, as in
-  logout().
+- Ruling N1 is void (ruling P9). No path removes a sign-in because of its
+  age. The tests of section P are in test_stage3b_rulings_p.py.
 - Ruling N2, "the state file cannot be written": three cases. The parent
   of the state folder is a file, signin.json is a folder, or the state
   folder is read-only. After the browser sign-in, at least one more seam
   call comes, and the fake cache is empty. A scan in that condition exits
   with code 1 (S6: a sign-in failure).
 - Ruling N3: "a traceback" in status(), login and logout is read as: the
-  CLI command raises no exception, and status() raises nothing, except
-  that status() can raise the ValueError of max_age() for a bad
-  ARRI_SIGNIN_MAX_AGE. The message of the maximum has "90".
+  CLI command raises no exception, and status() raises nothing. Ruling P9:
+  the tests of N3 keep only the times that are not a time with a time
+  zone, or that cannot become a UTC time.
 - Ruling N6: such a record gives the status() of a missing state file
   (each other value is None).
 - Ruling N7: both orders are usage errors: `arri --demo login` and
@@ -233,19 +238,18 @@ def test_s1_constants_and_error_class(env) -> None:
     assert signin.CACHE_NAME == "arri"
     assert signin.ARM_SCOPE == "https://management.azure.com/.default"
     assert signin.STATE_DIR_ENV == "ARRI_STATE_DIR"
-    assert signin.MAX_AGE_ENV == "ARRI_SIGNIN_MAX_AGE"
     assert issubclass(signin.SignInError, RuntimeError)
 
 
 def test_s1_public_functions_and_parameters(env) -> None:
     signin = env.signin
-    for name in ("state_dir", "max_age", "status", "login", "logout", "get_credential"):
+    for name in ("state_dir", "status", "login", "logout", "get_credential"):
         assert callable(getattr(signin, name, None)), f"arri.signin has no function {name}"
     assert list(inspect.signature(signin.get_credential).parameters) == ["interactive"]
     login = inspect.signature(signin.login).parameters
     assert list(login) == ["tenant_id"], list(login)
     assert login["tenant_id"].default is None
-    for name in ("state_dir", "max_age", "status", "logout"):
+    for name in ("state_dir", "status", "logout"):
         assert not inspect.signature(getattr(signin, name)).parameters, f"{name} has parameters"
 
 
@@ -440,87 +444,12 @@ def test_s2_bad_state_file_then_interactive_sign_in(env, case) -> None:
 
 
 # ---------------------------------------------------------------------------
-# S3: the maximum age
+# S3: status() (ruling P9: ARRI has no maximum age)
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "value, expected",
-    [
-        ("30m", timedelta(minutes=30)),
-        ("1m", timedelta(minutes=1)),
-        ("90m", timedelta(minutes=90)),
-        ("12h", timedelta(hours=12)),
-        ("1h", timedelta(hours=1)),
-        ("7d", timedelta(days=7)),
-        ("30d", timedelta(days=30)),
-    ],
-)
-def test_s3_max_age_reads_the_value(env, value, expected) -> None:
-    env.mp.setenv(sb.MAX_AGE_ENV, value)
-    got = env.signin.max_age()
-    assert isinstance(got, timedelta)
-    assert got == expected
-
-
-def test_s3_max_age_default_is_12_hours(env) -> None:
-    signin = env.signin
-    env.mp.delenv(sb.MAX_AGE_ENV, raising=False)
-    assert signin.max_age() == timedelta(hours=12)
-    env.mp.setenv(sb.MAX_AGE_ENV, "")
-    assert signin.max_age() == timedelta(hours=12)
-
-
-@pytest.mark.parametrize("value", ["0m", "0h", "0d", "-1h", "12", "h", "1.5h", "12H", "1w", "abc", "12hh", "h12", "12h30m"])
-def test_s3_max_age_bad_value_is_value_error(env, value) -> None:
-    env.mp.setenv(sb.MAX_AGE_ENV, value)
-    with pytest.raises(ValueError) as err:
-        env.signin.max_age()
-    message = str(err.value)
-    assert sb.MAX_AGE_ENV in message, message
-    # The message shows the valid form with an example, such as 30m, 12h, 7d.
-    assert re.search(r"\b[1-9][0-9]*[mhd]\b", message), f"the message shows no valid example: {message}"
-
-
-@pytest.mark.parametrize(
-    "setting, age, valid",
-    [
-        (None, timedelta(hours=11, minutes=55), True),
-        (None, timedelta(hours=12, minutes=5), False),
-        (None, timedelta(days=3), False),
-        ("30m", timedelta(minutes=25), True),
-        ("30m", timedelta(minutes=35), False),
-        ("7d", timedelta(days=6, hours=23), True),
-        ("7d", timedelta(days=7, minutes=5), False),
-        ("1h", timedelta(hours=11), False),
-    ],
-)
-def test_s3_sign_in_is_valid_inside_the_maximum_age(env, setting, age, valid) -> None:
-    env.sign_in()
-    if setting is not None:
-        env.mp.setenv(sb.MAX_AGE_ENV, setting)
-    env.age_sign_in(age)
-    opens = env.identity.browser_opens
-
-    assert env.signin.status()["signed_in"] is valid
-    if valid:
-        _assert_arm_token(env, env.signin.get_credential(interactive=False))
-    else:
-        assert _LOGIN_HINT in _raises_signin_error(env, interactive=False)
-    assert env.identity.browser_opens == opens, "a browser opened"
-
-
-@pytest.mark.parametrize("ahead", [timedelta(minutes=5), timedelta(days=2)])
-def test_s3_future_sign_in_time_is_not_valid(env, ahead) -> None:
-    env.sign_in()
-    env.age_sign_in(-ahead)
-    opens = env.identity.browser_opens
-    assert env.signin.status()["signed_in"] is False
-    assert _LOGIN_HINT in _raises_signin_error(env, interactive=False)
-    assert env.identity.browser_opens == opens
-
-
-_STATUS_KEYS = {"signed_in", "username", "tenant_id", "signed_in_at", "expires_at"}
+# Ruling P9: status() has four values. There is no expires_at.
+_STATUS_KEYS = {"signed_in", "username", "tenant_id", "signed_in_at"}
 
 
 def test_s3_status_of_a_valid_sign_in(env) -> None:
@@ -532,40 +461,24 @@ def test_s3_status_of_a_valid_sign_in(env) -> None:
     assert status["username"] == sb.USERNAME
     assert status["tenant_id"] == sb.TENANT_ID
     assert sb.parse_utc(status["signed_in_at"]) == sb.parse_utc(text)
-    expires = sb.parse_utc(status["expires_at"])
-    assert abs(expires - (sb.parse_utc(text) + timedelta(hours=12))) < timedelta(seconds=1), status
-
-
-def test_s3_status_expires_at_follows_the_setting(env) -> None:
-    env.sign_in()
-    env.mp.setenv(sb.MAX_AGE_ENV, "7d")
-    text = env.age_sign_in(timedelta(days=1))
-    status = env.signin.status()
-    assert status["signed_in"] is True
-    assert abs(sb.parse_utc(status["expires_at"]) - (sb.parse_utc(text) + timedelta(days=7))) < timedelta(seconds=1)
 
 
 def test_s3_status_with_no_state_file(env) -> None:
     status = env.signin.status()
-    assert status == {
-        "signed_in": False, "username": None, "tenant_id": None, "signed_in_at": None, "expires_at": None,
-    }
+    assert status == {"signed_in": False, "username": None, "tenant_id": None, "signed_in_at": None}
     assert not env.state_dir.exists(), "status() made the state folder"
 
 
 def test_s3_status_of_an_old_sign_in(env) -> None:
+    # Ruling P9: ARRI has no age limit. An old sign-in is a valid sign-in.
     env.sign_in()
     text = env.age_sign_in(timedelta(hours=13))
     status = env.signin.status()
     assert set(status) == _STATUS_KEYS
-    assert status["signed_in"] is False
-    # Ruling L6: the four other values are still filled.
+    assert status["signed_in"] is True
     assert status["username"] == sb.USERNAME
     assert status["tenant_id"] == sb.TENANT_ID
     assert sb.parse_utc(status["signed_in_at"]) == sb.parse_utc(text)
-    expires = sb.parse_utc(status["expires_at"])
-    assert abs(expires - (sb.parse_utc(text) + timedelta(hours=12))) < timedelta(seconds=1), status
-    assert expires < datetime.now(timezone.utc), "expires_at of an old sign-in is not in the past"
 
 
 def test_s3_status_builds_no_credential(env) -> None:
@@ -764,43 +677,6 @@ def test_s5_not_signed_in_and_not_interactive_raises(env) -> None:
     assert env.identity.events == [], env.identity.summary()
 
 
-@pytest.mark.parametrize("seam_fails", [False, True])
-def test_s5_too_old_and_not_interactive_raises(env, seam_fails) -> None:
-    env.sign_in()
-    env.age_sign_in(timedelta(hours=13))
-    ident = env.identity
-    before = len(ident.remove_calls)
-    seen: list[bool] = []
-    fake_remove = ident.remove_account
-
-    def spy(record=None, *args, **kwargs):
-        seen.append(env.state_file.exists())
-        return fake_remove(record, *args, **kwargs)
-
-    env.mp.setattr(env.signin, "_remove_cached_account", spy)
-    if seam_fails:
-        # A cache failure in this step is not an error.
-        ident.remove_error = RuntimeError("judge: the cache is locked")
-    message = _raises_signin_error(env, interactive=False)
-    assert _LOGIN_HINT in message, message
-    assert ident.browser_opens == 1
-    assert len(ident.authenticate_calls()) == 1
-    # Ruling L3: no probe and no credential. The one object is from login().
-    assert len(ident.instances) == 1, f"get_credential(interactive=False) built a credential: {ident.summary()}"
-    assert ident.token_calls() == [], "get_credential(interactive=False) made a token request"
-    # Ruling N1: one seam call with the old record, then the state file goes.
-    calls = ident.remove_calls[before:]
-    assert len(calls) == 1, f"expected one seam call for the old sign-in: {calls}"
-    assert getattr(calls[0], "home_account_id", None) == _HOME_ACCOUNT, f"the seam got {calls[0]!r}"
-    assert seen == [True], "the state file was deleted before the seam call"
-    assert not env.state_file.exists(), "the state file of the old sign-in stayed"
-    if not seam_fails:
-        assert ident.cache == set()
-    assert env.signin.status() == {
-        "signed_in": False, "username": None, "tenant_id": None, "signed_in_at": None, "expires_at": None,
-    }
-
-
 def test_s5_not_signed_in_and_interactive_signs_in_once(env) -> None:
     env.require_seam()
     cred = env.signin.get_credential(interactive=True)
@@ -816,29 +692,12 @@ def test_s5_not_signed_in_and_interactive_signs_in_once(env) -> None:
     assert ident.browser_opens == 1, "the token request opened a second browser"
 
 
-@pytest.mark.parametrize("seam_fails", [False, True])
-def test_s5_too_old_and_interactive_clears_then_signs_in(env, seam_fails) -> None:
-    env.sign_in()
-    old = sb.parse_utc(env.age_sign_in(timedelta(hours=13)))
-    ident = env.identity
-    if seam_fails:
-        # A cache failure in this step is not an error.
-        ident.remove_error = RuntimeError("judge: the cache is locked")
-    mark = len(ident.events)
-
-    cred = env.signin.get_credential(interactive=True)
-    steps = [kind for kind in ident.kinds()[mark:] if kind in ("remove", "browser")]
-    assert steps == ["remove", "browser"], f"expected one cache removal, then one browser sign-in: {ident.events[mark:]}"
-    state = env.read_state()
-    assert sb.parse_utc(state["signed_in_at"]) > old + timedelta(hours=12), "signed_in_at is not new"
-    assert env.signin.status()["signed_in"] is True
-    _assert_arm_token(env, cred)
-    assert ident.browser_opens == 2
-
-
 # Rulings M1 and N9: each form of the "no encrypted storage" error.
 _FORMS = sb.cache_error_forms()
 _FORM_IDS = [form.name for form in _FORMS]
+# Ruling P4, second form: the errors of the store test (the raw forms).
+_STORE_FORMS = sb.store_test_error_forms()
+_STORE_IDS = [form.name for form in _STORE_FORMS]
 
 
 def _assert_reason(form, text: str, where: str) -> None:
@@ -847,11 +706,14 @@ def _assert_reason(form, text: str, where: str) -> None:
         assert form.reason in text, f"{where} does not have the reason text {form.reason!r}: {text[-1500:]}"
 
 
-@pytest.mark.parametrize("form", _FORMS, ids=_FORM_IDS)
+@pytest.mark.parametrize("form", _STORE_FORMS, ids=_STORE_IDS)
 def test_s5_no_encrypted_cache_interactive_uses_memory(env, form) -> None:
+    # Ruling P4, second form: the store test finds the condition before a
+    # browser opens. The in-memory sign-in is the one browser sign-in.
     env.require_seam()
+    env.require_store_test()
     ident = env.identity
-    ident.cache_error = form.make
+    ident.store_error = form.make
     cred = env.signin.get_credential(interactive=True)
     served = _assert_arm_token(env, cred)
     assert served.persistent is False, "the credential is not an in-memory credential"
@@ -871,11 +733,13 @@ def test_s5_no_sign_in_and_no_encrypted_cache_not_interactive_needs_a_login(env,
     env.require_seam()
     ident = env.identity
     ident.cache_error = form.make
+    ident.store_error = form.make
     message = _raises_signin_error(env, interactive=False)
     assert _LOGIN_HINT in message, message
     assert ident.browser_opens == 0
     assert ident.authenticate_calls() == []
     assert ident.instances == [], f"get_credential(interactive=False) built a credential: {ident.summary()}"
+    assert ident.store_calls == [], "get_credential(interactive=False) tested the token store with no sign-in"
     assert not env.state_file.exists()
 
 
@@ -994,17 +858,6 @@ def test_s6_scan_signs_in_when_not_signed_in(azure_env, capsys) -> None:
     assert len(_report_names(env)) > 0
 
 
-def test_s6_scan_signs_in_again_when_too_old(azure_env, capsys) -> None:
-    env = azure_env
-    env.sign_in()
-    env.age_sign_in(timedelta(hours=13))
-    run = sb.run_cli(env, capsys, [], sb.SCAN_INPUT)
-    assert run.exc is None and run.code == 0, run.detail()
-    _signed_in_line(run)
-    assert env.identity.browser_opens == 2, env.identity.summary()
-    assert env.signin.status()["signed_in"] is True
-
-
 def test_s6_scan_sign_in_failure_exits_1(azure_env, capsys) -> None:
     from azure.core.exceptions import ClientAuthenticationError
 
@@ -1034,11 +887,13 @@ def test_s6_scan_revoked_token_gives_one_new_sign_in(azure_env, capsys) -> None:
     assert "Traceback" not in run.text
 
 
-@pytest.mark.parametrize("form", _FORMS, ids=_FORM_IDS)
+@pytest.mark.parametrize("form", _STORE_FORMS, ids=_STORE_IDS)
 def test_s6_scan_with_no_encrypted_cache_prints_not_saved(azure_env, capsys, form) -> None:
+    # Ruling P4, second form: the store test starts the in-memory sign-in.
     env = azure_env
     env.require_seam()
-    env.identity.cache_error = form.make
+    env.require_store_test()
+    env.identity.store_error = form.make
     run = sb.run_cli(env, capsys, [], sb.SCAN_INPUT)
     assert run.exc is None and run.code == 0, run.detail()
     lines = run.lines_with("not saved")
@@ -1207,25 +1062,6 @@ def test_s7_tools_need_a_login_when_not_signed_in(azure_env, tool, args) -> None
     "tool, args",
     [(_ANALYZE, {}), (_HIGH, {"limit": 3}), (_EXPLAIN, {"role_name": "Owner"})],
 )
-def test_s7_tools_need_a_login_when_too_old(azure_env, tool, args) -> None:
-    env = azure_env
-    env.sign_in()
-    env.age_sign_in(timedelta(hours=13))
-    before = len(env.identity.remove_calls)
-    text = mt.call_error(tool, args)
-    assert _LOGIN_HINT in text, f"{tool}: {text}"
-    # Ruling N1: the old sign-in is cleared.
-    assert len(env.identity.remove_calls) == before + 1, env.identity.remove_calls[before:]
-    assert not env.state_file.exists(), "the state file of the old sign-in stayed"
-    assert env.identity.cache == set()
-    assert env.identity.browser_opens == 1, "the MCP server opened a browser"
-    assert env.azure_calls == [], env.azure_calls
-
-
-@pytest.mark.parametrize(
-    "tool, args",
-    [(_ANALYZE, {}), (_HIGH, {"limit": 3}), (_EXPLAIN, {"role_name": "Owner"})],
-)
 def test_s7_tools_give_login_error_when_token_is_revoked(azure_env, tool, args) -> None:
     env = azure_env
     env.sign_in()
@@ -1308,7 +1144,7 @@ def test_s7_demo_mode_summary_is_unchanged(demo_env) -> None:
 # Rulings M (after the first build) and N (the independent review)
 # ===========================================================================
 
-_NOT_SIGNED_IN = {"signed_in": False, "username": None, "tenant_id": None, "signed_in_at": None, "expires_at": None}
+_NOT_SIGNED_IN = {"signed_in": False, "username": None, "tenant_id": None, "signed_in_at": None}
 _OTHER_HOME_ACCOUNT = f"{sb.OBJECT_ID}.{sb.OTHER_TENANT_ID}"
 
 
@@ -1326,11 +1162,14 @@ def _output_lines(run) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("form", _FORMS, ids=_FORM_IDS)
+@pytest.mark.parametrize("form", _STORE_FORMS, ids=_STORE_IDS)
 def test_m1_login_command_with_no_encrypted_cache_exits_1(env, capsys, form) -> None:
     # `arri login` saves a sign-in. Without encrypted storage it cannot.
+    # Ruling P4, second form: the store test finds that, and no browser
+    # opens.
     env.require_seam()
-    env.identity.cache_error = form.make
+    env.require_store_test()
+    env.identity.store_error = form.make
     run = sb.run_cli(env, capsys, ["login"])
     assert run.exc is None, "the command raised (a traceback for the user)\n" + run.detail()
     assert run.code == 1, run.detail()
@@ -1521,18 +1360,6 @@ def _browser_tenant(ident):
     return opened[-1].kwargs.get("tenant_id")
 
 
-def test_m5_scan_keeps_the_tenant_when_too_old(azure_env, capsys) -> None:
-    env = azure_env
-    env.sign_in(sb.OTHER_TENANT_ID)
-    env.age_sign_in(timedelta(hours=13))
-    run = sb.run_cli(env, capsys, [], sb.SCAN_INPUT)
-    assert run.exc is None and run.code == 0, run.detail()
-    assert env.identity.browser_opens == 2, env.identity.summary()
-    assert _browser_tenant(env.identity) == sb.OTHER_TENANT_ID, env.identity.summary()
-    assert sb.OTHER_TENANT_ID in _signed_in_line(run)
-    assert env.signin.status()["tenant_id"] == sb.OTHER_TENANT_ID
-
-
 def test_m5_scan_keeps_the_tenant_when_revoked(azure_env, capsys) -> None:
     env = azure_env
     env.sign_in(sb.OTHER_TENANT_ID)
@@ -1646,7 +1473,7 @@ def test_m7_get_subscription_id_message_has_no_az_command(env) -> None:
 
 
 # ---------------------------------------------------------------------------
-# N1: an expired sign-in is cleared in each path
+# N1 is void (ruling P9): an old sign-in is not cleared
 # ---------------------------------------------------------------------------
 
 
@@ -1657,7 +1484,8 @@ def test_n1_status_is_read_only_for_an_old_sign_in(env) -> None:
     before_calls = len(env.identity.remove_calls)
     built = len(env.identity.instances)
     for _ in range(2):
-        assert env.signin.status()["signed_in"] is False
+        # Ruling P9: an old sign-in is a valid sign-in.
+        assert env.signin.status()["signed_in"] is True
     assert env.state_file.read_text(encoding="utf-8") == before_text, "status() changed the state file"
     assert len(env.identity.remove_calls) == before_calls, "status() called the cache removal"
     assert env.identity.cache == {_HOME_ACCOUNT}
@@ -1759,16 +1587,16 @@ def test_n2_scan_with_a_state_file_that_cannot_be_written_exits_1(azure_env, cap
 # N3: times that overflow
 # ---------------------------------------------------------------------------
 
-# Each value is not a time that the tool can use as "signed in now".
+# Each value is not a time with a time zone, or it cannot become a UTC time.
+# Ruling P9: the year 1 and the year 9999 in UTC are not in this list now.
+# ARRI has no age limit, so they are usable times (see the P9 tests).
 _OVERFLOW_TIMES = [
     "0001-01-01T00:00:00+14:00",
     "9999-12-31T23:59:59-14:00",
-    "9999-12-31T23:59:59+00:00",
-    "0001-01-01T00:00:00+00:00",
     1e308,
     99999999999999999999999999,
 ]
-_OVERFLOW_IDS = ["before_year_1", "after_year_9999", "year_9999", "year_1", "float", "integer"]
+_OVERFLOW_IDS = ["before_year_1", "after_year_9999", "float", "integer"]
 
 
 def _set_raw_time(env, value) -> None:
@@ -1807,58 +1635,6 @@ def test_n3_sign_in_time_that_overflows_gives_no_traceback(azure_env, capsys, va
         # The command signed in again.
         assert env.identity.browser_opens == 2, env.identity.summary()
         assert env.signin.status()["signed_in"] is True
-
-
-@pytest.mark.parametrize(
-    "value, expected",
-    [("90d", timedelta(days=90)), ("2160h", timedelta(days=90)), ("129600m", timedelta(days=90))],
-)
-def test_n3_max_age_maximum_is_90_days(env, value, expected) -> None:
-    env.mp.setenv(sb.MAX_AGE_ENV, value)
-    assert env.signin.max_age() == expected
-
-
-_TOO_LARGE = ["91d", "2161h", "129601m", "100000000000000000000d", "99999999999999999999999999999999m"]
-
-
-@pytest.mark.parametrize("value", _TOO_LARGE)
-def test_n3_max_age_above_the_maximum_is_value_error(env, value) -> None:
-    env.mp.setenv(sb.MAX_AGE_ENV, value)
-    with pytest.raises(ValueError) as err:
-        env.signin.max_age()
-    message = str(err.value)
-    assert sb.MAX_AGE_ENV in message, message
-    assert "90" in message, f"the message does not give the maximum: {message}"
-
-
-@pytest.mark.parametrize("value", ["91d", "100000000000000000000d", "abc"])
-def test_n3_status_with_a_bad_maximum_age_raises_value_error_only(env, value) -> None:
-    env.sign_in()
-    env.mp.setenv(sb.MAX_AGE_ENV, value)
-    try:
-        status = env.signin.status()
-    except ValueError as exc:
-        assert sb.MAX_AGE_ENV in str(exc), str(exc)
-    else:
-        assert set(status) == _STATUS_KEYS
-
-
-@pytest.mark.parametrize("command", ["login", "logout", "scan"])
-@pytest.mark.parametrize("value", ["91d", "100000000000000000000d", "abc"])
-def test_n3_bad_maximum_age_gives_no_traceback(azure_env, capsys, value, command) -> None:
-    env = azure_env
-    env.sign_in()
-    env.mp.setenv(sb.MAX_AGE_ENV, value)
-    argv = [] if command == "scan" else [command]
-    run = sb.run_cli(env, capsys, argv, sb.SCAN_INPUT if command == "scan" else "")
-    assert run.exc is None, "the command raised (a traceback for the user)\n" + run.detail()
-    assert "Traceback" not in run.text
-    if run.code != 0:
-        assert sb.MAX_AGE_ENV in run.text, "the message does not name the variable\n" + run.detail()
-    if command == "scan":
-        # A scan cannot know if the sign-in is valid. It must not continue.
-        assert run.code != 0, run.detail()
-        assert env.azure_calls == [], env.azure_calls
 
 
 # ---------------------------------------------------------------------------
@@ -1982,10 +1758,12 @@ def test_n8_ctrl_c_in_a_scan(azure_env, capsys) -> None:
     assert env.azure_calls == [], env.azure_calls
 
 
-def test_n8_ctrl_c_in_a_scan_with_an_old_sign_in(azure_env, capsys) -> None:
+def test_n8_ctrl_c_in_a_scan_with_a_refused_sign_in(azure_env, capsys) -> None:
+    # Ruling P9: no sign-in is too old. Thus the new sign-in of this test
+    # starts because Azure refuses the token of the saved sign-in.
     env = azure_env
     env.sign_in()
-    env.age_sign_in(timedelta(hours=13))
+    env.identity.revoked = True
     env.identity.auth_error = KeyboardInterrupt()
     run = sb.run_cli(env, capsys, [], sb.SCAN_INPUT)
     _assert_cancelled(run)

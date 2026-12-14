@@ -23,6 +23,13 @@ The helpers do these things:
   ARRI_STATE_DIR.
 - cache_error_forms(): each form of the "no encrypted storage" error that
   the contract names (rulings M1 and N9), raw and wrapped.
+- store_test_error_forms(): the errors that the fake store test raises
+  (ruling P4, second form).
+- The store test (ruling P4, second form): Env puts
+  FakeIdentity.check_store in place of arri.signin._test_token_store. Thus
+  no sign-in of a test opens the real token store. Env.use_real_store_test()
+  puts the real function back, with token caches in memory behind the
+  loader of azure-identity.
 - FakeCaches: two msal token caches in memory, in place of the persistent
   cache "arri". Env.use_real_removal() puts them behind
   azure.identity._persistent_cache._load_persistent_cache, so that a test
@@ -71,6 +78,8 @@ _spec.loader.exec_module(js)
 ARM_SCOPE = "https://management.azure.com/.default"
 CACHE_NAME = "arri"
 STATE_DIR_ENV = "ARRI_STATE_DIR"
+# Ruling P9: the package does not read this variable. The tests set it to
+# show that it has no function.
 MAX_AGE_ENV = "ARRI_SIGNIN_MAX_AGE"
 STATE_FILE_NAME = "signin.json"
 
@@ -214,6 +223,27 @@ def cache_error_forms() -> list[ErrorForm]:
     return forms
 
 
+def store_test_error_forms() -> list[ErrorForm]:
+    """
+    Give the errors that the fake of arri.signin._test_token_store raises
+    (ruling P4, second form).
+
+    The store test uses the token cache directly. It does not go through
+    the token functions of azure-identity, so its errors are not wrapped in
+    ClientAuthenticationError. Thus the list has the raw forms only.
+    """
+    return [form for form in cache_error_forms() if not form.name.startswith("wrapped_")]
+
+
+def storage_reason(form: ErrorForm) -> str:
+    """Give the reason text that the user must see for one error form."""
+    if form.reason is not None:
+        return form.reason
+    if form.name.endswith("ValueError"):
+        return CACHE_ERROR_TEXT
+    return CACHE_NOT_IMPLEMENTED_TEXT
+
+
 def bad_tenant_error() -> Exception:
     """Give a wrapped ValueError that is not about encryption (ruling M1)."""
     return wrap_as_library(ValueError(BAD_TENANT_TEXT))
@@ -232,7 +262,7 @@ class FakeIdentity:
       azure.identity.InteractiveBrowserCredential.
     instances: each object that the code built, in order.
     events: a list of (kind, instance index, detail). The kinds are "init",
-      "authenticate", "browser", "get_token" and "remove".
+      "authenticate", "browser", "get_token", "remove" and "store_test".
     cache: the home account ids in the fake persistent cache.
     browser_opens: how many times a real credential would open the browser.
 
@@ -248,8 +278,21 @@ class FakeIdentity:
     revoked_scopes, revoked_claims: when set, that error has these scopes
       and these claims (ruling N5). If not, it has the scopes of the request
       and no claims.
+    auth_store_error: a function that makes an exception. As cache_error,
+      but only authenticate() raises it (before the browser opens).
+    token_store_error: a function that makes an exception. As cache_error,
+      but only the token requests raise it.
+    save_error: a function that makes an exception. authenticate() of an
+      object with cache_persistence_options raises it after the browser
+      sign-in worked. That is the token store that refuses the save. The
+      account can be in the fake cache then.
+    stay_revoked: True keeps "revoked" after a browser sign-in. Azure then
+      does not accept the new sign-in.
     remove_error: an exception. remove_account() raises it.
     remove_result: when not None, remove_account() returns this value.
+    store_error: a function that makes an exception. check_store() raises
+      it. That is a token store that does not operate (ruling P4).
+    store_calls: the arguments of each check_store() call: (args, kwargs).
     auth_details: one dict for each authenticate() call: index, scopes,
       claims, and the tenant_id of the object.
 
@@ -269,13 +312,19 @@ class FakeIdentity:
         self.browser_opens = 0
         self.auth_error: BaseException | None = None
         self.cache_error = None
+        self.auth_store_error = None
+        self.token_store_error = None
+        self.save_error = None
         self.revoked = False
+        self.stay_revoked = False
         self.revoked_scopes: tuple | None = None
         self.revoked_claims: str | None = None
         self.auth_details: list[dict] = []
         self.remove_error: Exception | None = None
         self.remove_result: bool | None = None
         self.remove_calls: list[Any] = []
+        self.store_error = None
+        self.store_calls: list[tuple[tuple, dict]] = []
         self.credential_class = _make_credential_class(self)
 
     # -- Read the records -------------------------------------------------
@@ -323,6 +372,23 @@ class FakeIdentity:
         return found
 
 
+    # -- The seam for arri.signin._test_token_store ------------------------
+
+    def check_store(self, *args: Any, **kwargs: Any) -> None:
+        """
+        The fake test of the encrypted token store (ruling P4, second
+        form). It opens no token store.
+
+        The tests put this function in place of
+        arri.signin._test_token_store.
+        """
+        self.store_calls.append((args, dict(kwargs)))
+        self.events.append(("store_test", -1, None))
+        if self.store_error is not None:
+            raise self.store_error()
+        return None
+
+
 def _make_credential_class(ctl: FakeIdentity):
     from azure.core.credentials import AccessToken
     from azure.identity import AuthenticationRecord, AuthenticationRequiredError
@@ -364,9 +430,13 @@ def _make_credential_class(ctl: FakeIdentity):
 
         # -- The fake sign-in ----------------------------------------------
 
-        def _load_cache(self) -> None:
-            if ctl.cache_error is not None and self.persistent:
-                raise ctl.cache_error()
+        def _load_cache(self, where: str) -> None:
+            if not self.persistent:
+                return
+            only_here = ctl.auth_store_error if where == "authenticate" else ctl.token_store_error
+            for make in (ctl.cache_error, only_here):
+                if make is not None:
+                    raise make()
 
         def _browser(self) -> None:
             if ctl.auth_error is not None:
@@ -384,7 +454,8 @@ def _make_credential_class(ctl: FakeIdentity):
             self._signed_in_here = True
             if self.persistent:
                 ctl.cache.add(self.record.home_account_id)
-            ctl.revoked = False
+            if not ctl.stay_revoked:
+                ctl.revoked = False
 
         def authenticate(self, *, scopes=None, claims=None, **kwargs: Any):
             ctl.events.append(("authenticate", self.index, None if scopes is None else list(scopes)))
@@ -396,8 +467,10 @@ def _make_credential_class(ctl: FakeIdentity):
                     "tenant_id": self.kwargs.get("tenant_id"),
                 }
             )
-            self._load_cache()
+            self._load_cache("authenticate")
             self._browser()
+            if ctl.save_error is not None and self.persistent:
+                raise ctl.save_error()
             return self.record
 
         def _silent_ok(self) -> bool:
@@ -411,7 +484,7 @@ def _make_credential_class(ctl: FakeIdentity):
             ctl.events.append(("get_token", self.index, list(scopes)))
             if not scopes:
                 raise ValueError("judge fake: get_token needs a scope")
-            self._load_cache()
+            self._load_cache("token")
             if self._silent_ok():
                 return
             if self.no_auto:
@@ -631,6 +704,8 @@ class Env:
       and the Keychain tools raise. Each attempt goes into self.forbidden.
     - Put FakeIdentity.remove_account in place of
       arri.signin._remove_cached_account, when that name exists.
+    - Put FakeIdentity.check_store in place of
+      arri.signin._test_token_store, also when that name does not exist yet.
     - With fake_azure=True, the Azure client classes read the demo tenant.
       Without it, an AuthorizationManagementClient raises.
     check() fails when the code did one of the forbidden things.
@@ -654,6 +729,8 @@ class Env:
         self.model = None
         self.seam_installed = False
         self.real_remove = None
+        self.store_seam_installed = False
+        self.real_store_test = None
         self._guard = None
         self._repo_before: set[str] = set()
 
@@ -746,6 +823,15 @@ class Env:
                 self.real_remove = current
             self.mp.setattr(module, "_remove_cached_account", self.identity.remove_account)
             self.seam_installed = True
+        if not self.store_seam_installed:
+            # The real store test opens the real token store. Thus the fake
+            # goes in for each test. raising=False: the name can be absent
+            # in a package that does not have the function yet.
+            current = getattr(module, "_test_token_store", None)
+            if current is not None and not isinstance(getattr(current, "__self__", None), FakeIdentity):
+                self.real_store_test = current
+            self.mp.setattr(module, "_test_token_store", self.identity.check_store, raising=False)
+            self.store_seam_installed = True
 
     def use_real_removal(self) -> "FakeCaches":
         """
@@ -768,6 +854,37 @@ class Env:
             if value is real_load:
                 self.mp.setattr(module, name, caches.load)
         self.mp.setattr(module, "_remove_cached_account", self.real_remove)
+        return caches
+
+    def require_store_test(self) -> None:
+        """Fail when arri.signin has no _test_token_store function."""
+        self.signin
+        assert callable(self.real_store_test), (
+            "arri.signin has no module-level function _test_token_store() (ruling P4, second form). "
+            "The judge tests replace that function, so that no sign-in opens a real token store."
+        )
+
+    def use_real_store_test(self) -> "FakeCaches":
+        """
+        Put the real arri.signin._test_token_store back, with two token
+        caches in memory behind the loader of azure-identity.
+
+        The real loader would open the Keychain. The function replaces it in
+        azure.identity._persistent_cache, and in each module of arri that
+        holds the real function as a global name. Return the fake caches. A
+        test can put other caches behind the loader after this call.
+        """
+        import azure.identity._persistent_cache as persistent
+
+        module = self.signin
+        self.require_store_test()
+        caches = FakeCaches()
+        real_load = persistent._load_persistent_cache
+        self.mp.setattr(persistent, "_load_persistent_cache", caches.load)
+        for name, value in list(vars(module).items()):
+            if value is real_load:
+                self.mp.setattr(module, name, caches.load)
+        self.mp.setattr(module, "_test_token_store", self.real_store_test)
         return caches
 
     def _install_fake_identity(self) -> None:

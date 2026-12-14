@@ -33,6 +33,13 @@ PRIVILEGED_ADMIN_SOURCE = (
 ROLE_DEFINITIONS_SOURCE = (
     "https://learn.microsoft.com/azure/role-based-access-control/role-definitions"
 )
+# Learn page for elevateAccess/action. It is not in the privileged
+# administrator table. This page says that the action gives the User Access
+# Administrator role at root scope ("/").
+ELEVATE_ACCESS_OPERATION = "microsoft.authorization/elevateaccess/action"
+ELEVATE_ACCESS_SOURCE = (
+    "https://learn.microsoft.com/azure/role-based-access-control/elevate-access-global-admin"
+)
 
 # A role that can do one of these operations is privilege_escalation. The
 # operations come from the Learn section "Privileged administrator role
@@ -429,7 +436,13 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
     for operation in ESCALATION_OPERATIONS:
         granted_by = _role_grants(blocks, operation)
         if granted_by:
-            return _rule("privilege_escalation", granted_by, PRIVILEGED_ADMIN_SOURCE)
+            # elevateAccess/action has its own Learn page. The contract adds
+            # it to the privileged list.
+            if operation == ELEVATE_ACCESS_OPERATION:
+                source = ELEVATE_ACCESS_SOURCE
+            else:
+                source = PRIVILEGED_ADMIN_SOURCE
+            return _rule("privilege_escalation", granted_by, source)
 
     # 2) Broad resource control. The role keeps "*", "*/write" or "*/delete"
     #    after the notActions.

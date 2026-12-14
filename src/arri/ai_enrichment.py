@@ -161,7 +161,7 @@ def model_setup_note() -> str | None:
         shown = "" if "@" in endpoint else f" {endpoint}"
         parts.append(f"LLM_API_KEY is not set, and the AI endpoint{shown} is remote.")
         if "LLM_MODEL" not in missing:
-            parts.append("The AI step asks before it continues without a key.")
+            parts.append("Set LLM_API_KEY.")
     return "Note: " + " ".join(parts)
 
 

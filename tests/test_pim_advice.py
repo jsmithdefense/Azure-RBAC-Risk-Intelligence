@@ -14,7 +14,7 @@ Learn source: https://learn.microsoft.com/azure/role-based-access-control/pim-in
 
 from __future__ import annotations
 
-from src.ai_enrichment import sanitize_remediation_actions
+from arri.ai_enrichment import sanitize_remediation_actions
 
 _LICENSE = "Microsoft Entra ID P2 or Microsoft Entra ID Governance license"
 

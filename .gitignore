@@ -10,3 +10,8 @@ __pycache__/
 .venv
 venv
 .env
+
+# Python package build output
+*.egg-info/
+build/
+dist/

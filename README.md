@@ -171,7 +171,8 @@ cd Azure-RBAC-Risk-Intelligence
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 
-pip install -r requirements.txt
+pipx install git+https://github.com/jsmithdefense/ARRI
+arri --demo                      # demo tenant: no Azure sign-in, no Azure call
 az login
 ```
 

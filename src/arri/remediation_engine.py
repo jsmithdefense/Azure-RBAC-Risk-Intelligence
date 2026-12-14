@@ -7,21 +7,26 @@ from typing import Any
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
+REMOVE_ACTION = "remove_role_assignment"
+
+# The reason for a remove action when the user did not give the flag.
+FLAG_REQUIRED = "needs --allow-remove-assignments"
+
 
 # ---------------------------------------------------------------------------
 # Audit helpers
 # ---------------------------------------------------------------------------
 
 def _resolve_report_path(report_path: str) -> Path:
-    p = Path(report_path)
-    if not p.is_absolute():
-        p = Path(__file__).resolve().parents[1] / p
-    return p
+    # A relative path is relative to the working directory. report_writer
+    # writes the report there.
+    return Path(report_path)
 
 
 def _audit_path() -> Path:
-    project_root = Path(__file__).resolve().parents[1]
-    reports_dir = project_root / "reports"
+    # The audit file goes in the working directory's reports/ folder, next to
+    # the report.
+    reports_dir = Path.cwd() / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     return reports_dir / f"remediation_audit_{ts}.json"
@@ -56,12 +61,93 @@ def _update_audit_record(path: Path, record_id: str, updates: dict[str, Any]) ->
 
 
 # ---------------------------------------------------------------------------
+# Report check
+# ---------------------------------------------------------------------------
+
+def _norm_scope(scope: Any) -> str:
+    """Make a scope comparable: no case, no trailing slash."""
+    return str(scope or "").strip().rstrip("/").lower()
+
+
+def check_action_against_report(action: dict, principal: dict) -> str | None:
+    """
+    Make sure that a remove action agrees with the report.
+
+    The AI step writes the actions. Thus an action can name a different
+    principal or an assignment that the report does not show. This function
+    stops such an action before any Azure call.
+
+    principal is one entry of the report's "principals" list. Return None
+    when the action may run. Else return a short reason.
+
+    A remove_role_assignment action may run only when all of these hold:
+    - parameters.principal_id is the ID of the principal.
+    - parameters.principal_type is the type of the principal.
+    - one assignment of the principal has the role parameters.role_name and
+      the scope parameters.scope. The scope compare ignores case and a
+      trailing "/".
+    Other action types do not delete. Thus they always get None.
+    """
+    if action.get("action_type") != REMOVE_ACTION:
+        return None
+
+    params = action.get("parameters")
+    if not isinstance(params, dict):
+        return "the action has no parameters"
+
+    principal_id = params.get("principal_id")
+    if not principal_id or principal_id != principal.get("id"):
+        return f"principal_id {principal_id!r} is not the ID of this report principal"
+
+    principal_type = params.get("principal_type")
+    if not principal_type:
+        return "principal_type is missing"
+    if principal_type != principal.get("type"):
+        return f"principal_type {principal_type!r} is not the type of this report principal"
+
+    role_name = params.get("role_name")
+    scope = _norm_scope(params.get("scope"))
+    if not role_name or not scope:
+        return "role_name or scope is missing"
+    for assignment in principal.get("assignments") or []:
+        if assignment.get("role") == role_name and _norm_scope(assignment.get("scope")) == scope:
+            return None
+    return f"the report has no {role_name!r} assignment at this scope for this principal"
+
+
+def _norm_id(value: Any) -> str:
+    """Make an ID comparable: no case, no trailing slash."""
+    return str(value or "").strip().rstrip("/").lower()
+
+
+_ASSIGNMENT_MARKER = "/providers/microsoft.authorization/roleassignments/"
+
+
+def _assignment_scope(assignment: Any) -> str:
+    """
+    Return the scope of a role assignment.
+
+    Use the scope attribute. If it is empty, get the scope from the ID: the
+    ID is "<scope>/providers/Microsoft.Authorization/roleAssignments/<name>".
+    """
+    scope = getattr(assignment, "scope", None)
+    if scope:
+        return str(scope)
+    assignment_id = str(getattr(assignment, "id", None) or "")
+    idx = assignment_id.lower().rfind(_ASSIGNMENT_MARKER)
+    if idx >= 0:
+        return assignment_id[:idx] or "/"
+    return ""
+
+
+# ---------------------------------------------------------------------------
 # Action execution
 # ---------------------------------------------------------------------------
 
 def _execute_remove_role_assignment(
     params: dict[str, Any],
     credential: Any,
+    client_factory: Any = None,
 ) -> dict[str, Any]:
     subscription_id = params["subscription_id"]
     scope = params["scope"]
@@ -69,7 +155,9 @@ def _execute_remove_role_assignment(
     role_name = params["role_name"]
 
     try:
-        client = AuthorizationManagementClient(credential, subscription_id)
+        # Read the module attribute at call time. Thus a test can replace it.
+        factory = client_factory or AuthorizationManagementClient
+        client = factory(credential, subscription_id)
 
         assignments = list(
             client.role_assignments.list_for_scope(
@@ -80,37 +168,79 @@ def _execute_remove_role_assignment(
     except Exception as exc:
         return {"status": "failed", "error": f"Failed to list role assignments: {exc}", "validation_result": None}
 
-    target = None
+    # The principalId filter gives the assignments at, above and below the
+    # scope. Thus keep only the assignments of this principal at this exact
+    # scope. Then keep only the assignments with this role name.
+    want_scope = _norm_scope(scope)
+    want_principal = _norm_id(principal_id)
+    at_scope = [
+        a for a in assignments
+        if _norm_scope(_assignment_scope(a)) == want_scope
+        and _norm_id(getattr(a, "principal_id", None)) == want_principal
+    ]
+
+    matches = []
+    role_names: dict[str, str | None] = {}
     try:
-        for assignment in assignments:
-            rd = client.role_definitions.get_by_id(assignment.role_definition_id)
-            if rd.role_name == role_name:
-                target = assignment
-                break
+        for assignment in at_scope:
+            rd_id = getattr(assignment, "role_definition_id", None)
+            key = _norm_id(rd_id)
+            if key not in role_names:
+                role_names[key] = client.role_definitions.get_by_id(rd_id).role_name
+            if role_names[key] == role_name:
+                matches.append(assignment)
     except Exception as exc:
         return {"status": "failed", "error": f"Failed to look up role definitions: {exc}", "validation_result": None}
 
-    if target is None:
+    if not matches:
         return {
             "status": "failed",
             "error": f"Role assignment '{role_name}' not found for principal '{principal_id}' at scope '{scope}'",
             "validation_result": None,
         }
+    if len(matches) > 1:
+        # Do not choose one of them. The user must examine them.
+        return {
+            "status": "failed",
+            "error": (
+                f"more than one '{role_name}' assignment for principal '{principal_id}'"
+                f" at scope '{scope}'; nothing deleted"
+            ),
+            "validation_result": None,
+        }
+
+    target = matches[0]
+    target_scope = _assignment_scope(target)
 
     try:
-        client.role_assignments.delete(scope, target.name)
+        # Delete at the scope of the target, so that the ID is the target ID.
+        client.role_assignments.delete(target_scope, target.name)
     except Exception as exc:
         return {"status": "failed", "error": f"Delete failed: {exc}", "validation_result": None}
 
-    # Validation: confirm the assignment no longer exists
+    # Validation: make sure that the target is gone. Examine only the target
+    # (by ID, or by role definition ID at the same scope). The same role at a
+    # parent or child scope is a different assignment.
     try:
         remaining = list(
             client.role_assignments.list_for_scope(
-                scope,
+                target_scope,
                 filter=f"principalId eq '{principal_id}'",
             )
         )
-        still_exists = any(r.role_definition_id == target.role_definition_id for r in remaining)
+        target_id = _norm_id(getattr(target, "id", None))
+        target_rd = _norm_id(getattr(target, "role_definition_id", None))
+        target_scope_norm = _norm_scope(target_scope)
+        still_exists = False
+        for r in remaining:
+            if target_id and _norm_id(getattr(r, "id", None)) == target_id:
+                still_exists = True
+            elif (
+                _norm_scope(_assignment_scope(r)) == target_scope_norm
+                and _norm_id(getattr(r, "principal_id", None)) == want_principal
+                and _norm_id(getattr(r, "role_definition_id", None)) == target_rd
+            ):
+                still_exists = True
         if still_exists:
             return {
                 "status": "failed",
@@ -123,11 +253,17 @@ def _execute_remove_role_assignment(
         return {"status": "success", "error": f"Validation query failed: {exc}", "validation_result": None}
 
 
-def _execute_action(action: dict[str, Any], credential: Any) -> dict[str, Any]:
+def _execute_action(
+    action: dict[str, Any],
+    credential: Any,
+    client_factory: Any = None,
+) -> dict[str, Any]:
     action_type = action.get("action_type", "")
 
     if action_type == "remove_role_assignment":
-        return _execute_remove_role_assignment(action.get("parameters", {}), credential)
+        return _execute_remove_role_assignment(
+            action.get("parameters", {}), credential, client_factory
+        )
 
     if action_type == "convert_to_pim_eligible":
         print(
@@ -172,10 +308,18 @@ def _collect_all_actions(
     return items
 
 
-def _display_actions(items: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+def _display_actions(
+    items: list[tuple[dict[str, Any], dict[str, Any]]],
+    allow_remove: bool = False,
+) -> None:
     print()
     print("REMEDIATION ENGINE")
     print("=" * 90)
+    if not allow_remove and any(a.get("action_type") == REMOVE_ACTION for _, a in items):
+        print(
+            "  Remove actions are blocked. Start arri with "
+            "--allow-remove-assignments to allow them."
+        )
 
     current_principal: str | None = None
     for idx, (principal, action) in enumerate(items, 1):
@@ -224,7 +368,28 @@ def _parse_selection(
 # Public entry point
 # ---------------------------------------------------------------------------
 
-def run_remediation_engine(report_path: str, credential: Any) -> None:
+def run_remediation_engine(
+    report_path: str,
+    credential: Any,
+    allow_remove: bool = False,
+    *,
+    client_factory: Any = None,
+) -> None:
+    """
+    Show the remediation actions of the report and run the selected ones.
+
+    A remove_role_assignment action deletes a role assignment. It runs only
+    when all of these hold:
+    - allow_remove is True. The CLI flag --allow-remove-assignments sets it.
+    - check_action_against_report gives no reason.
+    - the user answers y to "Execute this remediation? [y/N]".
+    Else the action is shown, then skipped with a "blocked:" line, and the
+    audit file records it as skipped.
+
+    client_factory makes the authorization client. None means
+    AuthorizationManagementClient. Demo mode gives the fake demo client.
+    Thus a demo run cannot make an Azure call.
+    """
     # Read report
     try:
         report_file = _resolve_report_path(report_path)
@@ -243,7 +408,7 @@ def run_remediation_engine(report_path: str, credential: Any) -> None:
         return
 
     all_items = _collect_all_actions(principals_with_actions)
-    _display_actions(all_items)
+    _display_actions(all_items, allow_remove)
 
     print()
     print("Select actions to execute (comma-separated numbers, 0=all, S=skip):")
@@ -260,6 +425,7 @@ def run_remediation_engine(report_path: str, credential: Any) -> None:
         return
 
     audit_path = _audit_path()
+    audit_written = False
     counts = {"success": 0, "failed": 0, "manual": 0, "skipped": 0}
 
     print()
@@ -271,10 +437,39 @@ def run_remediation_engine(report_path: str, credential: Any) -> None:
 
         print(f"About to: [{priority}] {title}  ({action_type})")
         print(f"  Principal: {principal_name}")
-        if action_type == "remove_role_assignment":
+        if action_type == REMOVE_ACTION:
             params = action.get("parameters", {})
+            if not isinstance(params, dict):
+                params = {}
+            print(f"  Principal ID: {params.get('principal_id', '?')}")
             print(f"  Role:  {params.get('role_name', '?')}")
             print(f"  Scope: {params.get('scope', '?')}")
+
+            # Check the action against the report first, then the flag. Do
+            # not ask the question for a blocked action.
+            reason = check_action_against_report(action, principal)
+            if reason is None and not allow_remove:
+                reason = FLAG_REQUIRED
+            if reason is not None:
+                print(f"  blocked: {reason}")
+                _append_audit_record(
+                    audit_path,
+                    {
+                        "_id": f"{action_type}_{principal.get('id', '')}_{datetime.now().isoformat()}",
+                        "timestamp": datetime.now().isoformat(),
+                        "principal_name": principal_name,
+                        "action_type": action_type,
+                        "title": title,
+                        "parameters": action.get("parameters", {}),
+                        "status": "skipped",
+                        "error": f"blocked: {reason}",
+                        "validation_result": None,
+                    },
+                )
+                audit_written = True
+                counts["skipped"] += 1
+                print()
+                continue
 
         confirm = input("Execute this remediation? [y/N]: ").strip().lower()
         if confirm != "y":
@@ -296,8 +491,9 @@ def run_remediation_engine(report_path: str, credential: Any) -> None:
             "validation_result": None,
         }
         _append_audit_record(audit_path, audit_record)
+        audit_written = True
 
-        result = _execute_action(action, credential)
+        result = _execute_action(action, credential, client_factory)
 
         audit_updates = {
             "status": result["status"],
@@ -324,6 +520,6 @@ def run_remediation_engine(report_path: str, credential: Any) -> None:
     print(f"  Succeeded:      {counts['success']}")
     print(f"  Failed:         {counts['failed']}")
     print(f"  Manual/skipped: {counts['manual'] + counts['skipped']}")
-    if any(v > 0 for v in [counts["success"], counts["failed"], counts["manual"]]):
+    if audit_written:
         print(f"  Audit log:      {audit_path}")
     print()

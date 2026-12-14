@@ -99,6 +99,17 @@ class LLMConfig:
         return f"{self.model} via {self.base_url} ({location})"
 
 
+def configured_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str:
+    """
+    Return the endpoint that the configuration gives, or "" if none.
+
+    LLM_BASE_URL in the environment comes first. Then base_url in the
+    configuration file. resolve_config uses this function also. Thus the
+    "no model" check and the real configuration agree.
+    """
+    return str(env.get("LLM_BASE_URL") or file_defaults.get("base_url") or "").strip()
+
+
 def resolve_config(
     file_defaults: dict[str, Any],
     env: dict[str, str],
@@ -115,7 +126,7 @@ def resolve_config(
     key from the configuration file. Thus a key cannot go into a file that git
     controls.
     """
-    base_url = (env.get("LLM_BASE_URL") or file_defaults.get("base_url") or "").strip()
+    base_url = configured_base_url(file_defaults, env)
     model = (model_override or env.get("LLM_MODEL") or file_defaults.get("model") or "").strip()
 
     if not base_url:

@@ -53,6 +53,9 @@ def write_report(
 ) -> str:
     """
     Write a timestamped JSON report to reports/ and return a relative path.
+
+    The reports/ folder is in the working directory. It is not in the
+    package, because an installed package folder is not a place for user data.
     """
     generated_at = datetime.now().isoformat(timespec="seconds")
 
@@ -93,8 +96,7 @@ def write_report(
         "role_classifications": role_classifications,
     }
 
-    project_root = Path(__file__).resolve().parents[1]
-    reports_dir = project_root / "reports"
+    reports_dir = Path.cwd() / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
 
     filename = f"rbac_risk_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"

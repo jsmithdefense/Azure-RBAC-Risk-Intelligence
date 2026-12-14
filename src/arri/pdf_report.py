@@ -77,9 +77,9 @@ def generate_pdf_report(
     top_principals: list[Any],
     principal_names: dict[tuple[str, str], str],
 ) -> str:
+    # A relative path is relative to the working directory. report_writer
+    # writes the report there.
     json_report_path = Path(report_path)
-    if not json_report_path.is_absolute():
-        json_report_path = Path(__file__).resolve().parents[1] / json_report_path
 
     stem = json_report_path.stem
     timestamp_suffix = stem.removeprefix("rbac_risk_")

@@ -14,9 +14,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from src.config_loader import load_risk_config
-from src.models import RoleAssignmentRecord
-from src.risk_model import score_records, severity_from_score, summarize_principal_risk
+from arri.config_loader import load_risk_config
+from arri.models import RoleAssignmentRecord
+from arri.risk_model import score_records, severity_from_score, summarize_principal_risk
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -43,7 +43,7 @@ def _record(role_name: str, scope_type: str, principal_type: str,
 
 
 def test_cumulative_thresholds_exist_in_config() -> None:
-    raw = json.loads((_ROOT / "config" / "risk_weights.json").read_text(encoding="utf-8"))
+    raw = json.loads((_ROOT / "src" / "arri" / "config" / "risk_weights.json").read_text(encoding="utf-8"))
     cumulative = raw.get("cumulative_severity_thresholds")
     assert isinstance(cumulative, dict), (
         f"config/risk_weights.json needs cumulative_severity_thresholds, got {cumulative!r}"

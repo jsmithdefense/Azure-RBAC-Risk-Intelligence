@@ -26,8 +26,9 @@ Notes:
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
-from typing import Dict
+from typing import Dict, NoReturn
 
 from .role_taxonomy_generator import (
     build_role_taxonomy_from_definitions,
@@ -37,6 +38,12 @@ from .role_taxonomy_generator import (
 )
 
 
+def _stop(message: str, code: int) -> NoReturn:
+    """Print one message on stderr. Stop with the exit code."""
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
 def _build_live() -> Dict[str, str]:
     """
     Enumerate the role definitions of the subscription and classify them.
@@ -44,18 +51,35 @@ def _build_live() -> Dict[str, str]:
     The Azure imports are here, so the --from-file path does not need them.
     The sign-in is the sign-in of the CLI: a valid saved sign-in, or one
     browser sign-in.
+
+    A sign-in failure stops the tool with one message and exit code 1.
+    Ctrl-C during the browser sign-in stops it with exit code 130.
     """
     from azure.mgmt.authorization import AuthorizationManagementClient
 
+    from . import signin
     from .rbac_collector import get_subscription_id
-    from .signin import get_credential
 
-    subscription_id = get_subscription_id()
+    try:
+        subscription_id = get_subscription_id()
+    except RuntimeError as exc:
+        # AZURE_SUBSCRIPTION_ID is not set.
+        _stop(f"Error: {exc}", 1)
 
-    credential = get_credential(interactive=True)
-    authz = AuthorizationManagementClient(credential, subscription_id)
-
-    return build_role_taxonomy_template(authz, subscription_id)
+    try:
+        try:
+            credential = signin.get_credential(interactive=True)
+        except ValueError as exc:
+            # ARRI_SIGNIN_MAX_AGE has a bad value.
+            _stop(f"Error: {exc}", 1)
+        authz = AuthorizationManagementClient(credential, subscription_id)
+        # The role list asks for tokens. Thus a sign-in error can also come
+        # from this call.
+        return build_role_taxonomy_template(authz, subscription_id)
+    except signin.SignInCancelled as exc:
+        _stop(str(exc), 130)
+    except signin.SignInError as exc:
+        _stop(f"Error: {exc}", 1)
 
 
 def main() -> None:

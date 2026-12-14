@@ -39,7 +39,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, NamedTuple, Optional
+from typing import Any, Iterable, NamedTuple, NoReturn, Optional
 
 from azure.core.exceptions import ClientAuthenticationError
 from azure.identity import (
@@ -256,6 +256,18 @@ def _is_store_error(exc: BaseException) -> bool:
     return isinstance(keychain_error, type) and isinstance(exc, keychain_error)
 
 
+def _is_encryption_error(exc: BaseException) -> bool:
+    """
+    Tell if exc is the error of a cache that the library cannot encrypt.
+
+    azure-identity 1.27.1 raises ValueError("Cache encryption is impossible
+    ...") on Linux without a usable libsecret. A different ValueError can
+    come from the same code, for example for a tenant id that is not
+    correct. Thus the text of the error must name the encryption.
+    """
+    return isinstance(exc, ValueError) and "encrypt" in str(exc).lower()
+
+
 def _storage_cause(exc: BaseException) -> Optional[BaseException]:
     """
     Find the error that tells "encrypted token storage is not available".
@@ -273,10 +285,6 @@ def _storage_cause(exc: BaseException) -> Optional[BaseException]:
     the first error as the cause (wrap_exceptions in
     azure/identity/_internal/decorators.py). Thus this function examines the
     error and its cause.
-
-    A different ValueError can come in the same wrapper, for example for a
-    tenant id that is not correct. Thus the text of a ValueError must name
-    the encryption.
     """
     if isinstance(exc, AuthenticationRequiredError):
         return None
@@ -285,7 +293,7 @@ def _storage_cause(exc: BaseException) -> Optional[BaseException]:
             continue
         if isinstance(error, NotImplementedError) or _is_store_error(error):
             return error
-        if isinstance(error, ValueError) and "encrypt" in str(error).lower():
+        if _is_encryption_error(error):
             return error
     return None
 
@@ -321,6 +329,27 @@ def _cache_options() -> TokenCachePersistenceOptions:
     return TokenCachePersistenceOptions(name=CACHE_NAME)
 
 
+def _open_cache(is_cae: bool) -> Any:
+    """
+    Open one variant of the persistent token cache "arri", as azure-identity
+    does. Each error of the load goes to the caller.
+
+    THIS FUNCTION IS THE ONLY PLACE THAT USES A PRIVATE NAME OF
+    AZURE-IDENTITY. The name is from azure-identity 1.27.1:
+    - azure.identity._persistent_cache._load_persistent_cache(options, is_cae)
+      It gives the msal_extensions cache for a cache name. azure-identity
+      keeps two caches for one name: "<name>.nocae", and "<name>.cae" for
+      tokens with Continuous Access Evaluation.
+    azure-identity has no public call that opens the cache or signs out.
+    Examine this function when the azure-identity version changes. If the
+    private name is gone, the import fails. Then logout tells the user that
+    a token can remain.
+    """
+    from azure.identity._persistent_cache import _load_persistent_cache
+
+    return _load_persistent_cache(_cache_options(), is_cae=is_cae)
+
+
 def _remove_cached_account(record: Optional[AuthenticationRecord]) -> bool:
     """
     Remove each token and each account from the token cache "arri".
@@ -331,40 +360,35 @@ def _remove_cached_account(record: Optional[AuthenticationRecord]) -> bool:
     tokens, the ID tokens and the account entries from the two variants of
     the cache.
 
-    Return True when the function removed one entry or more. An error goes
-    to the caller. Then the caller must tell the user that a token can
-    remain.
+    The function does all the work that it can. An error from one entry,
+    from one kind of entry or from one variant does not stop the work on
+    the others. After the last entry, the function raises the first error.
+    Then the caller must tell the user that a token can remain. A variant
+    that raises NotImplementedError at the load is not an error: the
+    platform has no persistent cache, so there is nothing to remove.
 
-    azure-identity has no public sign-out call. Thus this function opens the
-    cache as azure-identity does, and then uses only public methods of
-    msal.TokenCache: search, remove_rt, remove_at, remove_idt and
-    remove_account. It builds no MSAL application object, and it makes no
-    network request.
+    Return True when the function removed one entry or more and no error
+    occurred.
 
-    THIS FUNCTION IS THE ONLY PLACE THAT USES A PRIVATE NAME OF
-    AZURE-IDENTITY. The name is from azure-identity 1.27.1:
-    - azure.identity._persistent_cache._load_persistent_cache(options, is_cae)
-      It gives the msal_extensions cache for a cache name. azure-identity
-      keeps two caches for one name: "<name>.nocae", and "<name>.cae" for
-      tokens with Continuous Access Evaluation.
-    Examine this function when the azure-identity version changes. If the
-    private name is gone, the import fails, and logout tells the user that a
-    token can remain.
+    The function uses only public methods of msal.TokenCache: search,
+    remove_rt, remove_at, remove_idt and remove_account. It builds no MSAL
+    application object, and it makes no network request.
 
     The tests replace this function through the module attribute. Call it
     only as _remove_cached_account(...) in this module.
     """
     import msal
-    from azure.identity._persistent_cache import _load_persistent_cache
 
     kinds = msal.TokenCache.CredentialType
     removed = False
+    errors: list[Exception] = []
     for is_cae in (False, True):
         try:
-            cache = _load_persistent_cache(_cache_options(), is_cae=is_cae)
+            cache = _open_cache(is_cae)
         except NotImplementedError:
-            # This platform has no persistent cache. Thus ARRI never saved a
-            # token here, and there is nothing to remove.
+            continue
+        except Exception as exc:  # noqa: BLE001  (continue with the other variant)
+            errors.append(exc)
             continue
         # Remove the refresh tokens first. They are the most valuable.
         for kind, remove in (
@@ -373,10 +397,20 @@ def _remove_cached_account(record: Optional[AuthenticationRecord]) -> bool:
             (kinds.ID_TOKEN, cache.remove_idt),
             (kinds.ACCOUNT, cache.remove_account),
         ):
-            # Make the list first. Do not change the cache during the search.
-            for entry in list(cache.search(kind)):
-                remove(entry)
-                removed = True
+            try:
+                # Make the list first. Do not change the cache during the search.
+                entries = list(cache.search(kind))
+            except Exception as exc:  # noqa: BLE001  (continue with the other kinds)
+                errors.append(exc)
+                continue
+            for entry in entries:
+                try:
+                    remove(entry)
+                    removed = True
+                except Exception as exc:  # noqa: BLE001  (continue with the other entries)
+                    errors.append(exc)
+    if errors:
+        raise errors[0]
     return removed
 
 
@@ -680,6 +714,12 @@ def logout() -> bool:
 
     When the cache cannot be cleared, the state file is still deleted, and
     the function raises SignInError: a token may remain in the cache.
+
+    One cache error is special: this session cannot have an encrypted cache
+    (see _is_encryption_error). Then this session did not save a token.
+    With no state file, there is nothing to remove, and the function
+    returns False. With a state file, a different session possibly saved
+    the sign-in. The function deletes the state file and raises SignInError.
     """
     existed = _state_file_exists()
     state = _read_state()
@@ -693,6 +733,15 @@ def logout() -> bool:
 
     if failure is not None:
         done = "The sign-in state is deleted, but " if existed and delete_failure is None else ""
+        if _is_encryption_error(failure):
+            if not existed:
+                return False
+            raise SignInError(
+                f"{done}ARRI cannot open the encrypted token store in this session. "
+                f"If the sign-in was saved in a different session, a token can remain "
+                f"in the token cache '{CACHE_NAME}'. Run `arri logout` again in a "
+                f"session that can open the token store. The cause: {failure}"
+            ) from failure
         raise SignInError(
             f"{done}ARRI could not remove the tokens from the token cache "
             f"'{CACHE_NAME}'. A token may remain in the cache. "
@@ -706,6 +755,38 @@ def logout() -> bool:
     return existed or removed
 
 
+def _refuse_unusable_state() -> NoReturn:
+    """
+    Handle a state file that exists but is not usable, for a caller with no
+    user to ask. Always raise SignInError.
+
+    The record is not known. The function clears the cache with one
+    _remove_cached_account call:
+    - The call works: delete the state file. The error text has
+      `arri login`. A state file that cannot be deleted does not change the
+      error.
+    - The call fails: keep the state file. Thus the next call tries the
+      cache clear again. The error text says that a token can remain, and
+      it has `arri logout`.
+    """
+    _, failure = _clear_cache(None)
+    if failure is not None:
+        raise SignInError(
+            "The state file of the saved Azure sign-in is not usable, and ARRI "
+            f"could not clear the token cache '{CACHE_NAME}'. A token may remain "
+            "in the cache. Run `arri logout` in a terminal, then `arri login`. "
+            f"The cause: {_reason(failure)}"
+        ) from failure
+    try:
+        _delete_state()
+    except OSError:
+        pass
+    raise SignInError(
+        "The state file of the saved Azure sign-in was not usable. ARRI cleared "
+        f"its token cache. {_LOGIN_HINT}"
+    )
+
+
 def get_credential(interactive: bool) -> SignedInCredential:
     """
     Give the credential for the Azure clients.
@@ -715,7 +796,9 @@ def get_credential(interactive: bool) -> SignedInCredential:
 
     Without a valid sign-in:
     - interactive=False raises SignInError with the text `arri login`. The
-      function builds no credential then.
+      function builds no credential then. With no state file, it makes no
+      cache call. With a state file that is not usable, it clears the token
+      cache first (see _refuse_unusable_state).
     - interactive=True clears the old sign-in and does one browser sign-in.
 
     With interactive=True the function also asks for one token before it
@@ -728,6 +811,8 @@ def get_credential(interactive: bool) -> SignedInCredential:
 
     if not interactive:
         if state is None:
+            if _state_file_exists():
+                _refuse_unusable_state()
             raise SignInError(f"ARRI is not signed in to Azure. {_LOGIN_HINT}")
         return SignedInCredential(
             _silent_credential(state.record), state.record, interactive=False, storage_reason=None, fresh=False

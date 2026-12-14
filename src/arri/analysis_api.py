@@ -38,6 +38,7 @@ from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import demo as _demo
+from . import engine
 from .config_loader import load_risk_config
 from .main import (
     analyze_subscription,
@@ -240,7 +241,8 @@ def run_analysis(
         progress: Optional callback(current, total, message) for long runs.
         save_report: Write a report file with the top_n principals. The
             writer is the same as in the CLI. The result then also has
-            report_id and report_path (an absolute path).
+            report_id and report_path (an absolute path). If the write fails
+            with OSError, both are None, and report_error tells why.
 
     Returns:
         A JSON-serializable dict with tenant summary, subscription ranking,
@@ -333,20 +335,31 @@ def run_analysis(
             for p in principals
             if p["group_member_count"] is not None
         }
-        report_path = Path(
-            write_report(
-                selected_subs=selected_subs,
-                all_records=all_records,
-                all_taxonomies=all_taxonomies,
-                all_actions=all_actions,
-                subscription_risks=subscription_risks,
-                top_principals=top_principals,
-                principal_names=names,
-                group_member_counts=member_counts,
+        try:
+            report_path = Path(
+                write_report(
+                    selected_subs=selected_subs,
+                    all_records=all_records,
+                    all_taxonomies=all_taxonomies,
+                    all_actions=all_actions,
+                    subscription_risks=subscription_risks,
+                    top_principals=top_principals,
+                    principal_names=names,
+                    group_member_counts=member_counts,
+                )
             )
-        )
-        result["report_id"] = report_path.stem
-        result["report_path"] = str(report_path.resolve())
+        except OSError as exc:
+            # The analysis is still correct. Thus give it, and tell why no
+            # report file exists.
+            result["report_id"] = None
+            result["report_path"] = None
+            result["report_error"] = (
+                f"The report could not be written to the folder {engine.reports_dir()}: {exc}. "
+                f"Set {engine.REPORTS_DIR_ENV} to a folder that the server can write."
+            )
+        else:
+            result["report_id"] = report_path.stem
+            result["report_path"] = str(report_path.resolve())
 
     return result
 

@@ -63,10 +63,15 @@ _REPORT_ID_RE = re.compile(r"rbac_risk_[0-9]{8}_[0-9]{6}(_[0-9]+)?")
 
 
 def reports_dir() -> Path:
-    """Give the folder for the report files. Read the environment at each call."""
+    """
+    Give the folder for the report files. Read the environment at each call.
+
+    A "~" at the start of ARRI_REPORTS_DIR is the home folder. An MCP client
+    often starts the server without a shell, and then no shell expands it.
+    """
     value = os.environ.get(REPORTS_DIR_ENV, "").strip()
     if value:
-        return Path(value)
+        return Path(value).expanduser()
     return Path.cwd() / "reports"
 
 

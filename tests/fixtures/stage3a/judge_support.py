@@ -506,13 +506,18 @@ def run_demo(
     llm_config: dict | None = None,
     extra_env: dict | None = None,
     reports_outside_cwd: bool = False,
+    reports_env: bool = True,
+    prepare=None,
 ) -> DemoRun:
     """
     Run `arri --demo` in a new temporary working directory with the guard.
 
     ARRI_REPORTS_DIR is always set. By default it is <workdir>/reports, so the
     run is the same on today's code (which ignores the variable) and after the
-    refactor. With reports_outside_cwd=True it is a different folder.
+    refactor. With reports_outside_cwd=True it is a different folder. With
+    reports_env=False the variable is not set.
+
+    prepare: an optional function. It gets the reports folder before the run.
     """
     tmp = tempfile.TemporaryDirectory()
     base = Path(tmp.name)
@@ -537,6 +542,10 @@ def run_demo(
             "NO_COLOR": "1",
         }
     )
+    if not reports_env:
+        del env["ARRI_REPORTS_DIR"]
+    if prepare is not None:
+        prepare(reports_dir)
     if llm_config is not None:
         cfg_path = cfgdir / "llm.json"
         cfg_path.write_text(json.dumps(llm_config), encoding="utf-8")
@@ -602,3 +611,176 @@ def parse_json_objects(text: str) -> list[dict]:
     for value in found:
         walk(value)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Helpers for the contract tests (stage 3a E, R, M1-M4, U, T)
+# ---------------------------------------------------------------------------
+
+import base64  # noqa: E402
+import shutil  # noqa: E402
+import zlib  # noqa: E402
+from functools import lru_cache  # noqa: E402
+
+# The answers for a demo run with no model: subscriptions 0, PDF N,
+# remediation N. With no model the CLI asks no AI question.
+NO_MODEL_INPUT = SUBS_ALL + "N\nN\n"
+NO_MODEL_CONFIG = {"model": "none", "max_tokens": 10}
+
+
+@lru_cache(maxsize=1)
+def demo_report_file() -> tuple[str, bytes]:
+    """
+    Run the CLI demo once with no model. Return the report file name and bytes.
+
+    The contract tests copy this report into their own reports folder.
+    """
+    run = run_demo(NO_MODEL_INPUT, llm_config=NO_MODEL_CONFIG)
+    assert run.returncode == 0, run.detail()
+    assert len(run.reports) == 1, f"expected one report, found {run.reports}\n" + run.detail()
+    path = run.reports[0]
+    return path.name, path.read_bytes()
+
+
+def place_demo_report(reports_dir: Path) -> Path:
+    """Copy the demo report into reports_dir. Return its path."""
+    name, data = demo_report_file()
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    target = reports_dir / name
+    target.write_bytes(data)
+    return target
+
+
+def pdf_text(data: bytes) -> str:
+    """
+    Give the text of the content streams of a ReportLab PDF.
+
+    ReportLab writes each stream with ASCII85 and Flate. The function decodes
+    both. It returns the decoded page operators, which hold the text in
+    "(...) Tj" parts.
+    """
+    out: list[str] = []
+    for match in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+        raw = match.group(1).strip()
+        try:
+            if raw.endswith(b"~>"):
+                raw = raw[:-2]
+                raw = zlib.decompress(base64.a85decode(raw, ignorechars=b" \t\n\r\v"))
+            else:
+                raw = zlib.decompress(raw)
+        except Exception:
+            pass
+        out.append(raw.decode("latin-1"))
+    return "\n".join(out)
+
+
+def _repo_files() -> set[str]:
+    skip = {".git", ".venv", "build", "__pycache__", ".pytest_cache", ".mypy_cache"}
+    found: set[str] = set()
+    for folder, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in skip and not d.endswith(".egg-info")]
+        for name in files:
+            found.add(os.path.relpath(os.path.join(folder, name), ROOT))
+    return found
+
+
+class Isolation:
+    """
+    Make one in-process test safe and clean.
+
+    - Remove the Azure, LLM, ARRI, MSI, IDENTITY and proxy variables. (The
+      code reads only the names. It never reads a value, so it never reads
+      LLM_API_KEY.)
+    - Set ARRI_DEMO=1 when demo=True.
+    - Set ARRI_REPORTS_DIR to <tmp>/reports. Go to <tmp>/cwd, an empty
+      folder.
+    - Set ARRI_LLM_CONFIG to a file with no base_url. Thus the committed
+      config (a remote endpoint) is never used. use_model() changes it.
+    - Install the guard with loopback only. Make the Azure
+      AuthorizationManagementClient raise when code builds one.
+    - At the end: no blocked network event, no credential, no
+      AuthorizationManagementClient, no new file in the repository, and no
+      new file in the working directory.
+    """
+
+    def __init__(self, monkeypatch, tmp_path: Path, demo: bool = True):
+        self.mp = monkeypatch
+        self.tmp = Path(tmp_path)
+        self.demo = demo
+        self.reports = self.tmp / "reports"
+        self.cwd = self.tmp / "cwd"
+        self.log = self.tmp / "guard.log"
+        self.authz_built: list[str] = []
+        self.fake: FakeModel | None = None
+        self.allow_cwd_files = False
+        self._guard = None
+        self._repo_before: set[str] = set()
+
+    def start(self) -> "Isolation":
+        for key in list(os.environ):
+            if key.startswith(("AZURE_", "LLM_", "ARRI_", "MSI_", "IDENTITY_")) or "proxy" in key.lower():
+                self.mp.delenv(key, raising=False)
+        self.mp.setenv("NO_PROXY", "*")
+        self.mp.setenv("no_proxy", "*")
+        if self.demo:
+            self.mp.setenv("ARRI_DEMO", "1")
+        self.cwd.mkdir(parents=True, exist_ok=True)
+        self.mp.chdir(self.cwd)
+        self.mp.setenv("ARRI_REPORTS_DIR", str(self.reports))
+        self.use_no_model()
+
+        from azure.mgmt.authorization import AuthorizationManagementClient
+
+        built = self.authz_built
+
+        def _no_authz(obj, *args, **kwargs):
+            built.append(type(obj).__name__)
+            raise RuntimeError("judge: AuthorizationManagementClient was built")
+
+        self.mp.setattr(AuthorizationManagementClient, "__init__", _no_authz)
+
+        self._repo_before = _repo_files()
+        self._guard = load_guard()
+        self._guard.install(str(self.log), audit=False, allow_loopback=True)
+        return self
+
+    def use_no_model(self) -> None:
+        path = self.tmp / "llm_none.json"
+        path.write_text(json.dumps(NO_MODEL_CONFIG), encoding="utf-8")
+        self.mp.setenv("ARRI_LLM_CONFIG", str(path))
+
+    def use_model(self, fake: FakeModel, pricing: bool = False) -> None:
+        self.fake = fake
+        path = self.tmp / "llm_fake.json"
+        path.write_text(json.dumps(fake.llm_config(pricing=pricing)), encoding="utf-8")
+        self.mp.setenv("ARRI_LLM_CONFIG", str(path))
+
+    def events(self) -> list[dict]:
+        return load_guard().read_log(str(self.log))
+
+    def stop(self) -> None:
+        if self._guard is not None:
+            self._guard.uninstall()
+            self._guard = None
+
+    def check(self) -> None:
+        port = self.fake.port if self.fake else None
+        bad = bad_network_events(self.events(), port)
+        if port is None:
+            bad += [e for e in self.events() if e["kind"] == "loopback"]
+        assert not bad, f"blocked network use, a credential, or a bad loopback: {bad[:5]}"
+        assert not self.authz_built, f"code built an AuthorizationManagementClient: {self.authz_built}"
+        new = sorted(_repo_files() - self._repo_before)
+        assert not new, f"the test wrote into the repository: {new[:10]}"
+        if not self.allow_cwd_files:
+            left = sorted(str(p.relative_to(self.cwd)) for p in self.cwd.rglob("*"))
+            assert not left, f"the code wrote into the working directory, not ARRI_REPORTS_DIR: {left[:10]}"
+
+
+def snapshot(folder: Path) -> dict[str, bytes]:
+    """Give each file below folder with its bytes."""
+    if not folder.is_dir():
+        return {}
+    return {
+        str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()
+    }

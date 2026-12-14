@@ -71,6 +71,9 @@ STATE_FILE_NAME = "signin.json"
 _RECORD_FIELDS = ("authority", "clientId", "homeAccountId", "tenantId", "username")
 
 _LOGIN_HINT = "Run `arri login` in a terminal. Then try again."
+# The hint for a sign-in in memory. `arri login` cannot save a sign-in on
+# such a machine.
+_AGAIN_HINT = "The sign-in of this run is in memory only. Run the command again."
 _NO_ENCRYPTION = (
     "Encrypted token storage is not available on this machine. ARRI never "
     "stores a token unencrypted."
@@ -262,7 +265,17 @@ def status() -> dict[str, Any]:
 
 
 def _is_store_error(exc: BaseException) -> bool:
-    """Tell if exc is a token-store error of msal-extensions."""
+    """
+    Tell if exc is a token-store error of msal-extensions.
+
+    These errors are store errors:
+    - PersistenceError and its subclasses.
+    - KeychainError of msal_extensions.osx.
+    - An OSError that msal-extensions raised itself. msal_extensions/osx.py
+      raises a plain OSError(status) when the macOS Keychain does not open,
+      for example in an SSH session. An OSError from a different place, for
+      example a network error, is not a store error.
+    """
     try:
         from msal_extensions.persistence import PersistenceError
     except Exception:  # noqa: BLE001  (without the library, no such error can come)
@@ -274,7 +287,17 @@ def _is_store_error(exc: BaseException) -> bool:
     # that class can exist only when the library loaded the module itself.
     osx = sys.modules.get("msal_extensions.osx")
     keychain_error = getattr(osx, "KeychainError", None)
-    return isinstance(keychain_error, type) and isinstance(exc, keychain_error)
+    if isinstance(keychain_error, type) and isinstance(exc, keychain_error):
+        return True
+    if not isinstance(exc, OSError) or exc.__traceback__ is None:
+        return False
+    # The last frame of the traceback is the code that raised the error.
+    # Read the module name of that frame. A file path is not a safe sign.
+    last = exc.__traceback__
+    while last.tb_next is not None:
+        last = last.tb_next
+    module = str(last.tb_frame.f_globals.get("__name__") or "")
+    return module == "msal_extensions" or module.startswith("msal_extensions.")
 
 
 def _is_encryption_error(exc: BaseException) -> bool:
@@ -298,8 +321,8 @@ def _storage_cause(exc: BaseException) -> Optional[BaseException]:
     - NotImplementedError: the platform has no persistent cache.
     - ValueError with a text about encryption: the library cannot encrypt
       the cache (Linux without a usable libsecret).
-    - PersistenceError and KeychainError of msal-extensions: the token store
-      did not open, or the library cannot read or write it.
+    - A store error of msal-extensions (see _is_store_error): the token
+      store did not open, or the library cannot read or write it.
 
     The token functions of azure-identity 1.27.1 do not give these errors
     directly. They change each error to ClientAuthenticationError and keep
@@ -325,8 +348,16 @@ def _reason(cause: BaseException) -> str:
 
     str() of a KeychainError is empty. Its text is in the attribute
     "message", and its number is in "exit_status".
+
+    The encryption error of azure-identity has more than one sentence. The
+    first sentence gives the cause. The other sentences tell the reader to
+    permit unencrypted storage, and ARRI never does that. Thus the function
+    keeps only the first sentence of that error.
     """
     text = str(cause).strip()
+    if _is_encryption_error(cause):
+        first, end, _ = text.partition(". ")
+        text = f"{first}." if end else text
     if not text:
         text = str(getattr(cause, "message", "") or "").strip()
     if not text and getattr(cause, "exit_status", None) is not None:
@@ -444,7 +475,9 @@ def _test_token_store() -> None:
     entry that does not exist. msal_extensions.PersistedTokenCache.modify
     reads the store and then writes it for each change (msal-extensions
     1.3.1). Thus each variant gets one read and one write, and the function
-    leaves no token and no account entry.
+    leaves no token and no account entry. On a first run, the store has no
+    item yet. Then there is nothing to read, and the test does only the
+    write.
 
     Return None when the store works. Each error of the load, the read or
     the write goes to the caller. NotImplementedError is also an error
@@ -473,6 +506,18 @@ def _clear_cache(record: Optional[AuthenticationRecord]) -> tuple[bool, Optional
         return bool(_remove_cached_account(record)), None
     except Exception as exc:  # noqa: BLE001  (the caller decides what a failure means)
         return False, exc
+
+
+def _clear_failed_sign_in() -> str:
+    """
+    Clear the token cache after a saved sign-in that failed. Do not raise.
+
+    The library can save the tokens and fail after that. A token must not
+    stay in the cache without a state file. Return the text to add to the
+    message for the user: _MAY_REMAIN when the cache clear failed, or "".
+    """
+    _, failure = _clear_cache(None)
+    return _MAY_REMAIN if failure is not None else ""
 
 
 def _forget_sign_in(record: Optional[AuthenticationRecord]) -> Optional[Exception]:
@@ -523,10 +568,14 @@ def _browser_sign_in(
 
     persistent=True uses the encrypted token cache "arri". The caller tests
     the token store first (see _saved_sign_in). The store can still refuse
-    the sign-in, before or after the browser opens. Then the function
-    clears the cache with one _remove_cached_account call and raises
-    SignInError. That error is not an EncryptedStorageError. Thus no caller
-    starts a second browser sign-in.
+    the sign-in, before or after the browser opens. That error is a
+    SignInError, and not an EncryptedStorageError. Thus no caller starts a
+    second browser sign-in.
+
+    With persistent=True, each failure and Ctrl-C is followed by one
+    _remove_cached_account call, before the error goes to the caller. When
+    that call fails, the error type does not change, and the text says that
+    a token can remain.
 
     persistent=False keeps the tokens in the credential object, for this run
     only. That credential does not open a browser again by itself.
@@ -552,20 +601,19 @@ def _browser_sign_in(
         credential = InteractiveBrowserCredential(**kwargs)
         return credential, credential.authenticate(**request)
     except KeyboardInterrupt:
-        raise SignInCancelled("The sign-in was cancelled.") from None
+        remain = _clear_failed_sign_in() if persistent else ""
+        raise SignInCancelled(f"The sign-in was cancelled.{remain}") from None
     except Exception as exc:  # noqa: BLE001  (each failure is a sign-in failure)
+        remain = _clear_failed_sign_in() if persistent else ""
         cause = _storage_cause(exc) if persistent else None
         if cause is None:
-            raise SignInError(f"The browser sign-in did not complete: {exc}") from exc
+            raise SignInError(f"The browser sign-in did not complete.{remain} The cause: {exc}") from exc
         # The library gives no token in this condition. Thus the run cannot
         # continue without a second browser sign-in, and ARRI does not start
-        # one. A token must not stay in the cache without a state file.
-        _, failure = _clear_cache(None)
+        # one.
         raise SignInError(
             "The encrypted token store did not accept the sign-in. The sign-in "
-            "is not saved. Run the command again."
-            + (_MAY_REMAIN if failure is not None else "")
-            + f" The cause: {_reason(cause)}"
+            f"is not saved. Run the command again.{remain} The cause: {_reason(cause)}"
         ) from exc
 
 
@@ -608,8 +656,9 @@ def _saved_sign_in(
     2. Test the encrypted token store with one _test_token_store call. Each
        error of the test raises EncryptedStorageError. No browser opened
        then.
-    3. Do the browser sign-in. When the store refuses the save, the error
-       is a SignInError (see _browser_sign_in).
+    3. Do the browser sign-in. Each failure of this step is followed by
+       one more _remove_cached_account call (see _browser_sign_in). When
+       the store refuses the save, the error is a SignInError.
     4. Write the state file.
 
     A new token must not stay in the cache without a state file. Thus,
@@ -752,7 +801,7 @@ class SignedInCredential:
             return getattr(self._inner, method)(*scopes, **kwargs)
         except AuthenticationRequiredError as exc:
             if not self._interactive or self._sign_in_started:
-                raise SignInError(f"Azure needs a new sign-in for {self.username}. {_LOGIN_HINT}") from exc
+                raise SignInError(f"Azure needs a new sign-in for {self.username}. {self._hint()}") from exc
             self._sign_in_started = True
             # Azure tells which scopes and which claims it needs. The new
             # sign-in must ask for them. If not, the same request can fail
@@ -787,7 +836,16 @@ class SignedInCredential:
         try:
             return getattr(self._inner, method)(*scopes, **kwargs)
         except AuthenticationRequiredError as exc:
-            raise SignInError(f"Azure did not accept the new sign-in for {self.username}. {_LOGIN_HINT}") from exc
+            raise SignInError(f"Azure did not accept the new sign-in for {self.username}. {self._hint()}") from exc
+
+    def _hint(self) -> str:
+        """
+        Give the last sentences of a SignInError of a token request.
+
+        With the tokens in memory only, a sign-in cannot be saved on this
+        machine. Thus the text does not name `arri login` then.
+        """
+        return _LOGIN_HINT if self.saved else _AGAIN_HINT
 
     def _replace(self, inner: Any, record: AuthenticationRecord, storage_reason: Optional[str]) -> None:
         self._inner = inner
@@ -859,7 +917,7 @@ def logout() -> bool:
                 f"{done}ARRI cannot open the encrypted token store in this session. "
                 f"If the sign-in was saved in a different session, a token can remain "
                 f"in the token cache '{CACHE_NAME}'. Run `arri logout` again in a "
-                f"session that can open the token store. The cause: {failure}"
+                f"session that can open the token store. The cause: {_reason(failure)}"
             ) from failure
         raise SignInError(
             f"{done}ARRI could not remove the tokens from the token cache "

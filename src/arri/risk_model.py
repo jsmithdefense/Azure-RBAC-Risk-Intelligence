@@ -114,7 +114,8 @@ ORDERING_SOURCES: tuple[dict[str, str], ...] = (
         "claim": (
             "Microsoft Security Exposure Management gives the criticality High "
             "to an identity with a privileged Azure RBAC role at subscription "
-            "scope (the rule 'Identity with Privileged Role')."
+            "scope, containing a critical resource (the rule 'Identity with "
+            "Privileged Role')."
         ),
         "url": (
             "https://learn.microsoft.com/security-exposure-management/"

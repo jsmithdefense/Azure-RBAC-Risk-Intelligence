@@ -43,6 +43,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from .config_loader import LLM_CONFIG_ENV
+
 # These host names are on your machine. An IP literal is examined with
 # ipaddress, not with this set. The tool uses these rules only to tell the user
 # where the data goes. The tool does not block remote endpoints.
@@ -129,6 +131,25 @@ def configured_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> s
     "no model" check and the real configuration agree.
     """
     return str(env.get("LLM_BASE_URL") or file_defaults.get("base_url") or "").strip()
+
+
+def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str:
+    """
+    Return the endpoint that the operator set, or "" if none.
+
+    This is the rule for a caller that has no user to ask: the MCP server and
+    the model run tool. One of these must be true:
+    - LLM_BASE_URL is set and is not empty.
+    - ARRI_LLM_CONFIG names a file, and that file has a base_url.
+    The base_url in the packaged config/llm.json does not count. (The CLI
+    uses it, because the CLI shows the endpoint and asks first.)
+    """
+    from_env = str(env.get("LLM_BASE_URL") or "").strip()
+    if from_env:
+        return from_env
+    if str(env.get(LLM_CONFIG_ENV) or "").strip():
+        return str(file_defaults.get("base_url") or "").strip()
+    return ""
 
 
 def resolve_config(

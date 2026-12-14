@@ -55,7 +55,7 @@ from .analysis_api import get_high_risk_principals as _get_high_risk_principals
 from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
 from .config_loader import LLM_CONFIG_ENV, load_llm_defaults, load_risk_config
-from .llm_client import LLMConfig, LLMError, resolve_config
+from .llm_client import LLMConfig, LLMError, operator_base_url, resolve_config
 from .pdf_report import generate_pdf_report
 from .risk_model import CAPABILITY_BUCKETS
 
@@ -333,13 +333,11 @@ def _model_config() -> LLMConfig:
     Find the AI model configuration of the operator.
 
     The MCP server has no user at a keyboard, so it sends data only to an
-    endpoint that the operator set. One of these must be true:
-    - LLM_BASE_URL is set and is not empty.
-    - ARRI_LLM_CONFIG names a file, and that file has a base_url.
-    The base_url in the packaged config/llm.json does not count. (The CLI
-    uses it, because the CLI shows the endpoint and asks first.) The model
-    name, the prices and the other values come from the environment or the
-    file, as in the CLI.
+    endpoint that the operator set. llm_client.operator_base_url holds the
+    rule: LLM_BASE_URL, or a base_url in the file that ARRI_LLM_CONFIG
+    names. The base_url in the packaged config/llm.json does not count. The
+    model name, the prices and the other values come from the environment or
+    the file, as in the CLI.
 
     If no endpoint is set, raise a ToolError that starts with "No AI model is
     configured".
@@ -350,13 +348,7 @@ def _model_config() -> LLMConfig:
     except (OSError, ValueError) as exc:
         raise ToolError(f"The AI model configuration cannot be read: {exc}") from exc
 
-    from_env = (env.get("LLM_BASE_URL") or "").strip()
-    from_operator_file = (
-        str(file_defaults.get("base_url") or "").strip()
-        if (env.get(LLM_CONFIG_ENV) or "").strip()
-        else ""
-    )
-    if not (from_env or from_operator_file):
+    if not operator_base_url(file_defaults, env):
         raise ToolError(
             "No AI model is configured for the MCP server. Set LLM_BASE_URL "
             "(and LLM_MODEL) in the environment of the MCP server, or set "

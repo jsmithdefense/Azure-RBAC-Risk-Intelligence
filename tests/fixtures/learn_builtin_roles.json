@@ -368,5 +368,20 @@
         "notDataActions": []
       }
     ]
+  },
+  {
+    "roleName": "Key Vault Secrets User",
+    "source_url": "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/security#key-vault-secrets-user",
+    "permissions": [
+      {
+        "actions": [],
+        "notActions": [],
+        "dataActions": [
+          "Microsoft.KeyVault/vaults/secrets/getSecret/action",
+          "Microsoft.KeyVault/vaults/secrets/readMetadata/action"
+        ],
+        "notDataActions": []
+      }
+    ]
   }
 ]

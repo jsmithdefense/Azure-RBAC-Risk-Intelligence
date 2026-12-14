@@ -90,6 +90,24 @@ def test_empty_custom_role_is_unknown_tool_judgment() -> None:
         assert out["source"] is None
 
 
+def test_key_vault_secrets_user_is_documented_data_read() -> None:
+    # Rule 14. Learn: getSecret/action "Gets the value of a secret."
+    # The bucket stays data_read. Only the basis and source change.
+    out = explain_role_basis(ROLES["Key Vault Secrets User"])
+    assert out["bucket"] == "data_read", f"got {out['bucket']}"
+    assert out["basis"] == "microsoft_documented", f"got {out['basis']}"
+    assert "getsecret" in out["trigger"].lower(), f"got {out['trigger']!r}"
+    assert out["source"] == (
+        "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault"
+    ), f"got {out['source']!r}"
+
+
+def test_key_vault_reader_is_not_documented() -> None:
+    # Key Vault Reader reads metadata only. That is not a credential read.
+    out = explain_role_basis(ROLES["Key Vault Reader"])
+    assert out["basis"] != "microsoft_documented", f"got {out['basis']}"
+
+
 def test_credential_sources_all_cite_learn() -> None:
     assert CREDENTIAL_ACTION_SOURCES, "the credential list must not be empty"
     for action, url in CREDENTIAL_ACTION_SOURCES.items():

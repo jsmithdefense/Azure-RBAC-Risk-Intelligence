@@ -70,7 +70,7 @@ def write_report(
     subscription_risks: list[dict[str, Any]],
     top_principals: list[Any],
     principal_names: dict[tuple[str, str], str],
-    group_member_counts: dict[str, int],
+    group_member_counts: dict[str, int | None],
 ) -> str:
     """
     Write a timestamped JSON report and return its path.
@@ -102,8 +102,10 @@ def write_report(
     for principal in top_principals:
         cache_key = (principal.principal_id, principal.principal_type)
         principal_name = principal_names.get(cache_key, principal.principal_id)
+        # A group without a count in group_member_counts gets None: the
+        # count is not known. It is not 0 members.
         member_count = (
-            group_member_counts.get(principal.principal_id, 0)
+            group_member_counts.get(principal.principal_id)
             if principal.principal_type == "Group"
             else None
         )

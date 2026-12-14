@@ -92,9 +92,11 @@ How the judge reads the contract:
   tests check the order of the fake events ("remove", then "browser").
 - Ruling M5 is tested through a scan only: the object that opens the
   browser was built with the tenant_id of the old record.
-- Ruling M7: no string constant of a .py file of the package (docstrings
-  not included) has "az" followed by an Azure CLI command group, for
-  example "az role definition list" in a help text.
+- Rulings M7 and O1: no string constant of a .py file of the package
+  (docstrings not included) tells the user to run an `az` command to sign
+  in or to select a subscription: "az login", "az logout" or "az account".
+  A text that names the file format of `az role definition list` is
+  permitted. No string of rbac_collector.get_subscription_id has "az".
 - Ruling N1: the seam call comes before the state file is deleted, as in
   logout().
 - Ruling N2, "the state file cannot be written": three cases. The parent
@@ -1575,7 +1577,12 @@ def test_m5_login_command_without_tenant_uses_no_tenant(env, capsys) -> None:
 # M7: no `az` command in a message
 # ---------------------------------------------------------------------------
 
-# The command groups of the Azure CLI that a message can name.
+# Ruling O1: the commands of the Azure CLI that sign in or select a
+# subscription. No message of the package can name one of them.
+_AZ_SIGN_IN_COMMAND = re.compile(r"(?<![A-Za-z0-9_.-])az\s+(login|logout|account)\b")
+
+# The command groups of the Azure CLI. The message of get_subscription_id
+# can name none of them.
 _AZ_COMMAND = re.compile(
     r"(?<![A-Za-z0-9_.-])az\s+(login|logout|account|ad|role|rest|group|resource|configure|upgrade|extension|"
     r"keyvault|vm|storage|deployment|provider|policy|lock|identity|monitor|network|webapp|functionapp|aks|acr|"
@@ -1594,17 +1601,20 @@ def _docstrings(tree: ast.AST) -> set[int]:
     return found
 
 
-def test_m7_no_string_suggests_an_az_command() -> None:
+def test_m7_no_string_tells_the_user_to_run_an_az_sign_in_command() -> None:
+    # Ruling O1: a help text can name `az role definition list` as the
+    # origin of a file format. Thus the test looks only for the commands
+    # that sign in or select a subscription.
     bad = []
     for path in sb.package_sources():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docs = _docstrings(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
-                hit = _AZ_COMMAND.search(node.value)
+                hit = _AZ_SIGN_IN_COMMAND.search(node.value)
                 if hit:
                     bad.append(f"{path.relative_to(sb.PKG)}:{node.lineno}: {hit.group(0)!r}")
-    assert not bad, f"a string of the package names an az command: {bad}"
+    assert not bad, f"a string of the package tells the user to run an az sign-in or subscription command: {bad}"
 
 
 def test_m7_get_subscription_id_has_no_az_text() -> None:

@@ -21,6 +21,8 @@ def _build_report_principal(
                 "role": record.role_name,
                 "classification": sa.bucket,
                 "triggering_action": sa.triggering_action or "N/A",
+                "basis": sa.basis,
+                "source": sa.source,
                 "scope": record.scope,
                 "scope_type": record.scope_type,
                 "subscription_id": record.subscription_id,

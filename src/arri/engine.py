@@ -33,6 +33,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -100,6 +103,12 @@ def subscription_names(report: dict[str, Any]) -> dict[str, str]:
     }
 
 
+# Each save reads the file, changes it and writes it. This lock makes the
+# three steps one step for the threads of this process. Without it, two saves
+# at the same time can lose the result of one of them.
+_SAVE_LOCK = threading.Lock()
+
+
 def save_enrichment(
     report_path: str | Path,
     results: dict[str, tuple[str, list]],
@@ -110,18 +119,42 @@ def save_enrichment(
     results: principal id -> (capability_summary, remediation_actions). The
     function reads the file again, changes only these two fields of these
     principals, and writes the file.
+
+    The function writes a temporary file in the same folder, then moves it
+    over the report with os.replace. Thus a failure during the write leaves
+    the old report complete.
     """
     # A relative path is relative to the working directory. report_writer
     # gives that path.
     report_file = Path(report_path)
-    data = load_report(report_file)
-    for principal in data.get("principals", []):
-        pid = principal.get("id", "")
-        if pid in results:
-            summary_text, actions = results[pid]
-            principal["capability_summary"] = summary_text
-            principal["remediation_actions"] = actions
-    report_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    with _SAVE_LOCK:
+        data = load_report(report_file)
+        for principal in data.get("principals", []):
+            pid = principal.get("id", "")
+            if pid in results:
+                summary_text, actions = results[pid]
+                principal["capability_summary"] = summary_text
+                principal["remediation_actions"] = actions
+        _replace_file(report_file, json.dumps(data, indent=2))
+
+
+def _replace_file(target: Path, text: str) -> None:
+    """Write text to target through a temporary file and os.replace."""
+    handle, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as tmp:
+            tmp.write(text)
+        # mkstemp makes the file with mode 0600. Keep the mode of the report.
+        os.chmod(tmp_name, stat.S_IMODE(os.stat(target).st_mode))
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -491,9 +524,11 @@ def enrich_report(
     """
     Do the AI step for the principals of one report file. Write the result.
 
-    None means each principal in the report. A model error on one principal
-    goes into "errors", and the other principals continue. The function writes
-    the file only when at least one principal has a result.
+    None means each principal in the report. Any error of one principal goes
+    into "errors", and the other principals continue. The function never
+    raises because of one principal. It writes each result into the file
+    before the next model call starts. A principal without a result does not
+    change the file.
     """
     report = load_report(report_path)
     sub_id_to_name = subscription_names(report)
@@ -503,13 +538,26 @@ def enrich_report(
     errors: dict[str, str] = {}
     for p in selected:
         pid = p["id"]
+        # Any error of one principal goes into "errors". The next principal
+        # continues. An LLMError message is for the user, so keep it as it
+        # is. For other errors, add the error type.
         try:
-            results[pid] = enrich_principal(p, sub_id_to_name, cfg)
+            result = enrich_principal(p, sub_id_to_name, cfg)
         except LLMError as exc:
             errors[pid] = str(exc) or type(exc).__name__
+            continue
+        except Exception as exc:
+            errors[pid] = f"{type(exc).__name__}: {exc}"
+            continue
 
-    if results:
-        save_enrichment(report_path, results)
+        # Save each result before the next model call. Thus a later failure
+        # cannot lose this result.
+        try:
+            save_enrichment(report_path, {pid: result})
+        except Exception as exc:
+            errors[pid] = f"The result could not be saved to {report_path}: {type(exc).__name__}: {exc}"
+            continue
+        results[pid] = result
 
     return {
         "enriched": list(results),

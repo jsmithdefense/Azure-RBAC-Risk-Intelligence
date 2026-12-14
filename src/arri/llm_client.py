@@ -142,8 +142,8 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
     the model run tool. One of these must be true:
     - LLM_BASE_URL is set and is not empty.
     - ARRI_LLM_CONFIG names a file, and that file has a base_url.
-    The base_url in the packaged config/llm.json does not count. (The CLI
-    uses it, because the CLI shows the endpoint and asks first.)
+    A base_url in the packaged config/llm.json does not count. The packaged
+    file gives no endpoint.
     """
     from_env = str(env.get("LLM_BASE_URL") or "").strip()
     if from_env:
@@ -151,6 +151,40 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
     if str(env.get(LLM_CONFIG_ENV) or "").strip():
         return str(file_defaults.get("base_url") or "").strip()
     return ""
+
+
+def missing_settings(file_defaults: dict[str, Any], env: dict[str, str]) -> list[str]:
+    """
+    Return the names of the settings that are missing, in this order:
+    LLM_BASE_URL, LLM_MODEL, LLM_API_KEY.
+
+    - LLM_BASE_URL is missing when configured_base_url gives "".
+    - LLM_MODEL is missing when the environment and the configuration file
+      both give no model name.
+    - LLM_API_KEY is missing only when an endpoint is set, that endpoint is
+      not local (the rule of LLMConfig.is_local), and the environment gives
+      no key. An endpoint text that is not a correct URL is not local. An
+      endpoint that has an @ outside its host part is not local.
+
+    The function does not raise for any text in the settings. It makes no
+    network request. The result has only names, never the value of the key.
+    """
+    missing: list[str] = []
+    base_url = configured_base_url(file_defaults, env)
+    if not base_url:
+        missing.append("LLM_BASE_URL")
+    if not (str(env.get("LLM_MODEL") or "").strip() or str(file_defaults.get("model") or "").strip()):
+        missing.append("LLM_MODEL")
+    if base_url and not str(env.get("LLM_API_KEY") or "").strip():
+        shown = without_user_info(base_url)
+        try:
+            local = "@" not in shown and LLMConfig(base_url=shown, model="").is_local
+        except ValueError:
+            # urllib cannot read the text as a URL.
+            local = False
+        if not local:
+            missing.append("LLM_API_KEY")
+    return missing
 
 
 def without_user_info(url: str) -> str:

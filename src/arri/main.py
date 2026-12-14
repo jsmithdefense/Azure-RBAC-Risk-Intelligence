@@ -363,9 +363,11 @@ def _sign_in_for_scan() -> Any:
 
     print(f"Signed in as {credential.username} (tenant {credential.tenant_id}).")
     if not credential.saved:
+        # Keep this note on one line. The cause can have more than one line.
+        cause = " ".join(str(credential.storage_reason).split())
         print(
             "Note: encrypted token storage is not available on this machine. "
-            "The sign-in is not saved. It is for this run only."
+            f"The sign-in is not saved. It is for this run only. The cause: {cause}"
         )
     return credential
 
@@ -418,9 +420,14 @@ def _run() -> None:
     commands.add_parser(
         "logout",
         help="Remove the saved sign-in.",
-        description="Remove the account from the token cache and delete the saved sign-in.",
+        description="Remove all tokens from the token cache of ARRI and delete the saved sign-in.",
     )
     args = parser.parse_args()
+
+    if args.demo and args.command:
+        # Demo mode uses no Azure sign-in. Thus a sign-in command with --demo
+        # is a usage error (exit code 2). It changes no saved sign-in.
+        parser.error(f"--demo cannot be used with the command {args.command}")
 
     if args.command == "login":
         _login_command(args.tenant)
@@ -618,9 +625,14 @@ def main() -> None:
     Start the CLI. The `arri` command calls this function.
 
     A RuntimeError stops the run with a short message and exit code 1.
+    Ctrl-C during a browser sign-in stops the run with one line and exit
+    code 130, the usual code for Ctrl-C.
     """
     try:
         _run()
+    except signin.SignInCancelled as e:
+        print(f"\n{e}", file=sys.stderr)
+        sys.exit(130)
     except RuntimeError as e:
         print(f"\nError: {e}", file=sys.stderr)
         sys.exit(1)

@@ -947,3 +947,44 @@ def test_d7_ipv4_mapped_ipv6_address_is_judged_by_its_ipv4_address(host, loopbac
     cfg = LLMConfig(base_url=f"http://{host}{port}/v1", model=_MODEL)
     assert cfg.is_loopback is loopback, f"{host}: is_loopback={cfg.is_loopback}"
     assert cfg.is_local is local, f"{host}: is_local={cfg.is_local}"
+
+
+# ===========================================================================
+# F1: an endpoint that is not usable, and no model
+# ===========================================================================
+#
+# These states do not depend on the platform or on a recursion limit.
+# Ruling F2 (a usable endpoint with no model keeps the note "LLM_MODEL is
+# not set") has no new test: test_a3_note_of_a_scan pins it with the states
+# remote_no_model_no_key, remote_key_no_model and local_no_model.
+
+# Each state: name, config file, variables. An endpoint is set, it is not
+# usable by the rules of D2, and no model is set.
+_F1_STATES = [
+    ("base_url_is_a_short_list", {"base_url": ["http://judgehostzq.test:4321/v1zq"]}, {}),
+    ("no_scheme", {}, {_BASE_URL: "localhost:11434/v1"}),
+    ("at_outside_the_host", {}, {_BASE_URL: _AT_OUTSIDE_HOST}),
+    ("line_break", {"base_url": "https://judgehostzq.test:4321/v1zq\nzqextra"}, {}),
+    ("no_host_and_a_key", {"base_url": "http:///v1zq"}, {_API_KEY: _KEY}),
+]
+
+
+@pytest.mark.parametrize("config, variables", [s[1:] for s in _F1_STATES], ids=[s[0] for s in _F1_STATES])
+def test_f1_unusable_endpoint_with_no_model_gives_the_unavailable_note(demo_env, capsys, config, variables) -> None:
+    env = demo_env
+    _configure(env, config, **variables)
+    session = _Session(env)
+
+    run = _scan(env, capsys)
+
+    step_line = _assert_full_scan_without_ai(env, session, run)
+    note = _assert_unavailable_note(run)
+    assert _MODEL_NAME not in note, f"the note names {_MODEL_NAME}, but the endpoint is the thing to correct: {note}"
+    reason = _one_line(step_line.split("unavailable:", 1)[1])
+    assert reason, f"the line of the AI step has no error text: {step_line}"
+    assert _one_line(note.split("unavailable:", 1)[1]) == reason, (
+        f"the note and the AI step give different errors:\n  note: {note}\n  step: {step_line}"
+    )
+    assert _KEY_QUESTION not in run.text, run.detail()
+    for piece in _URL_PIECES + _D_PIECES:
+        assert piece not in run.text, f"the output shows the part {piece!r} of the endpoint\n" + run.detail()

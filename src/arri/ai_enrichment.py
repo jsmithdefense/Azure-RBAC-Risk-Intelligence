@@ -31,7 +31,13 @@ from .engine import (  # noqa: F401  (older code imports these names from here)
     _render_summary_text,
     sanitize_remediation_actions,
 )
-from .llm_client import LLMError, configured_base_url, resolve_config
+from .llm_client import (
+    LLMError,
+    configured_base_url,
+    missing_settings,
+    resolve_config,
+    without_user_info,
+)
 
 
 def _select_principals(
@@ -119,6 +125,46 @@ NO_MODEL_LINE = (
 )
 
 
+def model_setup_note() -> str | None:
+    """
+    Give the note about the AI model for the start of a scan, or None.
+
+    The note is one line that starts with "Note:". It names only the
+    settings that are missing. It is None when nothing is missing. The note
+    never shows the value of LLM_API_KEY. It shows the endpoint without the
+    user-info part. It shows no part of an endpoint that has an @ after
+    that removal, because such an endpoint can hold a password.
+    """
+    env = dict(os.environ)
+    try:
+        file_defaults = load_llm_defaults()
+    except (OSError, ValueError) as exc:
+        return f"Note: AI enrichment unavailable: {' '.join(str(exc).split())}"
+
+    missing = missing_settings(file_defaults, env)
+    if not missing:
+        return None
+    if "LLM_BASE_URL" in missing:
+        names = "LLM_BASE_URL and LLM_MODEL" if "LLM_MODEL" in missing else "LLM_BASE_URL"
+        return (
+            "Note: no AI model is configured. The scan, the scores and the report do "
+            "not need a model. ARRI skips the AI summaries and the remediation "
+            f"actions. To use a model, set {names}. A hosted endpoint also needs "
+            "LLM_API_KEY."
+        )
+
+    parts: list[str] = []
+    if "LLM_MODEL" in missing:
+        parts.append("LLM_MODEL is not set, so ARRI skips the AI summaries and the remediation actions.")
+    if "LLM_API_KEY" in missing:
+        endpoint = without_user_info(configured_base_url(file_defaults, env))
+        shown = "" if "@" in endpoint else f" {endpoint}"
+        parts.append(f"LLM_API_KEY is not set, and the AI endpoint{shown} is remote.")
+        if "LLM_MODEL" not in missing:
+            parts.append("The AI step asks before it continues without a key.")
+    return "Note: " + " ".join(parts)
+
+
 def run_ai_enrichment(
     report_path: str,
     top_principals: list[Any],
@@ -129,10 +175,18 @@ def run_ai_enrichment(
     """
     Do the AI step of the CLI.
 
-    First, find the model configuration. If no endpoint is configured, print
-    NO_MODEL_LINE and return. Do not ask the user to select principals then.
-    Otherwise ask for the selection, then show the endpoint and ask for
-    consent, as before.
+    This is the order:
+    1. Read the model configuration. If it cannot be read, print the error
+       and return.
+    2. If no endpoint is configured, print NO_MODEL_LINE and return.
+    3. Make the configuration (resolve_config). If it is not usable, for
+       example with no model, print the error and return.
+    4. If the endpoint is remote and LLM_API_KEY is not set, show the
+       endpoint and ask the user. Continue only if the user types y.
+    5. Ask the user to select principals. Then show the endpoint and ask
+       for consent.
+
+    Thus the user selects principals only when the configuration is usable.
     """
     env = dict(os.environ)
     try:
@@ -145,15 +199,23 @@ def run_ai_enrichment(
         print(NO_MODEL_LINE)
         return
 
-    selected = _select_principals(top_principals, principal_names)
-    if not selected:
-        print("AI enrichment skipped.")
-        return
-
     try:
         cfg = resolve_config(file_defaults, env)
     except LLMError as exc:
         print(f"AI enrichment unavailable: {exc}")
+        return
+
+    # missing_settings also makes the note at the start of a scan. Thus the
+    # note and this question agree.
+    if "LLM_API_KEY" in missing_settings(file_defaults, env):
+        print(f"The AI endpoint {cfg.base_url} is remote, and LLM_API_KEY is not set.")
+        if input("Continue without a key? [y/N]: ").strip().lower() != "y":
+            print("AI enrichment skipped.")
+            return
+
+    selected = _select_principals(top_principals, principal_names)
+    if not selected:
+        print("AI enrichment skipped.")
         return
 
     # The engine reads the principals from the report file. report_writer

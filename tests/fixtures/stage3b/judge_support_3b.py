@@ -21,6 +21,13 @@ The helpers do these things:
 - run_module(): runs `python -m <module>` in a guarded subprocess.
 - run_demo(): runs `arri --demo` in a guarded subprocess, with a temporary
   ARRI_STATE_DIR.
+- cache_error_forms(): each form of the "no encrypted storage" error that
+  the contract names (rulings M1 and N9), raw and wrapped.
+- FakeCaches: two msal token caches in memory, in place of the persistent
+  cache "arri". Env.use_real_removal() puts them behind
+  azure.identity._persistent_cache._load_persistent_cache, so that a test
+  can run the real arri.signin._remove_cached_account (ruling M2). No test
+  touches the Keychain.
 
 The tests never read LLM_API_KEY. The helpers remove each LLM_ variable by
 its name only.
@@ -99,6 +106,119 @@ def cache_not_implemented_error() -> Exception:
     return NotImplementedError(CACHE_NOT_IMPLEMENTED_TEXT)
 
 
+def wrap_as_library(cause: BaseException) -> Exception:
+    """
+    Give the error as a caller of azure-identity 1.27.1 gets it.
+
+    authenticate() and the token requests have the decorator wrap_exceptions
+    (azure/identity/_internal/decorators.py). It raises
+    ClientAuthenticationError("Authentication failed: <text>") from the
+    first error.
+    """
+    from azure.core.exceptions import ClientAuthenticationError
+
+    error = ClientAuthenticationError(message="Authentication failed: {}".format(cause))
+    error.__cause__ = cause
+    return error
+
+
+# The exit status of KeychainError in the tests (errSecInteractionNotAllowed).
+KEYCHAIN_STATUS = -25308
+# The text of a wrapped ValueError that is not about encryption.
+BAD_TENANT_TEXT = (
+    "Invalid tenant ID provided. You can locate your tenant ID by following the "
+    "instructions listed here: https://learn.microsoft.com/partner-center/find-ids-and-domain-names"
+)
+
+
+class ErrorForm:
+    """
+    One form of the "encrypted storage is not available" error.
+
+    name: the test id.
+    make: a function that makes the exception. Give it to
+      FakeIdentity.cache_error.
+    reason: the reason text of the cause that the user must see (ruling N9),
+      or None when the contract does not ask for it.
+    """
+
+    def __init__(self, name: str, make, reason: str | None):
+        self.name = name
+        self.make = make
+        self.reason = reason
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+def _keychain_error_class():
+    """Give msal_extensions.osx.KeychainError, or None on other platforms."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        from msal_extensions.osx import KeychainError
+    except Exception:
+        return None
+    return KeychainError
+
+
+def cache_error_forms() -> list[ErrorForm]:
+    """
+    Give each error form of rulings M1 and N9, raw and wrapped.
+
+    The KeychainError forms are in the list on macOS only: the class loads
+    macOS libraries at import. To build the error object does not use the
+    Keychain.
+    """
+    from msal_extensions.persistence import (
+        PersistenceDecryptionError,
+        PersistenceEncryptionError,
+        PersistenceError,
+        PersistenceNotFound,
+    )
+
+    raw: list[tuple[str, Any, str | None]] = [
+        ("ValueError", cache_value_error, None),
+        ("NotImplementedError", cache_not_implemented_error, None),
+        (
+            "PersistenceError",
+            lambda: PersistenceError(message="judge reason: the token store did not open"),
+            "judge reason: the token store did not open",
+        ),
+        (
+            "PersistenceNotFound",
+            lambda: PersistenceNotFound(message="judge reason: the token store is missing"),
+            "judge reason: the token store is missing",
+        ),
+        (
+            "PersistenceEncryptionError",
+            lambda: PersistenceEncryptionError(message="judge reason: the token store cannot encrypt"),
+            "judge reason: the token store cannot encrypt",
+        ),
+        (
+            "PersistenceDecryptionError",
+            lambda: PersistenceDecryptionError(message="judge reason: the token store cannot decrypt"),
+            "judge reason: the token store cannot decrypt",
+        ),
+    ]
+    keychain_error = _keychain_error_class()
+    if keychain_error is not None:
+        # str() of a KeychainError is empty. Its reason text is the
+        # attribute "message", which starts with the exit status.
+        raw.append(("KeychainError", lambda: keychain_error(KEYCHAIN_STATUS), str(KEYCHAIN_STATUS)))
+
+    forms: list[ErrorForm] = []
+    for name, make, reason in raw:
+        forms.append(ErrorForm(name, make, reason))
+        forms.append(ErrorForm(f"wrapped_{name}", (lambda make=make: wrap_as_library(make())), reason))
+    return forms
+
+
+def bad_tenant_error() -> Exception:
+    """Give a wrapped ValueError that is not about encryption (ruling M1)."""
+    return wrap_as_library(ValueError(BAD_TENANT_TEXT))
+
+
 # ---------------------------------------------------------------------------
 # Fake identity
 # ---------------------------------------------------------------------------
@@ -125,8 +245,13 @@ class FakeIdentity:
       cache_persistence_options uses a cache in memory and operates.
     revoked: True makes each silent token request raise
       AuthenticationRequiredError until the next browser sign-in.
+    revoked_scopes, revoked_claims: when set, that error has these scopes
+      and these claims (ruling N5). If not, it has the scopes of the request
+      and no claims.
     remove_error: an exception. remove_account() raises it.
     remove_result: when not None, remove_account() returns this value.
+    auth_details: one dict for each authenticate() call: index, scopes,
+      claims, and the tenant_id of the object.
 
     The model of the real class (azure-identity 1.27.1):
     - A silent token request works only when the object has a record and
@@ -142,9 +267,12 @@ class FakeIdentity:
         self.events: list[tuple[str, int, Any]] = []
         self.cache: set[str] = set()
         self.browser_opens = 0
-        self.auth_error: Exception | None = None
+        self.auth_error: BaseException | None = None
         self.cache_error = None
         self.revoked = False
+        self.revoked_scopes: tuple | None = None
+        self.revoked_claims: str | None = None
+        self.auth_details: list[dict] = []
         self.remove_error: Exception | None = None
         self.remove_result: bool | None = None
         self.remove_calls: list[Any] = []
@@ -167,6 +295,10 @@ class FakeIdentity:
         assert calls, "no fake credential got a token request"
         return self.instances[calls[-1][0]]
 
+    def browser_instances(self) -> list[Any]:
+        """Give the objects that opened the browser, in order."""
+        return [self.instances[idx] for kind, idx, _ in self.events if kind == "browser"]
+
     def summary(self) -> str:
         return f"events={self.events} browser_opens={self.browser_opens}"
 
@@ -174,7 +306,8 @@ class FakeIdentity:
 
     def remove_account(self, record: Any = None, *args: Any, **kwargs: Any) -> bool:
         """
-        Remove the account of the record from the fake cache.
+        Remove each account from the fake cache (ruling M2: the cache
+        belongs to ARRI only, and the record can be None).
 
         The tests put this function in place of
         arri.signin._remove_cached_account.
@@ -183,13 +316,8 @@ class FakeIdentity:
         self.events.append(("remove", -1, getattr(record, "username", None)))
         if self.remove_error is not None:
             raise self.remove_error
-        home = getattr(record, "home_account_id", None)
-        if home is None:
-            found = bool(self.cache)
-            self.cache.clear()
-        else:
-            found = home in self.cache
-            self.cache.discard(home)
+        found = bool(self.cache)
+        self.cache.clear()
         if self.remove_result is not None:
             return self.remove_result
         return found
@@ -260,6 +388,14 @@ def _make_credential_class(ctl: FakeIdentity):
 
         def authenticate(self, *, scopes=None, claims=None, **kwargs: Any):
             ctl.events.append(("authenticate", self.index, None if scopes is None else list(scopes)))
+            ctl.auth_details.append(
+                {
+                    "index": self.index,
+                    "scopes": None if scopes is None else list(scopes),
+                    "claims": claims,
+                    "tenant_id": self.kwargs.get("tenant_id"),
+                }
+            )
             self._load_cache()
             self._browser()
             return self.record
@@ -279,6 +415,8 @@ def _make_credential_class(ctl: FakeIdentity):
             if self._silent_ok():
                 return
             if self.no_auto:
+                if ctl.revoked:
+                    raise AuthenticationRequiredError(ctl.revoked_scopes or scopes, claims=ctl.revoked_claims)
                 raise AuthenticationRequiredError(scopes)
             self._browser()
 
@@ -302,6 +440,93 @@ def _make_credential_class(ctl: FakeIdentity):
             self.close()
 
     return InteractiveBrowserCredential
+
+
+# ---------------------------------------------------------------------------
+# Fake token caches in memory (ruling M2)
+# ---------------------------------------------------------------------------
+
+
+def _b64(data: dict) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(json.dumps(data).encode("utf-8")).decode("ascii").rstrip("=")
+
+
+class FakeCaches:
+    """
+    Two msal token caches in memory: the variants "arri.nocae" and
+    "arri.cae" of the persistent cache.
+
+    load() goes in place of
+    azure.identity._persistent_cache._load_persistent_cache. It records
+    each call in self.loads as (cache name, allow_unencrypted_storage,
+    is_cae).
+    """
+
+    def __init__(self) -> None:
+        import msal
+
+        self.caches = {False: msal.SerializableTokenCache(), True: msal.SerializableTokenCache()}
+        self.loads: list[tuple[Any, Any, bool]] = []
+
+    def load(self, options: Any = None, is_cae: bool = False, *args: Any, **kwargs: Any):
+        self.loads.append(
+            (getattr(options, "name", None), getattr(options, "allow_unencrypted_storage", None), bool(is_cae))
+        )
+        return self.caches[bool(is_cae)]
+
+    def add_account(self, is_cae: bool, object_id: str = OBJECT_ID, tenant_id: str = TENANT_ID,
+                    username: str = USERNAME) -> str:
+        """
+        Put one account into a variant, as a sign-in does: an access token,
+        a refresh token, an ID token and an account entry. The token texts
+        are not real tokens. Return the home account id.
+        """
+        id_token = ".".join(
+            [
+                _b64({"alg": "none"}),
+                _b64({"oid": object_id, "tid": tenant_id, "preferred_username": username, "sub": "judge"}),
+                "judge-signature",
+            ]
+        )
+        self.caches[bool(is_cae)].add(
+            {
+                "client_id": CLIENT_ID,
+                "scope": [ARM_SCOPE],
+                "token_endpoint": f"https://{AUTHORITY}/{tenant_id}/oauth2/v2.0/token",
+                "environment": AUTHORITY,
+                "response": {
+                    "access_token": "judge-fake-at-not-real",
+                    "refresh_token": "judge-fake-rt-not-real",
+                    "id_token": id_token,
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                    "client_info": _b64({"uid": object_id, "utid": tenant_id}),
+                },
+            }
+        )
+        return f"{object_id}.{tenant_id}"
+
+    def entries(self) -> dict[str, int]:
+        """Count the token and account entries of each variant."""
+        import msal
+
+        kinds = msal.TokenCache.CredentialType
+        counts: dict[str, int] = {}
+        for is_cae, cache in self.caches.items():
+            for label, kind in (
+                ("access_token", kinds.ACCESS_TOKEN),
+                ("refresh_token", kinds.REFRESH_TOKEN),
+                ("id_token", kinds.ID_TOKEN),
+                ("account", kinds.ACCOUNT),
+            ):
+                counts[f"{'cae' if is_cae else 'nocae'}.{label}"] = len(list(cache.search(kind)))
+        return counts
+
+    def left(self) -> dict[str, int]:
+        """Give the entry kinds that are not empty."""
+        return {name: count for name, count in self.entries().items() if count}
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +653,7 @@ class Env:
         self.authz_built: list[str] = []
         self.model = None
         self.seam_installed = False
+        self.real_remove = None
         self._guard = None
         self._repo_before: set[str] = set()
 
@@ -515,8 +741,34 @@ class Env:
     def _prepare_signin(self, module) -> None:
         self._swap_class(module)
         if not self.seam_installed and hasattr(module, "_remove_cached_account"):
+            current = module._remove_cached_account
+            if not isinstance(getattr(current, "__self__", None), FakeIdentity):
+                self.real_remove = current
             self.mp.setattr(module, "_remove_cached_account", self.identity.remove_account)
             self.seam_installed = True
+
+    def use_real_removal(self) -> "FakeCaches":
+        """
+        Put the real arri.signin._remove_cached_account back, with two token
+        caches in memory behind the loader of azure-identity (ruling M2).
+
+        The real loader would open the Keychain. The function replaces it in
+        azure.identity._persistent_cache, and in each module of arri that
+        holds the real function as a global name. Return the fake caches.
+        """
+        import azure.identity._persistent_cache as persistent
+
+        module = self.signin
+        self.require_seam()
+        assert self.real_remove is not None, "the judge could not find the real _remove_cached_account"
+        caches = FakeCaches()
+        real_load = persistent._load_persistent_cache
+        self.mp.setattr(persistent, "_load_persistent_cache", caches.load)
+        for name, value in list(vars(module).items()):
+            if value is real_load:
+                self.mp.setattr(module, name, caches.load)
+        self.mp.setattr(module, "_remove_cached_account", self.real_remove)
+        return caches
 
     def _install_fake_identity(self) -> None:
         import azure.identity as identity
@@ -689,7 +941,7 @@ class Env:
             assert options.allow_unencrypted_storage is False, "a credential allows unencrypted token storage"
 
         assert not (self.home / ".IdentityService").exists(), "the code made a real token cache file in HOME"
-        if self.state_file.exists():
+        if self.state_file.is_file():
             text = self.state_file.read_text(encoding="utf-8", errors="replace")
             assert FAKE_TOKEN not in text, "the state file holds a token"
         new = sorted(js._repo_files() - self._repo_before)
@@ -756,33 +1008,54 @@ class CliRun:
         return [line for line in self.out.splitlines() if needle in line]
 
 
-def run_cli(env: Env, capsys, argv: list[str], stdin: str = "") -> CliRun:
+def run_cli(env: Env, capsys, argv: list[str], stdin: str = "", module: str | None = None) -> CliRun:
     """
     Run arri.main.main() with the arguments and a scripted stdin.
 
+    With module set, run that module as `python -m <module>` does, in this
+    process (runpy), so that the fakes of Env stay in place.
+
     The exit code is 0 when main() returns. An exception that is not
     SystemExit goes into CliRun.exc: the real command would show a
-    traceback then.
+    traceback then. A SystemExit with a text is exit code 1, and the text
+    goes to stderr, as the interpreter does it.
     """
+    import runpy
+    import warnings
+
     main_module = importlib.import_module("arri.main")
-    env.mp.setattr(sys, "argv", ["arri", *argv])
+    env.mp.setattr(sys, "argv", [module or "arri", *argv])
     env.mp.setattr(sys, "stdin", io.StringIO(stdin))
     capsys.readouterr()
     code: Any = 0
     exc: BaseException | None = None
+    extra_err = ""
+    # A command must not change ARRI_DEMO for the tests that come later.
+    demo_before = os.environ.get("ARRI_DEMO")
     try:
-        main_module.main()
+        if module is None:
+            main_module.main()
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                runpy.run_module(module, run_name="__main__", alter_sys=True)
     except SystemExit as stop:
         code = stop.code
         if code is None:
             code = 0
         elif not isinstance(code, int):
+            extra_err = f"{code}\n"
             code = 1
     except BaseException as error:  # noqa: BLE001  (the test reports it)
         code = None
         exc = error
+    finally:
+        if demo_before is None:
+            os.environ.pop("ARRI_DEMO", None)
+        else:
+            os.environ["ARRI_DEMO"] = demo_before
     out, err = capsys.readouterr()
-    return CliRun(code, out, err, exc)
+    return CliRun(code, out, err + extra_err, exc)
 
 
 # Answers for a scan with no model: subscriptions 0 (all), PDF N,

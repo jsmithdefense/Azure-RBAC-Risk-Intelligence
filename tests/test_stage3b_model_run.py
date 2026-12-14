@@ -54,6 +54,14 @@ How the judge reads the contract:
   the packaged config/llm.json has a base_url.
 - R2 "--out FILE": the option is necessary. Without it the exit code is 2
   (the argparse usage error) and no request is made.
+- R2, ruling N10: a bad value in the model config gives exit code 2, some
+  text, no traceback and no request. The tests use max_tokens "abc",
+  timeout_seconds "soon" and temperature "hot".
+- R2, ruling N10: the user-info part of the endpoint URL
+  (`user:password@`) is not in stdout, stderr or the output file. The tests
+  check this for a run that continues, for a run where each request fails,
+  and for a config error. They do not check the exit code of a run with
+  such a URL: the contract does not tell if the request works.
 - R2 "never prints or writes the API key or an Authorization header": the
   dummy key, the word "Authorization" and the word "Bearer" are not in
   stdout, stderr or the output file. The request itself has the header.
@@ -366,6 +374,8 @@ def _run(
     pricing: bool = False,
     llm_config: dict | None = None,
     with_out: bool = True,
+    config_patch: dict | None = None,
+    extra_env: dict | None = None,
 ) -> _Result:
     """
     Run `python -m arri.model_run` against the fake model.
@@ -375,8 +385,11 @@ def _run(
     via "none": no endpoint is set. llm_config can still give a file.
     """
     extra = {"LLM_API_KEY": _DUMMY_KEY}
+    extra.update(extra_env or {})
     if via == "config":
         llm_config = model.llm_config(pricing=pricing)
+        # config_patch changes values of the config file (ruling N10).
+        llm_config.update(config_patch or {})
     elif via == "env":
         extra["LLM_BASE_URL"] = model.base_url
         extra["LLM_MODEL"] = js.FAKE_MODEL_NAME
@@ -661,3 +674,78 @@ def test_r2_all_model_errors_exit_1() -> None:
     assert not out["sample_summary"], out["sample_summary"]
     assert "Traceback" not in result.run.text
     assert _DUMMY_KEY not in result.run.text and _DUMMY_KEY not in result.out_text()
+
+
+# ---------------------------------------------------------------------------
+# Ruling N10: a bad config value, and the user-info part of the URL
+# ---------------------------------------------------------------------------
+
+# These values are dummies. They are not the user name or the password of a
+# real service.
+_URL_USER = "judgeurluser"
+_URL_PASSWORD = "judge-url-password-not-real"
+
+
+def _assert_no_user_info(result: _Result) -> None:
+    for label, text in (
+        ("stdout", result.run.stdout), ("stderr", result.run.stderr), ("the output file", result.out_text()),
+    ):
+        assert _URL_PASSWORD not in text, f"the password of the endpoint URL is in {label}"
+        assert _URL_USER not in text, f"the user name of the endpoint URL is in {label}"
+        assert _DUMMY_KEY not in text, f"the API key is in {label}"
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [{"max_tokens": "abc"}, {"timeout_seconds": "soon"}, {"temperature": "hot"}],
+    ids=["max_tokens", "timeout_seconds", "temperature"],
+)
+def test_n10_bad_config_value_exits_2_with_one_message(patch) -> None:
+    with _Model() as model:
+        result = _run(model, config_patch=patch)
+    assert result.run.returncode == 2, result.run.detail()
+    assert result.run.text.strip(), "the tool printed no message"
+    assert "Traceback" not in result.run.text, result.run.detail()
+    assert model.requests == [], "the tool made a request with a bad config"
+    assert not [e for e in result.run.events if e["kind"] == "credential"]
+
+
+def test_n10_bad_config_value_does_not_show_the_user_info() -> None:
+    with _Model() as model:
+        url = f"http://{_URL_USER}:{_URL_PASSWORD}@127.0.0.1:{model.port}/v1"
+        result = _run(model, config_patch={"base_url": url, "max_tokens": "abc"})
+    assert result.run.returncode == 2, result.run.detail()
+    assert "Traceback" not in result.run.text, result.run.detail()
+    _assert_no_user_info(result)
+
+
+@pytest.mark.parametrize("via", ["config", "env"])
+def test_n10_user_info_of_the_endpoint_never_shows(via) -> None:
+    with _Model() as model:
+        url = f"http://{_URL_USER}:{_URL_PASSWORD}@127.0.0.1:{model.port}/v1"
+        if via == "config":
+            result = _run(model, args=("--principals", "2"), config_patch={"base_url": url})
+        else:
+            result = _run(
+                None, args=("--principals", "2"), via="none",
+                extra_env={"LLM_BASE_URL": url, "LLM_MODEL": js.FAKE_MODEL_NAME},
+            )
+    assert result.run.returncode in (0, 1), result.run.detail()
+    assert "Traceback" not in result.run.text, result.run.detail()
+    _assert_no_user_info(result)
+    out = result.out()
+    assert out["endpoint_host"] == "127.0.0.1", out["endpoint_host"]
+    assert not [e for e in result.run.events if e["kind"] == "credential"]
+
+
+def test_n10_user_info_is_not_in_an_error_text() -> None:
+    # Port 9 on loopback has no server. Each request fails, and each
+    # principal gets an error text.
+    url = f"http://{_URL_USER}:{_URL_PASSWORD}@127.0.0.1:9/v1"
+    result = _run(None, via="none", extra_env={"LLM_BASE_URL": url, "LLM_MODEL": js.FAKE_MODEL_NAME})
+    assert result.run.returncode == 1, result.run.detail()
+    assert "Traceback" not in result.run.text, result.run.detail()
+    _assert_no_user_info(result)
+    out = result.out()
+    assert [p["ok"] for p in out["principals"]] == [False, False, False]
+    assert all(isinstance(p["error"], str) and p["error"].strip() for p in out["principals"])

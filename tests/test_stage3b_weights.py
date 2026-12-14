@@ -31,6 +31,16 @@ How the judge reads the contract:
   note has "cumulative" and "judgment". ("judgement" also counts.)
 - W2 "Every other report key stays as it is": the key sets of stage 3a,
   and "scoring" in metadata. The custom weights change the scores.
+- W2, ruling M6: the claim of the Security Exposure Management source (the
+  item whose url has "security-exposure-management") has the text "at
+  subscription scope, containing a critical resource".
+- W1, ruling N4: a value out of its range, a value that is not finite, and
+  a threshold section that does not have critical > high > medium, each
+  give the ValueError of a bad file. For a bad value the message names the
+  file, the section and the key. For a bad order it names the file and the
+  section. A number that Python cannot read (an integer of 5000 digits)
+  gives a ValueError that names the file. 0 and 1000000 are permitted, and
+  -1000000 is permitted in principal_modifiers.
 - W3 "one line that contains `tool judgment`, before the AI step starts":
   exactly one line of stdout has the text. It comes before "AI ENRICHMENT
   SELECTION", or before the "No AI model is configured" line. Without
@@ -615,3 +625,132 @@ def test_w3_mcp_results_and_taxonomy_do_not_change(env) -> None:
     assert taxonomy["weights_basis"] == "tool_judgment"
     weights = {c["name"]: c["risk_weight"] for c in taxonomy["classifications"]}
     assert weights["privilege_escalation"] == 60, "the taxonomy resource does not show the custom weight"
+
+
+# ===========================================================================
+# Rulings M6 and N4
+# ===========================================================================
+
+
+def test_m6_exposure_management_claim_text() -> None:
+    sources = sb.demo_report()["metadata"]["scoring"]["ordering_sources"]
+    claims = [item["claim"] for item in sources if "security-exposure-management" in item["url"]]
+    assert len(claims) == 1, f"expected one Security Exposure Management source: {sources}"
+    assert "at subscription scope, containing a critical resource" in claims[0], claims[0]
+
+
+def _raw_file(folder: Path, section: str, key: str, literal: str) -> Path:
+    """
+    Write a custom file with one value as a JSON literal, for example NaN or
+    1e400. json.dumps cannot write each of these literals.
+    """
+    marker = "JUDGE_LITERAL_MARKER"
+    data = _custom_data()
+    data[section][key] = marker
+    text = json.dumps(data, indent=2).replace(f'"{marker}"', literal)
+    assert literal in text
+    return _write(folder, text)
+
+
+# (case, section, key, JSON literal)
+_BAD_NUMBERS = [
+    ("nan", "role_weights", "data_read", "NaN"),
+    ("infinity", "scope_weights", "resource", "Infinity"),
+    ("minus_infinity", "principal_modifiers", "Group", "-Infinity"),
+    ("float_too_large", "role_weights", "read_only", "1e400"),
+    ("float_too_small", "principal_modifiers", "User", "-1e400"),
+    ("integer_of_400_digits", "severity_thresholds", "critical", "9" * 400),
+    ("role_weight_below_0", "role_weights", "privilege_escalation", "-1"),
+    ("role_weight_small_below_0", "role_weights", "read_only", "-0.5"),
+    ("role_weight_above_the_maximum", "role_weights", "data_write", "1000001"),
+    ("scope_weight_below_0", "scope_weights", "subscription", "-5"),
+    ("scope_weight_above_the_maximum", "scope_weights", "resource_group", "1000000.5"),
+    ("modifier_below_the_minimum", "principal_modifiers", "ServicePrincipal", "-1000001"),
+    ("modifier_above_the_maximum", "principal_modifiers", "ManagedIdentity", "1000001"),
+    ("threshold_below_0", "severity_thresholds", "medium", "-1"),
+    ("threshold_above_the_maximum", "severity_thresholds", "critical", "2000000"),
+    ("cumulative_threshold_below_0", "cumulative_severity_thresholds", "medium", "-1"),
+    ("cumulative_threshold_above_the_maximum", "cumulative_severity_thresholds", "critical", "1000001"),
+]
+
+
+@pytest.mark.parametrize("case, section, key, literal", _BAD_NUMBERS, ids=[c[0] for c in _BAD_NUMBERS])
+def test_n4_value_out_of_range_is_value_error_with_names(env, case, section, key, literal) -> None:
+    path = _raw_file(env.tmp, section, key, literal)
+    env.mp.setenv(_ENV, str(path))
+    with pytest.raises(ValueError) as err:
+        _loader().load_risk_config()
+    _assert_names(str(err.value), path, section, key)
+
+
+def test_n4_number_that_python_cannot_read_is_value_error(env) -> None:
+    # Python refuses to read an integer of more than 4300 digits.
+    path = _raw_file(env.tmp, "role_weights", "data_read", "7" * 5000)
+    env.mp.setenv(_ENV, str(path))
+    with pytest.raises(ValueError) as err:
+        _loader().load_risk_config()
+    _assert_names(str(err.value), path, None, None)
+
+
+# (case, section, critical, high, medium)
+_BAD_ORDERS = [
+    ("critical_equal_to_high", "severity_thresholds", 60, 60, 40),
+    ("high_equal_to_medium", "severity_thresholds", 75, 40, 40),
+    ("high_above_critical", "severity_thresholds", 60, 75, 40),
+    ("medium_above_high", "severity_thresholds", 75, 40, 60),
+    ("all_equal", "severity_thresholds", 0, 0, 0),
+    ("cumulative_critical_equal_to_high", "cumulative_severity_thresholds", 120, 120, 80),
+    ("cumulative_medium_above_high", "cumulative_severity_thresholds", 150, 80, 120),
+    ("cumulative_reversed", "cumulative_severity_thresholds", 80, 120, 150),
+]
+
+
+@pytest.mark.parametrize("case, section, critical, high, medium", _BAD_ORDERS, ids=[c[0] for c in _BAD_ORDERS])
+def test_n4_threshold_order_is_value_error(env, case, section, critical, high, medium) -> None:
+    data = _custom_data()
+    data[section].update(critical=critical, high=high, medium=medium)
+    path = _use(env, data)
+    with pytest.raises(ValueError) as err:
+        _loader().load_risk_config()
+    _assert_names(str(err.value), path, section, None)
+
+
+def test_n4_values_at_the_limits_are_permitted(env) -> None:
+    data = _custom_data()
+    data["role_weights"]["read_only"] = 0
+    data["role_weights"]["privilege_escalation"] = 1000000
+    data["scope_weights"]["resource"] = 0
+    data["scope_weights"]["subscription"] = 1000000
+    data["principal_modifiers"]["User"] = -1000000
+    data["principal_modifiers"]["ServicePrincipal"] = 1000000
+    data["principal_modifiers"]["Group"] = -2.5
+    data["severity_thresholds"].update(critical=1000000, high=1, medium=0)
+    data["cumulative_severity_thresholds"].update(critical=1000000, high=999999.5, medium=0)
+    _use(env, data)
+    cfg = _loader().load_risk_config()
+    assert cfg.custom_weights is True
+    assert cfg.role_weights["read_only"] == 0 and cfg.role_weights["privilege_escalation"] == 1000000
+    assert cfg.scope_weights["resource"] == 0 and cfg.scope_weights["subscription"] == 1000000
+    assert cfg.principal_modifiers["User"] == -1000000
+    assert cfg.principal_modifiers["ServicePrincipal"] == 1000000
+    assert cfg.principal_modifiers["Group"] == pytest.approx(-2.5)
+    assert cfg.severity_thresholds["medium"] == 0
+    assert cfg.cumulative_severity_thresholds["high"] == pytest.approx(999999.5)
+
+
+@pytest.mark.parametrize("literal", ["1e400", "NaN", "9" * 400, "7" * 5000], ids=["1e400", "nan", "400_digits", "5000_digits"])
+def test_n4_cli_number_too_large_exits_1_with_one_message(literal) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = _raw_file(Path(tmp), "role_weights", "data_read", literal)
+        run = _cli(str(path))
+        text = _assert_cli_error(run)
+        assert path.name in text, text[-2000:]
+
+
+@pytest.mark.parametrize("literal", ["1e400", "9" * 400])
+def test_n4_mcp_tool_error_for_a_number_too_large(env, literal) -> None:
+    path = _raw_file(env.tmp, "scope_weights", "subscription", literal)
+    env.mp.setenv(_ENV, str(path))
+    text = mt.call_error("azure_rbac_analyze", {})
+    assert path.name in text, text
+    assert "Traceback" not in text

@@ -386,9 +386,9 @@ def _append_enrichment_to_report(
     enrichment: dict[tuple[str, str], tuple[str, list]],
 ) -> None:
     """Write the summaries and the remediation actions into the report file."""
+    # A relative path is relative to the working directory. report_writer
+    # writes the report there.
     report_file = Path(report_path)
-    if not report_file.is_absolute():
-        report_file = Path(__file__).resolve().parents[2] / report_file
 
     data = json.loads(report_file.read_text(encoding="utf-8"))
     for principal in data.get("principals", []):

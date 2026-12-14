@@ -13,15 +13,15 @@ from azure.mgmt.authorization import AuthorizationManagementClient
 # ---------------------------------------------------------------------------
 
 def _resolve_report_path(report_path: str) -> Path:
-    p = Path(report_path)
-    if not p.is_absolute():
-        p = Path(__file__).resolve().parents[2] / p
-    return p
+    # A relative path is relative to the working directory. report_writer
+    # writes the report there.
+    return Path(report_path)
 
 
 def _audit_path() -> Path:
-    project_root = Path(__file__).resolve().parents[2]
-    reports_dir = project_root / "reports"
+    # The audit file goes in the working directory's reports/ folder, next to
+    # the report.
+    reports_dir = Path.cwd() / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     return reports_dir / f"remediation_audit_{ts}.json"

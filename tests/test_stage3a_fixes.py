@@ -23,7 +23,8 @@ How the judge reads the contract:
   resolved). Two failure cases: a folder with mode 0o500 (skipped as root)
   and a path that is a file.
 - F4: the PDF bytes hold no "/URI". The markup text shows as plain text in
-  the decoded page streams. The bad strings go into every subscription name
+  the decoded page streams. reportlab can split escaped text into more than
+  one text operator, so the check joins the text of all operators first. The bad strings go into every subscription name
   in the report, into a subscription id on the title page, and into a
   principal name.
 - F5: the host table uses clear cases only. Edge cases where the result of
@@ -417,7 +418,9 @@ def test_f4_link_markup_makes_no_link(iso, where) -> None:
     data = pdf.read_bytes()
     assert data.startswith(b"%PDF")
     assert b"/URI" not in data, f"{where}: the PDF has a link annotation"
-    assert 'href="http://example.invalid"' in js.pdf_text(data), f"{where}: the markup is not shown as text"
+    # reportlab can split escaped text at each angle bracket. Thus the check
+    # uses the joined text of all text operators.
+    assert _LINK in js.pdf_joined_text(data), f"{where}: the markup is not shown as text"
 
 
 @pytest.mark.parametrize("where", ["sub_name", "sub_id", "principal_name"])
@@ -428,7 +431,9 @@ def test_f4_img_markup_does_not_fail(iso, where) -> None:
     pdf = mt._resolve(generate_pdf_report(str(path)))
     data = pdf.read_bytes()
     assert data.startswith(b"%PDF")
-    assert _IMG in js.pdf_text(data), f"{where}: the markup is not shown as text"
+    # reportlab can split escaped text at each angle bracket. Thus the check
+    # uses the joined text of all text operators.
+    assert _IMG in js.pdf_joined_text(data), f"{where}: the markup is not shown as text"
 
 
 def test_f4_mcp_export_with_markup(iso) -> None:

@@ -827,3 +827,20 @@ def snapshot(folder: Path) -> dict[str, bytes]:
     return {
         str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()
     }
+
+
+_TJ = re.compile(r"\(((?:\\.|[^\\)])*)\)\s*Tj", re.S)
+
+
+def pdf_joined_text(data: bytes) -> str:
+    """
+    Give the text of all "(...) Tj" operators of a PDF, joined with no space.
+
+    reportlab can write one escaped string as more than one text operator,
+    for example at each angle bracket. Thus the function joins the pieces in
+    order. It also removes the PDF string escapes \\( \\) and \\\\.
+    """
+    pieces = []
+    for match in _TJ.finditer(pdf_text(data)):
+        pieces.append(re.sub(r"\\([()\\])", r"\1", match.group(1)))
+    return "".join(pieces)

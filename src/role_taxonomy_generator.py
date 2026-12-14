@@ -236,6 +236,19 @@ CREDENTIAL_OPERATIONS: Dict[str, str] = {
     "microsoft.storage/storageaccounts/listservicesas/action": _PERMISSIONS + "storage#microsoftstorage",
     # "List local user keys"
     "microsoft.storage/storageaccounts/localusers/listkeys/action": _PERMISSIONS + "storage#microsoftstorage",
+    # The built-in role page documents the next two operations. A
+    # permissions row does not. The page lists them for "Classic Storage
+    # Account Key Operator Service Role". The role description: "Classic
+    # Storage Account Key Operators are allowed to list and regenerate keys
+    # on Classic Storage Accounts".
+    "microsoft.classicstorage/storageaccounts/listkeys/action": (
+        "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        "#classic-storage-account-key-operator-service-role"
+    ),
+    "microsoft.classicstorage/storageaccounts/regeneratekey/action": (
+        "https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/storage"
+        "#classic-storage-account-key-operator-service-role"
+    ),
     # --- Compute ---
     # "Get the SAS URI of the Disk for blob access"
     "microsoft.compute/disks/begingetaccess/action": _PERMISSIONS + "compute#microsoftcompute",

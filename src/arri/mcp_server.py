@@ -54,8 +54,8 @@ from .analysis_api import explain_role as _explain_role
 from .analysis_api import get_high_risk_principals as _get_high_risk_principals
 from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
-from .config_loader import load_llm_defaults, load_risk_config
-from .llm_client import LLMConfig, LLMError, configured_base_url, resolve_config
+from .config_loader import LLM_CONFIG_ENV, load_llm_defaults, load_risk_config
+from .llm_client import LLMConfig, LLMError, resolve_config
 from .pdf_report import generate_pdf_report
 from .risk_model import CAPABILITY_BUCKETS
 
@@ -330,10 +330,19 @@ def _report_path(report_id: str) -> Path:
 
 def _model_config() -> LLMConfig:
     """
-    Find the AI model configuration. Use the same rule as the CLI.
+    Find the AI model configuration of the operator.
 
-    If no endpoint is configured, raise a ToolError that starts with "No AI
-    model is configured".
+    The MCP server has no user at a keyboard, so it sends data only to an
+    endpoint that the operator set. One of these must be true:
+    - LLM_BASE_URL is set and is not empty.
+    - ARRI_LLM_CONFIG names a file, and that file has a base_url.
+    The base_url in the packaged config/llm.json does not count. (The CLI
+    uses it, because the CLI shows the endpoint and asks first.) The model
+    name, the prices and the other values come from the environment or the
+    file, as in the CLI.
+
+    If no endpoint is set, raise a ToolError that starts with "No AI model is
+    configured".
     """
     env = dict(os.environ)
     try:
@@ -341,12 +350,19 @@ def _model_config() -> LLMConfig:
     except (OSError, ValueError) as exc:
         raise ToolError(f"The AI model configuration cannot be read: {exc}") from exc
 
-    if not configured_base_url(file_defaults, env):
+    from_env = (env.get("LLM_BASE_URL") or "").strip()
+    from_operator_file = (
+        str(file_defaults.get("base_url") or "").strip()
+        if (env.get(LLM_CONFIG_ENV) or "").strip()
+        else ""
+    )
+    if not (from_env or from_operator_file):
         raise ToolError(
-            "No AI model is configured. Set LLM_BASE_URL and LLM_MODEL in the "
-            "environment of the MCP server, or set base_url and model in the "
-            "file that ARRI_LLM_CONFIG names. For a local Ollama server, use "
-            "LLM_BASE_URL=http://localhost:11434/v1."
+            "No AI model is configured for the MCP server. Set LLM_BASE_URL "
+            "(and LLM_MODEL) in the environment of the MCP server, or set "
+            f"{LLM_CONFIG_ENV} to a JSON file with base_url and model. The "
+            "packaged config/llm.json does not count here. For a local Ollama "
+            "server, use LLM_BASE_URL=http://localhost:11434/v1."
         )
 
     try:
@@ -414,7 +430,9 @@ def _enrich(report_id: str, principal_ids: Optional[list[str]], dry_run: bool) -
         "leaves the machine, the selected principals and the estimated cost. "
         "Show that result to the user, and call it with dry_run=false only "
         "after the user agrees. dry_run=false writes the results into the "
-        "report file and returns them. It never changes Azure. The server "
+        "report file and returns them. It never changes Azure. The operator "
+        "sets the endpoint with LLM_BASE_URL or ARRI_LLM_CONFIG; the packaged "
+        "default endpoint is not used here. The server "
         f"setting {MAX_PRINCIPALS_ENV} can limit the number of principals in "
         "one call."
     ),

@@ -169,14 +169,16 @@ def test_e_monitoring_reader_is_not_a_write_bucket() -> None:
 
 
 def test_e_reader_with_support_stays_read_style() -> None:
-    # Learn: these roles hold Microsoft.Support/* but cannot change resources.
-    # Log Analytics Reader and Monitoring Reader hold */read + Support/*.
-    for name in ("Monitoring Reader", "Log Analytics Reader"):
-        got = _bucket(name)
-        assert got == "read_only", (
-            f"{name} holds Microsoft.Support/* but must be read_only "
-            f"(security_visibility is removed), got {got}"
-        )
+    # Learn: Monitoring Reader holds */read and Support/*. It has no dataActions.
+    # So it is read_only.
+    got = _bucket("Monitoring Reader")
+    assert got == "read_only", f"Monitoring Reader must be read_only, got {got}"
+    # Learn: Log Analytics Reader has the dataAction
+    # workspaces/jobs/export/action. A dataAction is data plane (rule 9).
+    # So it is data_read. It is not a write bucket.
+    got = _bucket("Log Analytics Reader")
+    assert got == "data_read", f"Log Analytics Reader must be data_read, got {got}"
+    assert got not in _WRITE_BUCKETS
     synthetic = classify_role_definition(
         _synthetic(actions=["*/read", "Microsoft.Support/*"])
     )

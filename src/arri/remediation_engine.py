@@ -115,6 +115,31 @@ def check_action_against_report(action: dict, principal: dict) -> str | None:
     return f"the report has no {role_name!r} assignment at this scope for this principal"
 
 
+def _norm_id(value: Any) -> str:
+    """Make an ID comparable: no case, no trailing slash."""
+    return str(value or "").strip().rstrip("/").lower()
+
+
+_ASSIGNMENT_MARKER = "/providers/microsoft.authorization/roleassignments/"
+
+
+def _assignment_scope(assignment: Any) -> str:
+    """
+    Return the scope of a role assignment.
+
+    Use the scope attribute. If it is empty, get the scope from the ID: the
+    ID is "<scope>/providers/Microsoft.Authorization/roleAssignments/<name>".
+    """
+    scope = getattr(assignment, "scope", None)
+    if scope:
+        return str(scope)
+    assignment_id = str(getattr(assignment, "id", None) or "")
+    idx = assignment_id.lower().rfind(_ASSIGNMENT_MARKER)
+    if idx >= 0:
+        return assignment_id[:idx] or "/"
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Action execution
 # ---------------------------------------------------------------------------
@@ -143,37 +168,79 @@ def _execute_remove_role_assignment(
     except Exception as exc:
         return {"status": "failed", "error": f"Failed to list role assignments: {exc}", "validation_result": None}
 
-    target = None
+    # The principalId filter gives the assignments at, above and below the
+    # scope. Thus keep only the assignments of this principal at this exact
+    # scope. Then keep only the assignments with this role name.
+    want_scope = _norm_scope(scope)
+    want_principal = _norm_id(principal_id)
+    at_scope = [
+        a for a in assignments
+        if _norm_scope(_assignment_scope(a)) == want_scope
+        and _norm_id(getattr(a, "principal_id", None)) == want_principal
+    ]
+
+    matches = []
+    role_names: dict[str, str | None] = {}
     try:
-        for assignment in assignments:
-            rd = client.role_definitions.get_by_id(assignment.role_definition_id)
-            if rd.role_name == role_name:
-                target = assignment
-                break
+        for assignment in at_scope:
+            rd_id = getattr(assignment, "role_definition_id", None)
+            key = _norm_id(rd_id)
+            if key not in role_names:
+                role_names[key] = client.role_definitions.get_by_id(rd_id).role_name
+            if role_names[key] == role_name:
+                matches.append(assignment)
     except Exception as exc:
         return {"status": "failed", "error": f"Failed to look up role definitions: {exc}", "validation_result": None}
 
-    if target is None:
+    if not matches:
         return {
             "status": "failed",
             "error": f"Role assignment '{role_name}' not found for principal '{principal_id}' at scope '{scope}'",
             "validation_result": None,
         }
+    if len(matches) > 1:
+        # Do not choose one of them. The user must examine them.
+        return {
+            "status": "failed",
+            "error": (
+                f"more than one '{role_name}' assignment for principal '{principal_id}'"
+                f" at scope '{scope}'; nothing deleted"
+            ),
+            "validation_result": None,
+        }
+
+    target = matches[0]
+    target_scope = _assignment_scope(target)
 
     try:
-        client.role_assignments.delete(scope, target.name)
+        # Delete at the scope of the target, so that the ID is the target ID.
+        client.role_assignments.delete(target_scope, target.name)
     except Exception as exc:
         return {"status": "failed", "error": f"Delete failed: {exc}", "validation_result": None}
 
-    # Validation: confirm the assignment no longer exists
+    # Validation: make sure that the target is gone. Examine only the target
+    # (by ID, or by role definition ID at the same scope). The same role at a
+    # parent or child scope is a different assignment.
     try:
         remaining = list(
             client.role_assignments.list_for_scope(
-                scope,
+                target_scope,
                 filter=f"principalId eq '{principal_id}'",
             )
         )
-        still_exists = any(r.role_definition_id == target.role_definition_id for r in remaining)
+        target_id = _norm_id(getattr(target, "id", None))
+        target_rd = _norm_id(getattr(target, "role_definition_id", None))
+        target_scope_norm = _norm_scope(target_scope)
+        still_exists = False
+        for r in remaining:
+            if target_id and _norm_id(getattr(r, "id", None)) == target_id:
+                still_exists = True
+            elif (
+                _norm_scope(_assignment_scope(r)) == target_scope_norm
+                and _norm_id(getattr(r, "principal_id", None)) == want_principal
+                and _norm_id(getattr(r, "role_definition_id", None)) == target_rd
+            ):
+                still_exists = True
         if still_exists:
             return {
                 "status": "failed",

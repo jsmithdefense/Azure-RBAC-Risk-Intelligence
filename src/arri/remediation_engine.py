@@ -7,6 +7,11 @@ from typing import Any
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
+REMOVE_ACTION = "remove_role_assignment"
+
+# The reason for a remove action when the user did not give the flag.
+FLAG_REQUIRED = "needs --allow-remove-assignments"
+
 
 # ---------------------------------------------------------------------------
 # Audit helpers
@@ -53,6 +58,61 @@ def _update_audit_record(path: Path, record_id: str, updates: dict[str, Any]) ->
             rec.update(updates)
             break
     _write_audit(path, records)
+
+
+# ---------------------------------------------------------------------------
+# Report check
+# ---------------------------------------------------------------------------
+
+def _norm_scope(scope: Any) -> str:
+    """Make a scope comparable: no case, no trailing slash."""
+    return str(scope or "").strip().rstrip("/").lower()
+
+
+def check_action_against_report(action: dict, principal: dict) -> str | None:
+    """
+    Make sure that a remove action agrees with the report.
+
+    The AI step writes the actions. Thus an action can name a different
+    principal or an assignment that the report does not show. This function
+    stops such an action before any Azure call.
+
+    principal is one entry of the report's "principals" list. Return None
+    when the action may run. Else return a short reason.
+
+    A remove_role_assignment action may run only when all of these hold:
+    - parameters.principal_id is the ID of the principal.
+    - parameters.principal_type is the type of the principal.
+    - one assignment of the principal has the role parameters.role_name and
+      the scope parameters.scope. The scope compare ignores case and a
+      trailing "/".
+    Other action types do not delete. Thus they always get None.
+    """
+    if action.get("action_type") != REMOVE_ACTION:
+        return None
+
+    params = action.get("parameters")
+    if not isinstance(params, dict):
+        return "the action has no parameters"
+
+    principal_id = params.get("principal_id")
+    if not principal_id or principal_id != principal.get("id"):
+        return f"principal_id {principal_id!r} is not the ID of this report principal"
+
+    principal_type = params.get("principal_type")
+    if not principal_type:
+        return "principal_type is missing"
+    if principal_type != principal.get("type"):
+        return f"principal_type {principal_type!r} is not the type of this report principal"
+
+    role_name = params.get("role_name")
+    scope = _norm_scope(params.get("scope"))
+    if not role_name or not scope:
+        return "role_name or scope is missing"
+    for assignment in principal.get("assignments") or []:
+        if assignment.get("role") == role_name and _norm_scope(assignment.get("scope")) == scope:
+            return None
+    return f"the report has no {role_name!r} assignment at this scope for this principal"
 
 
 # ---------------------------------------------------------------------------
@@ -181,10 +241,18 @@ def _collect_all_actions(
     return items
 
 
-def _display_actions(items: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+def _display_actions(
+    items: list[tuple[dict[str, Any], dict[str, Any]]],
+    allow_remove: bool = False,
+) -> None:
     print()
     print("REMEDIATION ENGINE")
     print("=" * 90)
+    if not allow_remove and any(a.get("action_type") == REMOVE_ACTION for _, a in items):
+        print(
+            "  Remove actions are blocked. Start arri with "
+            "--allow-remove-assignments to allow them."
+        )
 
     current_principal: str | None = None
     for idx, (principal, action) in enumerate(items, 1):
@@ -236,11 +304,20 @@ def _parse_selection(
 def run_remediation_engine(
     report_path: str,
     credential: Any,
+    allow_remove: bool = False,
     *,
     client_factory: Any = None,
 ) -> None:
     """
     Show the remediation actions of the report and run the selected ones.
+
+    A remove_role_assignment action deletes a role assignment. It runs only
+    when all of these hold:
+    - allow_remove is True. The CLI flag --allow-remove-assignments sets it.
+    - check_action_against_report gives no reason.
+    - the user answers y to "Execute this remediation? [y/N]".
+    Else the action is shown, then skipped with a "blocked:" line, and the
+    audit file records it as skipped.
 
     client_factory makes the authorization client. None means
     AuthorizationManagementClient. Demo mode gives the fake demo client.
@@ -264,7 +341,7 @@ def run_remediation_engine(
         return
 
     all_items = _collect_all_actions(principals_with_actions)
-    _display_actions(all_items)
+    _display_actions(all_items, allow_remove)
 
     print()
     print("Select actions to execute (comma-separated numbers, 0=all, S=skip):")
@@ -281,6 +358,7 @@ def run_remediation_engine(
         return
 
     audit_path = _audit_path()
+    audit_written = False
     counts = {"success": 0, "failed": 0, "manual": 0, "skipped": 0}
 
     print()
@@ -292,10 +370,39 @@ def run_remediation_engine(
 
         print(f"About to: [{priority}] {title}  ({action_type})")
         print(f"  Principal: {principal_name}")
-        if action_type == "remove_role_assignment":
+        if action_type == REMOVE_ACTION:
             params = action.get("parameters", {})
+            if not isinstance(params, dict):
+                params = {}
+            print(f"  Principal ID: {params.get('principal_id', '?')}")
             print(f"  Role:  {params.get('role_name', '?')}")
             print(f"  Scope: {params.get('scope', '?')}")
+
+            # Check the action against the report first, then the flag. Do
+            # not ask the question for a blocked action.
+            reason = check_action_against_report(action, principal)
+            if reason is None and not allow_remove:
+                reason = FLAG_REQUIRED
+            if reason is not None:
+                print(f"  blocked: {reason}")
+                _append_audit_record(
+                    audit_path,
+                    {
+                        "_id": f"{action_type}_{principal.get('id', '')}_{datetime.now().isoformat()}",
+                        "timestamp": datetime.now().isoformat(),
+                        "principal_name": principal_name,
+                        "action_type": action_type,
+                        "title": title,
+                        "parameters": action.get("parameters", {}),
+                        "status": "skipped",
+                        "error": f"blocked: {reason}",
+                        "validation_result": None,
+                    },
+                )
+                audit_written = True
+                counts["skipped"] += 1
+                print()
+                continue
 
         confirm = input("Execute this remediation? [y/N]: ").strip().lower()
         if confirm != "y":
@@ -317,6 +424,7 @@ def run_remediation_engine(
             "validation_result": None,
         }
         _append_audit_record(audit_path, audit_record)
+        audit_written = True
 
         result = _execute_action(action, credential, client_factory)
 
@@ -345,6 +453,6 @@ def run_remediation_engine(
     print(f"  Succeeded:      {counts['success']}")
     print(f"  Failed:         {counts['failed']}")
     print(f"  Manual/skipped: {counts['manual'] + counts['skipped']}")
-    if any(v > 0 for v in [counts["success"], counts["failed"], counts["manual"]]):
+    if audit_written:
         print(f"  Audit log:      {audit_path}")
     print()

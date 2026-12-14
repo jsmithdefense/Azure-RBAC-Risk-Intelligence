@@ -330,6 +330,15 @@ def _run() -> None:
             "Azure call. All IDs are placeholders."
         ),
     )
+    parser.add_argument(
+        "--allow-remove-assignments",
+        action="store_true",
+        help=(
+            "Let the remediation engine remove role assignments. Without this "
+            "flag, each remove action is shown and blocked. With it, each "
+            "action still asks for y."
+        ),
+    )
     args = parser.parse_args()
 
     if args.demo:
@@ -516,7 +525,12 @@ def _run() -> None:
     run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
     if run_remediation == "y":
         from .remediation_engine import run_remediation_engine
-        run_remediation_engine(report_path, credential, client_factory=client_factory)
+        run_remediation_engine(
+            report_path,
+            credential,
+            allow_remove=args.allow_remove_assignments,
+            client_factory=client_factory,
+        )
 
 
 def main() -> None:

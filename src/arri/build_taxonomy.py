@@ -52,9 +52,11 @@ def _build_live() -> Dict[str, str]:
     The sign-in is the sign-in of the CLI: a valid saved sign-in, or one
     browser sign-in.
 
-    A sign-in failure stops the tool with one message and exit code 1.
-    Ctrl-C during the browser sign-in stops it with exit code 130.
+    A sign-in failure stops the tool with one message and exit code 1. A
+    token that Azure refuses does the same. Ctrl-C during the sign-in stops
+    it with exit code 130.
     """
+    from azure.core.exceptions import ClientAuthenticationError
     from azure.mgmt.authorization import AuthorizationManagementClient
 
     from . import signin
@@ -69,13 +71,16 @@ def _build_live() -> Dict[str, str]:
     try:
         credential = signin.get_credential(interactive=True)
         authz = AuthorizationManagementClient(credential, subscription_id)
-        # The role list asks for tokens. Thus a sign-in error can also come
-        # from this call.
+        # The role list asks for tokens. Thus a sign-in error or a token
+        # error can also come from this call.
         return build_role_taxonomy_template(authz, subscription_id)
     except signin.SignInCancelled as exc:
         _stop(str(exc), 130)
     except signin.SignInError as exc:
         _stop(f"Error: {exc}", 1)
+    except ClientAuthenticationError as exc:
+        # Keep the message on one line. The text of Azure can have more.
+        _stop(f"Error: Azure refused the token: {' '.join(str(exc).split())}", 1)
 
 
 def main() -> None:

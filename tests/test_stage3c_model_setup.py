@@ -519,3 +519,116 @@ def test_a4_no_key_question_with_a_local_endpoint_or_with_a_key(demo_env, capsys
     assert "LLM_API_KEY is not set" not in run.text, run.detail()
     assert _SKIPPED in run.out, run.detail()
     assert env.http_hosts == [], env.http_hosts
+
+
+# ===========================================================================
+# C: the error texts that named config/llm.json
+# ===========================================================================
+
+_USER_FILE = "ARRI_LLM_CONFIG"
+_PACKAGED_NAME = "config/llm.json"
+
+
+def _assert_names_the_user_file(text: str, *names: str) -> None:
+    for name in names + (_USER_FILE,):
+        assert name in text, f"the error text does not name {name}: {text}"
+    assert _PACKAGED_NAME not in text, f"the error text tells the user to change {_PACKAGED_NAME}: {text}"
+
+
+class _FakeHttp:
+    """
+    Put a fake in place of urllib.request.urlopen. No request goes out.
+
+    result is the JSON object of the reply, or an exception to raise.
+    calls: the URL of each request.
+    """
+
+    def __init__(self, env, result: Any) -> None:
+        import urllib.request
+
+        self.result = result
+        self.calls: list[str] = []
+        env.mp.setattr(urllib.request, "urlopen", self._urlopen)
+
+    def _urlopen(self, request, *args: Any, **kwargs: Any):
+        self.calls.append(getattr(request, "full_url", str(request)))
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return _FakeResponse(json.dumps(self.result).encode("utf-8"))
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+        self.status = 200
+
+    def read(self, *args: Any) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+
+def _ask_the_model(env, result: Any) -> str:
+    """Send one request through complete_json. Return the text of the LLMError."""
+    from arri.llm_client import LLMConfig, LLMError, complete_json
+
+    http = _FakeHttp(env, result)
+    cfg = LLMConfig(base_url="http://127.0.0.1:9/v1", model=_MODEL, max_tokens=50, timeout_seconds=1)
+    with pytest.raises(LLMError) as err:
+        complete_json(cfg, "judge system", json.dumps({"judge": "question"}))
+    assert len(http.calls) == 1, f"expected one request to the fake: {http.calls}"
+    return str(err.value)
+
+
+@pytest.mark.parametrize("file_defaults", [{}, {"model": _MODEL}], ids=["nothing_set", "only_a_model"])
+def test_c1_no_endpoint_text_names_the_file_of_the_user(file_defaults) -> None:
+    from arri.llm_client import LLMError, resolve_config
+
+    with pytest.raises(LLMError) as err:
+        resolve_config(file_defaults, {})
+
+    _assert_names_the_user_file(str(err.value), _BASE_URL)
+
+
+def test_c2_no_model_text_names_the_file_of_the_user() -> None:
+    from arri.llm_client import LLMError, resolve_config
+
+    with pytest.raises(LLMError) as err:
+        resolve_config({"base_url": _LOCAL}, {})
+
+    assert "No model is configured" in str(err.value), str(err.value)
+    _assert_names_the_user_file(str(err.value), _MODEL_NAME)
+
+
+def test_c2_scan_with_no_model_names_the_file_of_the_user(demo_env, capsys) -> None:
+    env = demo_env
+    _configure(env, {"base_url": _LOCAL})
+    _Session(env)
+
+    run = _scan(env, capsys)
+
+    _assert_scan_ok(run)
+    lines = [line for line in run.out.splitlines() if _UNAVAILABLE in line]
+    assert len(lines) == 1, f"expected one line with {_UNAVAILABLE!r}, found {lines}\n" + run.detail()
+    _assert_names_the_user_file(lines[0], _MODEL_NAME)
+    assert _PACKAGED_NAME not in run.text, run.detail()
+
+
+def test_c3_timeout_text_names_the_file_of_the_user(env) -> None:
+    text = _ask_the_model(env, TimeoutError("judge: the model did not answer"))
+
+    _assert_names_the_user_file(text, "timeout_seconds")
+
+
+def test_c4_cut_reply_text_names_the_file_of_the_user(env) -> None:
+    reply = {
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "length"}],
+    }
+
+    text = _ask_the_model(env, reply)
+
+    _assert_names_the_user_file(text, "max_tokens")

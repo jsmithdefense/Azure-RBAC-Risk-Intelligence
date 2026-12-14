@@ -26,6 +26,9 @@ How the judge reads the contract:
 - M2 description: it names principal names, role names and scope paths, the
   endpoint, dry_run=true (any case, "=" or ":"), and that the result goes to
   the user ("show" and "user").
+- M2 bad ARRI_MCP_MAX_PRINCIPALS (lead ruling 2026-12-14): "0", "-3",
+  "abc" and "2.5" each give a tool error that names the variable, with
+  dry_run true and false, with and without principal_ids, and no model call.
 - M2 "a tool error": the call result has isError true (FastMCP gives this
   for a raised exception).
 - M3: pdf_path (absolute, or relative to the working directory) is a file
@@ -491,6 +494,27 @@ def test_m2_enrich_max_principals(iso) -> None:
         iso.mp.delenv("ARRI_MCP_MAX_PRINCIPALS")
         plan = call_ok(_ENRICH, {"report_id": path.stem})
         assert len(plan["principals"]) == 10, "with no limit, None must select all principals"
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "abc", "2.5"])
+def test_m2_enrich_bad_max_principals(iso, value) -> None:
+    # Lead ruling 2026-12-14: a value that is not a positive integer gives a
+    # tool error that names the variable, for both dry_run values, and no
+    # model call. One principal is selected, so no real limit is reached.
+    path, _ = _report(iso)
+    with js.FakeModel() as fake:
+        iso.use_model(fake)
+        iso.mp.setenv("ARRI_MCP_MAX_PRINCIPALS", value)
+        for dry_run in (True, False):
+            for ids in ([js.DEMO_OWNER_ID], None):
+                args = {"report_id": path.stem, "dry_run": dry_run}
+                if ids is not None:
+                    args["principal_ids"] = ids
+                text = call_error(_ENRICH, args)
+                assert "ARRI_MCP_MAX_PRINCIPALS" in text, f"value {value!r}: {text}"
+        assert fake.requests == [], f"value {value!r}: the tool called the model"
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert all("capability_summary" not in p for p in after["principals"])
 
 
 def test_m2_enrich_unknown_principal(iso) -> None:

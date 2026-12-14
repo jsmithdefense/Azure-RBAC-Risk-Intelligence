@@ -32,7 +32,15 @@ How the judge reads the contract:
   str or a pathlib.Path. Principals that are not selected stay unchanged in
   the file.
 - "run_ai_enrichment ... calls the engine": ai_enrichment imports from
-  arri.engine, uses enrichment_plan, and does not call complete_json itself.
+  arri.engine, uses enrichment_plan and enrich_principal, and does not call
+  complete_json itself.
+- enrich_principal (lead ruling 2026-12-14): it returns a tuple
+  (str, list). The user message is the payload as json.dumps with
+  ensure_ascii=True and indent=2, because the CLI uses it and section P pins
+  that text. "the only place that calls complete_json": no other function in
+  any module of the arri package calls complete_json. "enrich_report ...
+  uses it": enrich_report calls arri.engine.enrich_principal once for each
+  principal (the test replaces the module attribute with a spy).
 """
 
 from __future__ import annotations
@@ -53,7 +61,7 @@ js = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(js)
 
 from arri.ai_enrichment import SYSTEM_PROMPT  # noqa: E402
-from arri.llm_client import LLMConfig  # noqa: E402
+from arri.llm_client import LLMConfig, LLMError  # noqa: E402
 
 _PLAN_KEYS = {"endpoint", "model", "is_local", "data_leaves_machine", "principals", "estimated_cost_usd"}
 _UNKNOWN_ID = "00000000-0000-0000-0000-0000000000ff"
@@ -108,6 +116,7 @@ def test_engine_module_has_contract_names() -> None:
             "report_path_for",
             "build_principal_payload",
             "enrichment_plan",
+            "enrich_principal",
             "enrich_report",
         )
         if not hasattr(engine, name)
@@ -341,6 +350,112 @@ def test_enrichment_plan_unknown_id(iso, ids) -> None:
 
 
 # ---------------------------------------------------------------------------
+# enrich_principal (lead ruling 2026-12-14)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pid", [js.DEMO_OWNER_ID, js.DEMO_CI_ID])
+def test_enrich_principal_one_call_and_sanitized(iso, pid) -> None:
+    engine = _engine()
+    path, report = _report(iso)
+    before_file = path.read_bytes()
+    names = js.sub_names(report)
+    principal = next(p for p in report["principals"] if p["id"] == pid)
+    before = copy.deepcopy(principal)
+    with js.FakeModel() as fake:
+        iso.fake = fake
+        result = engine.enrich_principal(principal, names, _fake_cfg(fake))
+        requests = list(fake.requests)
+
+    assert isinstance(result, tuple) and len(result) == 2, f"enrich_principal returned {type(result).__name__}"
+    summary, actions = result
+    payload = js.expected_payload(principal, names)
+    assert isinstance(summary, str) and isinstance(actions, list)
+    assert summary == js.expected_summary_text(payload), summary
+    assert actions == js.expected_actions(payload), actions
+
+    assert len(requests) == 1, f"{len(requests)} model calls for one principal"
+    body = requests[0]["body"]
+    assert body["messages"] == [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=True, indent=2)},
+    ], "the messages are not [SYSTEM_PROMPT, indented ASCII payload JSON]"
+    assert body["model"] == js.FAKE_MODEL_NAME and body["max_tokens"] == 777
+
+    assert principal == before, "enrich_principal changed its input"
+    assert path.read_bytes() == before_file, "enrich_principal changed the report file"
+
+
+def test_enrich_principal_model_error_raises_llmerror(iso) -> None:
+    engine = _engine()
+    _, report = _report(iso)
+    principal = next(p for p in report["principals"] if p["id"] == js.DEMO_STACKER_ID)
+    with js.FakeModel(fail_ids={js.DEMO_STACKER_ID}) as fake:
+        iso.fake = fake
+        with pytest.raises(LLMError):
+            engine.enrich_principal(principal, js.sub_names(report), _fake_cfg(fake))
+        assert len(fake.requests) == 1
+
+
+def _calls_complete_json(tree: ast.AST) -> list[ast.Call]:
+    return [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and (
+            (isinstance(n.func, ast.Name) and n.func.id == "complete_json")
+            or (isinstance(n.func, ast.Attribute) and n.func.attr == "complete_json")
+        )
+    ]
+
+
+def test_enrich_principal_is_only_caller_of_complete_json() -> None:
+    import arri
+
+    _engine()  # Fail with a clear message when arri.engine is missing.
+    engine_files = {p.resolve() for p in _engine_sources()}
+    pkg = Path(arri.__file__).resolve().parent
+    bad = []
+    inside = 0
+    for path in sorted(pkg.rglob("*.py")):
+        if path.name == "llm_client.py" and path.parent == pkg:
+            continue  # complete_json is defined there.
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed: set[int] = set()
+        if path.resolve() in engine_files:
+            for fn in ast.walk(tree):
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name == "enrich_principal":
+                    allowed |= {id(c) for c in _calls_complete_json(fn)}
+        for call in _calls_complete_json(tree):
+            if id(call) in allowed:
+                inside += 1
+            else:
+                bad.append(f"{path.relative_to(pkg)}:{call.lineno}")
+    assert not bad, f"complete_json is called outside engine.enrich_principal: {bad}"
+    assert inside >= 1, "engine.enrich_principal does not call complete_json"
+
+
+def test_enrich_report_uses_enrich_principal(iso) -> None:
+    engine = _engine()
+    path, report = _report(iso)
+    seen: list[str] = []
+    real = engine.enrich_principal
+
+    def spy(report_principal, sub_id_to_name, cfg):
+        seen.append(report_principal["id"])
+        return real(report_principal, sub_id_to_name, cfg)
+
+    iso.mp.setattr(engine, "enrich_principal", spy)
+    with js.FakeModel() as fake:
+        iso.fake = fake
+        engine.enrich_report(str(path), [js.DEMO_OWNER_ID, js.DEMO_CI_ID], _fake_cfg(fake))
+        assert len(fake.requests) == 2
+    assert sorted(seen) == sorted([js.DEMO_OWNER_ID, js.DEMO_CI_ID]), (
+        f"enrich_report did not call engine.enrich_principal for each principal: {seen}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # enrich_report
 # ---------------------------------------------------------------------------
 
@@ -453,13 +568,6 @@ def test_ai_enrichment_uses_plan_and_no_direct_model_call() -> None:
     names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     names |= {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
     assert "enrichment_plan" in names, "run_ai_enrichment does not use engine.enrichment_plan"
-    calls = [
-        n.lineno
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and (
-            (isinstance(n.func, ast.Name) and n.func.id == "complete_json")
-            or (isinstance(n.func, ast.Attribute) and n.func.attr == "complete_json")
-        )
-    ]
+    assert "enrich_principal" in names, "run_ai_enrichment does not use engine.enrich_principal"
+    calls = [n.lineno for n in _calls_complete_json(tree)]
     assert not calls, f"ai_enrichment calls complete_json itself (lines {calls}); the engine must make the model calls"

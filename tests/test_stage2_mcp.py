@@ -176,15 +176,26 @@ def test_server_name_is_arri() -> None:
 
 def test_tool_names_and_resource() -> None:
     data = _child()[0]
-    assert set(data["tools"]) == _TOOLS, f"tools: {sorted(data['tools'])}"
+    # Lead ruling 2026-12-14 (stage 3a, U): the 3 stage 2 tools must be
+    # present. Stage 3a adds more tools, so they are not the only tools.
+    assert _TOOLS <= set(data["tools"]), f"tools: {sorted(data['tools'])}"
     assert _RESOURCE in data["resources"], f"resources: {data['resources']}"
     assert "taxonomy" in data, f"taxonomy resource failed: {data.get('taxonomy_error')}"
 
 
+# Lead ruling 2026-12-14 (stage 3a, U): readOnlyHint=True only for these two
+# tools. The sponsor approved readOnlyHint=False on azure_rbac_analyze.
+_READ_ONLY_TOOLS = {"azure_rbac_get_high_risk", "azure_rbac_explain_role"}
+
+
 def test_tool_annotations() -> None:
-    for name, ann in _child()[0]["tools"].items():
+    tools = _child()[0]["tools"]
+    # The checks apply to the 3 stage 2 tools. The stage 3a tests check the
+    # annotations of the new tools.
+    for name, ann in ((n, a) for n, a in tools.items() if n in _TOOLS):
         assert ann, f"{name} declares no annotations"
-        assert ann.get("readonlyhint") is True, f"{name} readOnlyHint: {ann.get('readonlyhint')}"
+        if name in _READ_ONLY_TOOLS:
+            assert ann.get("readonlyhint") is True, f"{name} readOnlyHint: {ann.get('readonlyhint')}"
         assert ann.get("destructivehint") is False, (
             f"{name} destructiveHint: {ann.get('destructivehint')}"
         )

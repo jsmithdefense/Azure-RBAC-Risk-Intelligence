@@ -625,13 +625,16 @@ def main() -> None:
     Start the CLI. The `arri` command calls this function.
 
     A RuntimeError stops the run with a short message and exit code 1.
-    Ctrl-C during a sign-in stops the run with one line and exit code 130,
-    the usual code for Ctrl-C.
+    Ctrl-C at each point of the run stops it with one line and exit code
+    130, the usual code for Ctrl-C. This includes a second Ctrl-C while
+    ARRI handles the first one.
     """
     try:
         _run()
-    except signin.SignInCancelled as e:
-        print(f"\n{e}", file=sys.stderr)
+    except KeyboardInterrupt as e:
+        # Only SignInCancelled has a text for the user.
+        message = str(e) if isinstance(e, signin.SignInCancelled) else "The run was cancelled."
+        print(f"\n{message}", file=sys.stderr)
         sys.exit(130)
     except RuntimeError as e:
         print(f"\nError: {e}", file=sys.stderr)

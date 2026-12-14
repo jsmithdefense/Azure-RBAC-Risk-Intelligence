@@ -53,8 +53,7 @@ def _build_live() -> Dict[str, str]:
     browser sign-in.
 
     A sign-in failure stops the tool with one message and exit code 1. A
-    token that Azure refuses does the same. Ctrl-C during the sign-in stops
-    it with exit code 130.
+    token that Azure refuses does the same. Ctrl-C goes to main().
     """
     from azure.core.exceptions import ClientAuthenticationError
     from azure.mgmt.authorization import AuthorizationManagementClient
@@ -74,8 +73,6 @@ def _build_live() -> Dict[str, str]:
         # The role list asks for tokens. Thus a sign-in error or a token
         # error can also come from this call.
         return build_role_taxonomy_template(authz, subscription_id)
-    except signin.SignInCancelled as exc:
-        _stop(str(exc), 130)
     except signin.SignInError as exc:
         _stop(f"Error: {exc}", 1)
     except ClientAuthenticationError as exc:
@@ -84,6 +81,19 @@ def _build_live() -> Dict[str, str]:
 
 
 def main() -> None:
+    """
+    Run the tool. Ctrl-C at each point stops it with one line and exit code
+    130.
+    """
+    try:
+        _run()
+    except KeyboardInterrupt as exc:
+        # A Ctrl-C during the sign-in has its own text (SignInCancelled). A
+        # plain KeyboardInterrupt has no text.
+        _stop(str(exc) or "The run was cancelled.", 130)
+
+
+def _run() -> None:
     """
     Generate the runtime taxonomy file by inspecting permissions of all roles,
     from the subscription (default) or from a JSON export (--from-file).

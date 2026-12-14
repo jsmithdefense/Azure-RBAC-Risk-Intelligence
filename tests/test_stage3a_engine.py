@@ -41,6 +41,11 @@ How the judge reads the contract:
   any module of the arri package calls complete_json. "enrich_report ...
   uses it": enrich_report calls arri.engine.enrich_principal once for each
   principal (the test replaces the module attribute with a spy).
+  Stage 3b (contract R1 and U) moves the model call into
+  engine.enrich_principal_detail, and adds complete_json_with_usage. Thus
+  the test accepts a call in enrich_principal or in enrich_principal_detail,
+  of complete_json or of complete_json_with_usage. The strict stage 3b rule
+  is in tests/test_stage3b_model_run.py.
 """
 
 from __future__ import annotations
@@ -397,14 +402,21 @@ def test_enrich_principal_model_error_raises_llmerror(iso) -> None:
         assert len(fake.requests) == 1
 
 
+# Stage 3b: complete_json_with_usage also makes the model call.
+_MODEL_CALL_NAMES = ("complete_json", "complete_json_with_usage")
+# Stage 3b: the model call is in enrich_principal_detail. Before stage 3b it
+# is in enrich_principal.
+_MODEL_CALL_FUNCTIONS = ("enrich_principal", "enrich_principal_detail")
+
+
 def _calls_complete_json(tree: ast.AST) -> list[ast.Call]:
     return [
         n
         for n in ast.walk(tree)
         if isinstance(n, ast.Call)
         and (
-            (isinstance(n.func, ast.Name) and n.func.id == "complete_json")
-            or (isinstance(n.func, ast.Attribute) and n.func.attr == "complete_json")
+            (isinstance(n.func, ast.Name) and n.func.id in _MODEL_CALL_NAMES)
+            or (isinstance(n.func, ast.Attribute) and n.func.attr in _MODEL_CALL_NAMES)
         )
     ]
 
@@ -424,15 +436,15 @@ def test_enrich_principal_is_only_caller_of_complete_json() -> None:
         allowed: set[int] = set()
         if path.resolve() in engine_files:
             for fn in ast.walk(tree):
-                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name == "enrich_principal":
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in _MODEL_CALL_FUNCTIONS:
                     allowed |= {id(c) for c in _calls_complete_json(fn)}
         for call in _calls_complete_json(tree):
             if id(call) in allowed:
                 inside += 1
             else:
                 bad.append(f"{path.relative_to(pkg)}:{call.lineno}")
-    assert not bad, f"complete_json is called outside engine.enrich_principal: {bad}"
-    assert inside >= 1, "engine.enrich_principal does not call complete_json"
+    assert not bad, f"the model client is called outside {_MODEL_CALL_FUNCTIONS} of the engine: {bad}"
+    assert inside >= 1, f"no function of {_MODEL_CALL_FUNCTIONS} in the engine calls the model client"
 
 
 def test_enrich_report_uses_enrich_principal(iso) -> None:

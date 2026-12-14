@@ -42,17 +42,17 @@ def _build_live() -> Dict[str, str]:
     Enumerate the role definitions of the subscription and classify them.
 
     The Azure imports are here, so the --from-file path does not need them.
+    The sign-in is the sign-in of the CLI: a valid saved sign-in, or one
+    browser sign-in.
     """
-    from azure.identity import DefaultAzureCredential
     from azure.mgmt.authorization import AuthorizationManagementClient
 
     from .rbac_collector import get_subscription_id
+    from .signin import get_credential
 
     subscription_id = get_subscription_id()
 
-    credential = DefaultAzureCredential(
-        exclude_interactive_browser_credential=True
-    )
+    credential = get_credential(interactive=True)
     authz = AuthorizationManagementClient(credential, subscription_id)
 
     return build_role_taxonomy_template(authz, subscription_id)

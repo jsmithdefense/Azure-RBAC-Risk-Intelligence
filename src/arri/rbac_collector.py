@@ -1,13 +1,12 @@
 import os
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from .models import RoleAssignmentRecord
 from .scope_utils import classify_scope
 
-def enumerate_subscriptions(credential: DefaultAzureCredential) -> List[Dict[str, str]]:
+def enumerate_subscriptions(credential: Any) -> List[Dict[str, str]]:
     """
     Enumerate all subscriptions accessible to the credential.
     

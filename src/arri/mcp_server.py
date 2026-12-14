@@ -24,6 +24,10 @@ The files go to ARRI_REPORTS_DIR, or to reports/ in the working directory.
 A report_id names one report file. The engine accepts only the exact report
 id form. Thus a client cannot use it to open a different file.
 
+The server never opens a browser. The tools that read Azure use the sign-in
+that `arri login` saved (see signin.py). With no valid sign-in, they return a
+tool error that tells the user to do `arri login`.
+
 The prompt remediation_plan gives the AI instructions and the data of a
 report to the client's own model. It makes no model call.
 
@@ -51,7 +55,6 @@ from pydantic import Field
 
 from . import engine
 from .analysis_api import explain_role as _explain_role
-from .analysis_api import get_high_risk_principals as _get_high_risk_principals
 from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
 from .config_loader import LLM_CONFIG_ENV, load_llm_defaults, load_risk_config
@@ -277,15 +280,21 @@ async def azure_rbac_get_high_risk(
     """Top N riskiest principals. Read-only."""
     await ctx.info(f"Finding top {limit} riskiest principals")
 
-    principals = await asyncio.to_thread(
-        _get_high_risk_principals,
-        limit,
+    # This is the analysis of azure_rbac_analyze, with no report file. Thus
+    # the two tools always agree on the scores.
+    result = await asyncio.to_thread(
+        _run_analysis,
         _default_subscription_ids(subscription_id),
+        top_n=limit,
         resolve_names=True,
         progress=_progress_reporter(ctx),
     )
 
-    return {"principals": principals}
+    out: dict[str, Any] = {"principals": result["principals"]}
+    # Outside demo mode, tell the client which account the analysis used.
+    if "signed_in_as" in result["summary"]:
+        out["signed_in_as"] = result["summary"]["signed_in_as"]
+    return out
 
 
 @mcp.tool(
@@ -534,7 +543,8 @@ def main() -> None:
             "ARRI MCP server. It speaks MCP over stdio. No tool changes Azure. "
             "Reports go to ARRI_REPORTS_DIR (default: ./reports). "
             "Set ARRI_DEMO=1 to use the demo tenant. Then the tools make no "
-            "Azure call."
+            "Azure call. For a real tenant, sign in first with `arri login`. "
+            "The server never opens a browser."
         ),
     )
     parser.parse_args()

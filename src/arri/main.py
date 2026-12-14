@@ -7,11 +7,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import replace
+from typing import Any, NoReturn
 
 from azure.core.exceptions import ClientAuthenticationError
-from azure.identity import DefaultAzureCredential
 from azure.mgmt.authorization import AuthorizationManagementClient
 
+from . import signin
 from .ai_enrichment import run_ai_enrichment
 from .config_loader import load_risk_config
 from .pdf_report import generate_pdf_report
@@ -93,7 +94,7 @@ def apply_classifications(scored: list, actions: dict, classifications: dict) ->
 
 
 def resolve_principal_name(
-    credential: DefaultAzureCredential,
+    credential: Any,
     principal_id: str,
     principal_type: str,
 ) -> str:
@@ -146,7 +147,7 @@ def resolve_principal_name(
 
 
 def get_group_member_count(
-    credential: DefaultAzureCredential,
+    credential: Any,
     group_id: str,
 ) -> int:
     """
@@ -282,7 +283,7 @@ def print_assigned_role_classifications(
 def analyze_subscription(
     subscription_id: str,
     subscription_name: str,
-    credential: DefaultAzureCredential,
+    credential: Any,
     cfg,
     client_factory=None,
 ) -> tuple[list, dict, dict, dict]:
@@ -315,8 +316,68 @@ def analyze_subscription(
     return records, runtime_taxonomy, runtime_actions, runtime_classifications
 
 
+def _fail(message: str) -> NoReturn:
+    """Print one error message on stderr. Stop with exit code 1."""
+    print(f"\nError: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def _login_command(tenant: str | None) -> None:
+    """Do `arri login`: one browser sign-in. Print who signed in."""
+    try:
+        status = signin.login(tenant)
+    except (signin.SignInError, ValueError) as exc:
+        # ValueError: ARRI_SIGNIN_MAX_AGE has a bad value.
+        _fail(str(exc))
+    print(
+        f"Signed in as {status['username']} (tenant {status['tenant_id']}). "
+        f"The sign-in is valid until {status['expires_at']}."
+    )
+
+
+def _logout_command() -> None:
+    """Do `arri logout`: remove the saved sign-in."""
+    try:
+        removed = signin.logout()
+    except signin.SignInError as exc:
+        _fail(str(exc))
+    print("Signed out." if removed else "Not signed in.")
+
+
+def _sign_in_for_scan() -> Any:
+    """
+    Give the credential for a scan. Print who is signed in.
+
+    A valid saved sign-in opens no browser. Otherwise one browser sign-in
+    occurs. A failure stops the run with one message and exit code 1.
+    """
+    try:
+        if not signin.status()["signed_in"]:
+            print("ARRI opens a browser for the Azure sign-in.")
+        credential = signin.get_credential(interactive=True)
+    except (signin.SignInError, ValueError) as exc:
+        # ValueError: ARRI_SIGNIN_MAX_AGE has a bad value.
+        _fail(str(exc))
+    except ClientAuthenticationError as exc:
+        _fail(f"Azure did not give a token for the sign-in: {exc}")
+
+    print(f"Signed in as {credential.username} (tenant {credential.tenant_id}).")
+    if not credential.saved:
+        print(
+            "Note: encrypted token storage is not available on this machine. "
+            "The sign-in is not saved. It is for this run only."
+        )
+    return credential
+
+
 def _run() -> None:
-    parser = argparse.ArgumentParser(description="ARRI: Azure RBAC Risk Intelligence")
+    parser = argparse.ArgumentParser(
+        description=(
+            "ARRI: Azure RBAC Risk Intelligence. Without a command, ARRI scans "
+            "the subscriptions that you select. It signs in with a browser when "
+            "no valid sign-in is saved."
+        )
+    )
     parser.add_argument(
         "--quiet",
         action="store_true",
@@ -339,15 +400,41 @@ def _run() -> None:
             "action still asks for y."
         ),
     )
+    commands = parser.add_subparsers(dest="command", title="commands", metavar="{login,logout}")
+    login_parser = commands.add_parser(
+        "login",
+        help="Sign in to Azure with a browser and save the sign-in.",
+        description=(
+            "Sign in to Azure with a browser. The token goes into the encrypted "
+            "token cache of the operating system. The sign-in is valid for "
+            f"{signin.MAX_AGE_ENV} (default 12h)."
+        ),
+    )
+    login_parser.add_argument(
+        "--tenant",
+        metavar="TENANT",
+        help="The id or the domain name of the tenant to sign in to. Default: your home tenant.",
+    )
+    commands.add_parser(
+        "logout",
+        help="Remove the saved sign-in.",
+        description="Remove the account from the token cache and delete the saved sign-in.",
+    )
     args = parser.parse_args()
+
+    if args.command == "login":
+        _login_command(args.tenant)
+        return
+    if args.command == "logout":
+        _logout_command()
+        return
 
     # Read the weights first. Thus a bad ARRI_RISK_WEIGHTS file stops the run
     # before the sign-in and before the scan.
     try:
         cfg = load_risk_config()
     except (OSError, ValueError) as exc:
-        print(f"\nError: {exc}", file=sys.stderr)
-        sys.exit(1)
+        _fail(str(exc))
 
     if args.demo:
         # Demo mode: the demo module replaces each Azure part. Thus the run
@@ -361,13 +448,11 @@ def _run() -> None:
         name_lookup = demo.principal_name
         member_lookup = demo.group_member_count
     else:
+        credential = _sign_in_for_scan()
         try:
-            credential = DefaultAzureCredential(exclude_interactive_browser_credential=True)
             available_subs = enumerate_subscriptions(credential)
-        except ClientAuthenticationError:
-            print("\nError: Not authenticated with Azure.")
-            print("Run 'az login' and try again.\n")
-            sys.exit(1)
+        except ClientAuthenticationError as exc:
+            _fail(f"Azure did not accept the sign-in: {exc}")
         client_factory = AuthorizationManagementClient
         name_lookup = resolve_principal_name
         member_lookup = get_group_member_count

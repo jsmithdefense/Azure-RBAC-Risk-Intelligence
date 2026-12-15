@@ -92,7 +92,9 @@ _ASSIGNMENT_KEYS = (
     "subscription_id",
 )
 
-_BUSY_STATES = ("signing_in", "scanning", "explaining")
+# signing_out is the state while sign_out() runs (CR-14 K11). It is busy:
+# no job can start while it holds.
+_BUSY_STATES = ("signing_in", "scanning", "explaining", "signing_out")
 _BUSY_TEXT = "A job is running. Wait for it to end."
 _NO_RESULTS_TEXT = "No results. Run a scan first."
 _UNKNOWN_PRINCIPAL_TEXT = "Unknown principal id."
@@ -730,19 +732,24 @@ class _GuiCore:
         try:
             if self._demo:
                 return _error("Sign-out is not available in demo mode.")
+            # Set the busy state under the same lock as the check. Thus no
+            # job can start while the logout runs, and a second sign_out()
+            # is refused at once (K11).
             with self._lock:
                 if self._job["state"] in _BUSY_STATES:
                     return _error(_BUSY_TEXT)
+                self._job = {"state": "signing_out", "fraction": 0.0, "message": "Signing out.", "error": None}
+            failure: Optional[BaseException] = None
             try:
                 signin.logout()
-                failure: Optional[BaseException] = None
-            except Exception as exc:  # noqa: BLE001  (clear the results also after a failure)
+            except BaseException as exc:  # noqa: BLE001  (clear the results also after a failure)
                 failure = exc
             with self._lock:
-                self._result = None
-                self._sub_ids = None
-                self._planned = {}
-                self._job = {"state": "idle", "fraction": 0.0, "message": "", "error": None}
+                if self._job["state"] == "signing_out":
+                    self._result = None
+                    self._sub_ids = None
+                    self._planned = {}
+                    self._job = {"state": "idle", "fraction": 0.0, "message": "", "error": None}
             if failure is not None:
                 return _error(self._clean(f"ARRI cannot sign out completely: {_text(failure)}"))
             return {"ok": True, "signed_in": False}

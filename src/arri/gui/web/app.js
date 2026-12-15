@@ -29,6 +29,8 @@
   var api = null;
   var started = false;
   var polling = false;
+  // True while sign_out() runs (CR-14 K11). The job buttons stay disabled.
+  var signingOut = false;
   var demo = false;
   var signedIn = false;
   var jobKind = null;
@@ -124,6 +126,7 @@
   }
 
   function setBusy(busy) {
+    busy = busy || signingOut;
     $("sign-in").disabled = busy || demo;
     $("tenant").disabled = busy || demo;
     $("sign-out").disabled = busy;
@@ -194,8 +197,17 @@
   // Sign out (CR-14 K4). The API clears the results. The page then shows the
   // start screen of a user who is not signed in.
   function onSignOut() {
+    if (signingOut) {
+      return;
+    }
     hideError();
+    // Disable the job buttons and Sign out until the call returns (K11).
+    signingOut = true;
+    setBusy(true);
     call(api.sign_out()).then(function (res) {
+      signingOut = false;
+      setBusy(polling);
+      updateSubCount();
       if (res.ok) {
         clearScanScreens();
         refreshStatus();
@@ -240,7 +252,7 @@
     $("sub-count").textContent = checked + " of " + boxes.length + " selected";
     $("check-all").checked = boxes.length > 0 && checked === boxes.length;
     $("check-all").indeterminate = checked > 0 && checked < boxes.length;
-    $("scan").disabled = polling || checked === 0;
+    $("scan").disabled = polling || signingOut || checked === 0;
   }
 
   function loadSubscriptions() {

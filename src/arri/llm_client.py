@@ -46,7 +46,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from .config_loader import LLM_CONFIG_ENV
+from .config_loader import LLM_CONFIG_ENV, load_user_llm_settings
 
 # These host names are on your machine. An IP literal is examined with
 # ipaddress, not with this set. The tool uses these rules only to tell the user
@@ -185,6 +185,8 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
     the model run tool. One of these must be true:
     - LLM_BASE_URL is set and is not empty.
     - ARRI_LLM_CONFIG names a file, and that file has a base_url.
+    - ARRI_LLM_CONFIG is not set, and the user model settings file
+      (<state dir>/llm.json, which the GUI writes) has a base_url.
     A base_url in the packaged config/llm.json does not count. The packaged
     file gives no endpoint.
     """
@@ -193,7 +195,14 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
         return from_env
     if str(env.get(LLM_CONFIG_ENV) or "").strip():
         return str(file_defaults.get("base_url") or "").strip()
-    return ""
+    try:
+        user_url = load_user_llm_settings().get("base_url")
+    except (OSError, ValueError):
+        # load_llm_defaults reads the same file and gives this error first.
+        return ""
+    if not isinstance(user_url, str):
+        return ""
+    return user_url.strip()
 
 
 def missing_settings(file_defaults: dict[str, Any], env: dict[str, str]) -> list[str]:

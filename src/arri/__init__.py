@@ -6,4 +6,4 @@ permissions, and ranks the principals by risk. The commands are `arri` (the
 CLI) and `arri-mcp` (the MCP server).
 """
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"

@@ -1,6 +1,6 @@
 # ARRI: Azure RBAC Risk Intelligence
 
-Status: early release (v0.1.1). Not stable. See [What is validated](#what-is-validated).
+Status: early release (v0.2.0). Not stable. See [What is validated](#what-is-validated).
 
 ARRI reads the role assignments of your Azure subscriptions. It puts each assigned role in a risk class by its permissions, and it ranks the principals (users, groups, service principals and managed identities) by severity, then by score. The result is one ranked list of who holds risky access across the subscriptions that you select. Where Microsoft documents the rule for a class, the report gives the Microsoft Learn page.
 

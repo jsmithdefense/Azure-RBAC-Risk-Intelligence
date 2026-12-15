@@ -367,9 +367,13 @@ class _GuiCore:
         with self._lock:
             state = self._job["state"]
         if isinstance(exc, signin.EncryptedStorageError):
+            text = _text(exc)
             reason = str(getattr(exc, "reason", "") or "").strip()
-            cause = f" The cause: {reason}" if reason else ""
-            return f"{_text(exc)}{cause} {_STORE_TEXT}"
+            # The text of signin.EncryptedStorageError usually names the
+            # cause already. Add the cause only when the text does not hold
+            # it (G8).
+            cause = f" The cause: {reason}" if reason and reason not in text else ""
+            return f"{text}{cause} {_STORE_TEXT}"
         if state == "signing_in":
             if isinstance(exc, signin.SignInError):
                 return f"{_text(exc)} You can also sign in with `arri login` in a terminal."

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!--
+    Content Security Policy of the ARRI page.
+    'unsafe-eval' is in script-src only because pywebview 6.2.1 builds its
+    JS bridge with new Function (webview/js/api.js). Remove 'unsafe-eval'
+    when ARRI moves to pywebview 7.
+    The page loads only its own files. It has no inline script, no inline
+    style and no inline event handler.
+  -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARRI</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-name">ARRI</span>
+      <span class="brand-sub">Azure RBAC Risk Intelligence</span>
+    </div>
+    <div class="header-right">
+      <span id="demo-banner" class="demo-banner" hidden>Demo tenant, no Azure call</span>
+      <span id="who" class="who">Connecting</span>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <div id="error" class="alert" role="alert" hidden>
+      <span id="error-text" class="alert-text"></span>
+      <button id="error-close" type="button" class="link-button">Close</button>
+    </div>
+
+    <!-- Screen 1: start. Who is signed in, and the Sign in button. -->
+    <section id="start" class="card" hidden>
+      <h2>Sign-in</h2>
+      <p id="start-text" class="muted">ARRI reads the role assignments with your Azure sign-in.</p>
+      <div class="actions">
+        <button id="sign-in" type="button" class="primary">Sign in</button>
+      </div>
+      <p class="hint">Sign in opens your browser. If you close the browser without a sign-in, ARRI waits up to 300 s and then shows an error. Sign out: run <code>arri logout</code> in a terminal.</p>
+    </section>
+
+    <!-- Screen 2: the subscriptions, with check boxes, and the Scan button. -->
+    <section id="subs" class="card" hidden>
+      <div class="card-head">
+        <h2>Subscriptions</h2>
+        <label class="check-all"><input id="check-all" type="checkbox" checked> All</label>
+      </div>
+      <ul id="sub-list" class="sub-list"></ul>
+      <p id="sub-empty" class="muted" hidden>No subscriptions are visible to this sign-in.</p>
+      <div class="actions">
+        <button id="scan" type="button" class="primary">Scan</button>
+        <button id="refresh-subs" type="button">Reload list</button>
+        <span id="sub-count" class="muted"></span>
+      </div>
+    </section>
+
+    <!-- Screen 3: the progress of the sign-in or the scan. -->
+    <section id="progress" class="card" hidden>
+      <h2 id="progress-title">Scan</h2>
+      <progress id="progress-bar" class="progress-bar" max="1" value="0"></progress>
+      <p id="progress-message" class="muted"></p>
+    </section>
+
+    <!-- Screen 4: the results. -->
+    <section id="results" hidden>
+      <div class="tiles">
+        <div class="tile"><span id="sum-subs" class="tile-value">0</span><span class="tile-label">Subscriptions</span></div>
+        <div class="tile"><span id="sum-assignments" class="tile-value">0</span><span class="tile-label">Role assignments</span></div>
+        <div class="tile"><span id="sum-roles" class="tile-value">0</span><span class="tile-label">Unique roles</span></div>
+        <div class="tile"><span id="sum-principals" class="tile-value">0</span><span class="tile-label">Principals with risk</span></div>
+      </div>
+      <p id="scoring-basis" class="scoring"></p>
+
+      <div class="card">
+        <h2>Subscription ranking</h2>
+        <table class="data">
+          <thead>
+            <tr><th class="num">Rank</th><th>Subscription</th><th class="num">Risk score</th><th class="num">Assignments</th><th class="num">Principals</th></tr>
+          </thead>
+          <tbody id="ranking-body"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Top 10 principals</h2>
+          <div class="actions">
+            <button id="export" type="button">Export PDF</button>
+          </div>
+        </div>
+        <p class="muted small">ARRI order: severity first, then score. Select a principal to see its assignments.</p>
+        <table class="data">
+          <thead>
+            <tr><th>Name</th><th>Type</th><th>Severity</th><th class="num">Score</th><th class="num">Assignments</th><th>Riskiest role</th></tr>
+          </thead>
+          <tbody id="principal-body"></tbody>
+        </table>
+        <p id="export-status" class="muted small" hidden></p>
+      </div>
+
+      <!-- Screen 5: the detail of one principal. -->
+      <section id="detail" class="card detail" hidden>
+        <div class="card-head">
+          <div>
+            <h2 id="detail-name"></h2>
+            <p id="detail-meta" class="muted small"></p>
+          </div>
+          <button id="detail-close" type="button">Close</button>
+        </div>
+        <table class="data">
+          <thead>
+            <tr><th>Severity</th><th class="num">Score</th><th>Role</th><th>Class</th><th>Action that decided the class</th><th>Scope</th><th>Subscription</th><th>Microsoft Learn source</th></tr>
+          </thead>
+          <tbody id="detail-body"></tbody>
+        </table>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

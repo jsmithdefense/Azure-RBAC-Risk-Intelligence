@@ -180,7 +180,8 @@ Z3E_PLAN = {
     # is true (_assert_plan_shape).
     "sends_key": bool,
 }
-Z4D_AI = {"summary": str, "actions": list, "model": str}
+# CR-15 (I4) removes the key "actions": the GUI gives the insight only.
+Z4D_AI = {"summary": str, "model": str}
 OVERRIDE_NAMES = {"LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "ARRI_LLM_CONFIG"}
 
 
@@ -1759,7 +1760,8 @@ def test_z3e_explain_plan_matches_engine_plan(ex, monkeypatch, url) -> None:
     _assert_plan_shape(result, "explain_plan()")
     assert calls, "explain_plan() does not use engine.enrichment_plan"
     cfg = _expected_cfg()
-    want = real_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], cfg)
+    # CR-15 (I4): the GUI plan is the plan of the insight mode.
+    want = real_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], cfg, mode="insight")
     assert result["endpoint"] == cfg.describe_endpoint() == want["endpoint"], result["endpoint"]
     assert result["is_local"] is want["is_local"], result
     assert result["data_leaves_machine"] is want["data_leaves_machine"], result
@@ -1778,7 +1780,8 @@ def test_z3e_estimated_cost_with_a_price(ex) -> None:
     api = _demo_api(ex)
     result = api.explain_plan(DEMO_OWNER)
     _assert_ok(result, "explain_plan()")
-    want = engine.enrichment_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], _expected_cfg())
+    # CR-15 (I4): the GUI plan is the plan of the insight mode.
+    want = engine.enrichment_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], _expected_cfg(), mode="insight")
     assert isinstance(result["estimated_cost_usd"], float), result
     assert math.isclose(result["estimated_cost_usd"], want["estimated_cost_usd"]), (result, want)
 
@@ -2196,10 +2199,15 @@ def test_z4c_result_is_saved_in_the_report_file(ex) -> None:
     report = ex.report()
     owner = next(p for p in report["principals"] if p["id"] == DEMO_OWNER)
     payload = ex.model.calls[-1]["payload"]
-    assert owner.get("capability_summary") == js.expected_summary_text(payload), "the summary is not in the report"
+    # CR-15 (I3, I4): the GUI saves the insight text and no actions. The
+    # fake reply has no if_compromised, thus the text has the fixed line.
+    summary = owner.get("capability_summary") or ""
     reply = js.model_reply(payload)
-    want_actions = engine.sanitize_remediation_actions(reply["remediation_actions"], owner["type"])
-    assert owner.get("remediation_actions") == want_actions, "the actions are not in the report"
+    for bullet in [b.strip() for b in reply["capability_summary"] if b.strip()]:
+        assert f"- {bullet}" in summary, f"the summary is not in the report: {summary!r}"
+    assert "If Compromised:\n" in summary and "- No if-compromised analysis was returned." in summary, summary
+    assert "Recommended Actions:" not in summary, "the GUI saved the recommended actions"
+    assert owner.get("remediation_actions") == [], "the GUI saved remediation actions (CR-15 I3)"
     assert owner.get("ai_model") == MODEL, f"ai_model: {owner.get('ai_model')!r}"
     others = [p for p in report["principals"] if p["id"] != DEMO_OWNER]
     assert all(not p.get("capability_summary") for p in others), "explain changed other principals"
@@ -2231,16 +2239,19 @@ def test_z4d_principal_ai_is_null_before_and_set_after(ex) -> None:
     _assert_shape(after["ai"], Z4D_AI, "principal() ai")
     owner = next(p for p in ex.report()["principals"] if p["id"] == DEMO_OWNER)
     assert after["ai"]["summary"] == owner["capability_summary"], "ai.summary is not the saved summary"
-    assert after["ai"]["actions"] == owner["remediation_actions"], "ai.actions are not the saved actions"
     assert after["ai"]["model"] == MODEL
     assert api.principal(DEMO_STACKER).get("ai") is None, "a principal that was not explained has ai"
 
 
 def test_z4d_ai_actions_are_sanitized_for_a_service_principal(ex) -> None:
-    ex.use_env_endpoint()
-    api = _demo_api(ex)
-    assert _explain(api, DEMO_CI)["state"] == "done"
-    actions = api.principal(DEMO_CI)["ai"]["actions"]
+    # CR-15 (I4, I7): the GUI gives no actions. The CLI and MCP mode of the
+    # engine still sanitize the actions of a service principal.
+    report = _demo_report(ex)
+    cfg = llm_client.LLMConfig(base_url=LOCAL_URL, model=MODEL)
+    out = engine.enrich_report(report, [DEMO_CI], cfg)
+    assert out["enriched"] == [DEMO_CI], out
+    entry = next(p for p in engine.load_report(report)["principals"] if p["id"] == DEMO_CI)
+    actions = entry["remediation_actions"]
     kinds = [a.get("action_type") for a in actions]
     assert "convert_to_pim_eligible" not in kinds, f"a service principal got PIM advice: {kinds}"
     assert "manual_review_required" in kinds, kinds
@@ -2364,7 +2375,8 @@ def test_z5_screen_texts() -> None:
     for label in ("Explain", "AI model settings", "A key is saved", "Key from the environment", "No key",
                   "Clear key", "Save", "Microsoft Learn"):
         assert label in text, f"the page has no {label!r}"
-    assert re.search(r"(?i)no price known", text), "the confirm step has no 'no price known'"
+    # CR-16 (W8): the confirm panel says "no cost estimate" for no price.
+    assert re.search(r"(?i)no cost estimate", text), "the confirm step has no 'no cost estimate'"
 
 
 def test_z5_page_calls_the_new_methods() -> None:
@@ -2383,6 +2395,10 @@ def test_z5d_fake_api_has_the_seven_methods_and_keys() -> None:
     for shape in (Z3A_SETTINGS, Z3E_PLAN, Z4D_AI):
         for key in shape:
             assert re.search(rf"\b{key}\s*:", text), f"fake_api.js has no key {key}"
+    # CR-15 (I4): the AI result of the fake has no key actions.
+    fake_ai = re.search(r"function fakeAi\(p\) \{(.*?)\n  \}", text, re.S)
+    assert fake_ai and not re.search(r"\bactions\s*:", fake_ai.group(1)), "fake_api.js fakeAi() still gives actions"
+    assert "If Compromised:" in fake_ai.group(1), "fake_api.js fakeAi() gives no insight text"
     for key in ("explained", "ai"):
         assert re.search(rf"\b{key}\s*:", text), f"fake_api.js has no key {key}"
     assert '"explaining"' in text, "fake_api.js has no explaining state"

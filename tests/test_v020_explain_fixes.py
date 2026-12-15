@@ -813,7 +813,7 @@ def _assert_no_key_in_pdf(texts: list[str], pdf_bytes: bytes, label: str) -> Non
     assert E17_KEY.encode() not in decoded, f"the PDF bytes hold the API key ({label})"
 
 
-def _assert_no_key_in_report(report_path: Path, pid: str, label: str) -> dict:
+def _assert_no_key_in_report(report_path: Path, pid: str, label: str, actions_count: int = 3) -> dict:
     text = report_path.read_text(encoding="utf-8")
     assert E17_KEY not in text, f"the saved report JSON holds the API key ({label})"
     entry = next(p for p in json.loads(text)["principals"] if p["id"] == pid)
@@ -821,8 +821,9 @@ def _assert_no_key_in_report(report_path: Path, pid: str, label: str) -> dict:
         f"the summary lost the other model text ({label}): {entry.get('capability_summary')!r}"
     )
     actions = entry.get("remediation_actions")
-    assert isinstance(actions, list) and len(actions) == 3, f"the remediation actions changed in number ({label}): {actions!r}"
-    assert E17_MARKER in json.dumps(actions), f"the remediation actions lost the other model text ({label})"
+    assert isinstance(actions, list) and len(actions) == actions_count, f"the remediation actions changed in number ({label}): {actions!r}"
+    if actions_count:
+        assert E17_MARKER in json.dumps(actions), f"the remediation actions lost the other model text ({label})"
     return entry
 
 
@@ -867,7 +868,8 @@ def test_e17_gui_explain_leaves_no_key_in_the_report_or_the_pdf(ex, monkeypatch,
     end = _explain(api, DEMO_OWNER, True)
     assert end["state"] == "done", end
     assert model.calls and model.calls[-1]["cfg"].api_key == E17_KEY, "judge: the explain job did not use the key"
-    _assert_no_key_in_report(ex.report_path(), DEMO_OWNER, f"GUI, key from the {route}")
+    # CR-15 (I3, I4): the GUI saves the insight and no actions.
+    _assert_no_key_in_report(ex.report_path(), DEMO_OWNER, f"GUI, key from the {route}", actions_count=0)
     assert E17_KEY not in _dump(api.principal(DEMO_OWNER)), "principal() holds the API key"
 
     captured: list[str] = []

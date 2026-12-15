@@ -21,7 +21,8 @@ These are the design rules:
 5. No method takes a file path, a URL or code from the page. export_pdf()
    gets the target path from the native save dialog on the Python side.
 6. No value holds the tenant ID. The data goes through fixed lists of keys,
-   and error texts are cleaned of the known tenant ID.
+   and each string of results(), principal() and the error texts is cleaned
+   of the known tenant ID.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from __future__ import annotations
 import copy
 import math
 import os
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -247,13 +249,15 @@ class GuiApi:
                 result = self._result
             if result is None:
                 return _error(_NO_RESULTS_TEXT)
-            return {
-                "ok": True,
-                "summary": copy.deepcopy(result["summary"]),
-                "subscription_risk_ranking": copy.deepcopy(result["ranking"]),
-                "scoring_basis": result["scoring_basis"],
-                "principals": [_pick(p, _PRINCIPAL_KEYS) for p in result["principals"]],
-            }
+            return self._clean_value(
+                {
+                    "ok": True,
+                    "summary": copy.deepcopy(result["summary"]),
+                    "subscription_risk_ranking": copy.deepcopy(result["ranking"]),
+                    "scoring_basis": result["scoring_basis"],
+                    "principals": [_pick(p, _PRINCIPAL_KEYS) for p in result["principals"]],
+                }
+            )
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(_text(exc)))
 
@@ -269,7 +273,9 @@ class GuiApi:
             for item in result["principals"]:
                 if item["principal_id"] == principal_id:
                     detail = copy.deepcopy(item)
-                    return {"ok": True, "principal": detail, "assignments": copy.deepcopy(detail["assignments"])}
+                    return self._clean_value(
+                        {"ok": True, "principal": detail, "assignments": copy.deepcopy(detail["assignments"])}
+                    )
             return _error("Unknown principal id.")
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(_text(exc)))
@@ -394,6 +400,14 @@ class GuiApi:
                         "error": None,
                     }
 
+        if not self._demo:
+            # Get the tenant ID from the sign-in state. The scan result can
+            # hold it in each text (for example the scope of the root
+            # management group), and results() and principal() remove it.
+            try:
+                self._remember_tenant(signin.status())
+            except Exception:  # noqa: BLE001  (the scan can run without it)
+                pass
         result = analysis_api.run_analysis(ids, save_report=True, progress=on_progress)
         view = self._make_view(result)
         with self._lock:
@@ -451,8 +465,23 @@ class GuiApi:
             self._tenant_ids.add(value.strip())
 
     def _clean(self, text: str) -> str:
-        """Remove each known tenant ID from a text for the page."""
+        """Remove each known tenant ID from a text for the page. Case is not important."""
         for tenant in list(self._tenant_ids):
-            text = text.replace(tenant, "(tenant)")
-            text = text.replace(tenant.lower(), "(tenant)")
+            text = re.sub(re.escape(tenant), "(tenant)", text, flags=re.IGNORECASE)
         return text
+
+    def _clean_value(self, value: Any) -> Any:
+        """
+        Remove each known tenant ID from each string in a value (G5).
+
+        The fixed lists of keys do not stop a tenant ID in a value. An
+        example is the scope of the root management group: the name of that
+        group is the tenant ID. Thus each string goes through _clean().
+        """
+        if isinstance(value, str):
+            return self._clean(value)
+        if isinstance(value, dict):
+            return {key: self._clean_value(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._clean_value(item) for item in value]
+        return value

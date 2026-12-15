@@ -518,17 +518,28 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _open_no_redirect(request: urllib.request.Request, timeout: float) -> Any:
+def _open_no_redirect(request: urllib.request.Request, timeout: float, local: bool) -> Any:
     """
     Open the request with an opener that follows no redirect.
 
     The opener is a new object for each request. It is not installed as
     the global opener. Thus urllib.request.urlopen in other modules does
-    not change. The opener has the standard handlers of urllib, also the
-    proxy handler, with one change: _NoRedirectHandler replaces the
-    redirect handler.
+    not change. The opener has the standard handlers of urllib, with these
+    changes:
+    - _NoRedirectHandler replaces the redirect handler. This applies to a
+      local and to a remote endpoint.
+    - For a local endpoint (local is True), ProxyHandler({}) replaces the
+      standard proxy handler. The opener then uses no proxy. It reads no
+      proxy variable and no proxy setting of the system. It connects
+      directly to the host of the endpoint.
+    - For a remote endpoint, the opener keeps the standard proxy handler.
+      urllib then obeys the proxy variables, no_proxy, and on macOS and
+      Windows the proxy settings of the system.
     """
-    return urllib.request.build_opener(_NoRedirectHandler()).open(request, timeout=timeout)
+    handlers: list[urllib.request.BaseHandler] = [_NoRedirectHandler()]
+    if local:
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
 
 def _redirect_error(url: str, exc: urllib.error.HTTPError) -> LLMError:
@@ -566,6 +577,7 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
 
     The reply is not examined here. _extract_message_text does that. A
     redirect answer is an error. ARRI makes no request to the new address.
+    For a local endpoint (cfg.is_local), the request uses no proxy.
     """
     url = f"{cfg.base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
@@ -580,7 +592,7 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
     )
 
     try:
-        with _open_no_redirect(request, cfg.timeout_seconds) as response:
+        with _open_no_redirect(request, cfg.timeout_seconds, cfg.is_local) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
         if 300 <= exc.code < 400:

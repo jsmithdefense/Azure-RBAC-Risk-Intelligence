@@ -1438,6 +1438,226 @@ def test_y2i_constructor_signature() -> None:
 
 
 # ===========================================================================
+# Lead ruling G2: results() and principal() never contain the tenant ID
+# ===========================================================================
+
+
+def _tenant_result(report_path: Path | None) -> dict:
+    """A run_analysis result with the tenant ID in signed_in_as and in other fields."""
+    result = _fake_result(report_path)
+    result["summary"]["signed_in_as"] = {"username": "judge-user@example.test", "tenant_id": TENANT}
+    result["summary"]["tenant_id"] = TENANT
+    result["tenant"] = {"id": TENANT}
+    for principal in result["principals"]:
+        principal["tenant_id"] = TENANT
+        for assignment in principal["assignments"]:
+            assignment["tenant_id"] = TENANT
+    result["role_classifications"] = [{"role_name": "Judge Alpha Role", "tenant_id": TENANT}]
+    return result
+
+
+def test_g2_results_never_contain_tenant_id(ctx) -> None:
+    ctx.use_status(FakeStatus(signed_in=True))
+    api = ctx.api()
+    end = _scan_with(ctx, api, FakeRun(_tenant_result(ctx.report_file())))
+    assert end["state"] == "done", end
+    assert TENANT not in _dump(end), f"progress() gives the tenant id: {end!r}"
+    result = api.results()
+    _assert_ok(result, "results()")
+    assert TENANT not in _dump(result), f"results() gives the tenant id: {result!r}"
+
+
+@pytest.mark.parametrize("pid", [P_A, P_B, P_C])
+def test_g2_principal_never_contains_tenant_id(ctx, pid) -> None:
+    ctx.use_status(FakeStatus(signed_in=True))
+    api = ctx.api()
+    assert _scan_with(ctx, api, FakeRun(_tenant_result(ctx.report_file())))["state"] == "done"
+    result = api.principal(pid)
+    _assert_ok(result, f"principal({pid})")
+    assert TENANT not in _dump(result), f"principal({pid}) gives the tenant id: {result!r}"
+
+
+# ===========================================================================
+# Lead ruling G3: the success shapes of tests/gui/fake_api.js are the contract
+# ===========================================================================
+
+_NUM = (int, float)
+_STR_OR_NONE = (str, type(None))
+
+G3_STATUS = {"ok": bool, "signed_in": bool, "username": _STR_OR_NONE, "signed_in_at": _STR_OR_NONE, "demo": bool}
+G3_SUBSCRIPTION = {"id": str, "name": str, "state": str}
+G3_PROGRESS = {"ok": bool, "state": str, "fraction": _NUM, "message": str}
+G3_SUMMARY = {
+    "subscriptions_analyzed": int,
+    "total_assignments": int,
+    "unique_roles_assigned": int,
+    "principals_found": int,
+    "ai_enrichment": bool,
+}
+G3_RANKING = {"id": str, "name": str, "total_score": _NUM, "assignment_count": int, "principal_count": int}
+G3_RESULT_PRINCIPAL = {
+    "principal_id": str,
+    "display_name": str,
+    "principal_type": str,
+    "severity": str,
+    "cumulative_score": _NUM,
+    "assignment_count": int,
+    "riskiest_role": str,
+    "group_member_count": (int, type(None)),
+}
+G3_ASSIGNMENT = {
+    "role_name": str,
+    "classification": str,
+    "score": _NUM,
+    "severity": str,
+    "triggering_action": _STR_OR_NONE,
+    "basis": _STR_OR_NONE,
+    "source": _STR_OR_NONE,
+    "classification_source": _STR_OR_NONE,
+    "scope": str,
+    "scope_type": str,
+    "scope_display_name": str,
+    "subscription_id": str,
+}
+G3_DETAIL_PRINCIPAL = {
+    **{k: v for k, v in G3_RESULT_PRINCIPAL.items()},
+    "assignments": list,
+}
+
+
+def _assert_shape(value, shape: dict, label: str) -> None:
+    assert isinstance(value, dict), f"{label}: not a dict: {value!r}"
+    assert set(value) == set(shape), (
+        f"{label}: keys {sorted(value)}; the fake_api.js shape has {sorted(shape)}"
+    )
+    for key, types_ in shape.items():
+        got = value[key]
+        ok = isinstance(got, types_) and not (types_ in (_NUM, int) and isinstance(got, bool))
+        assert ok, f"{label}: {key} = {got!r} is not {types_}"
+
+
+def test_g3_status_shape_demo(ctx) -> None:
+    api = ctx.api(demo=True)
+    result = api.status()
+    _assert_shape(result, G3_STATUS, "status()")
+    assert result["ok"] is True and result["demo"] is True
+
+
+def test_g3_status_shape_signed_in(ctx) -> None:
+    ctx.use_status(FakeStatus(signed_in=True))
+    result = ctx.api().status()
+    _assert_shape(result, G3_STATUS, "status()")
+    assert result["ok"] is True and result["demo"] is False
+
+
+def test_g3_list_subscriptions_shape_demo(ctx) -> None:
+    result = ctx.api(demo=True).list_subscriptions()
+    _assert_shape(result, {"ok": bool, "subscriptions": list}, "list_subscriptions()")
+    assert result["ok"] is True
+    assert result["subscriptions"], "no demo subscriptions"
+    for item in result["subscriptions"]:
+        _assert_shape(item, G3_SUBSCRIPTION, "list_subscriptions() item")
+
+
+def test_g3_start_scan_and_progress_shapes_demo(ctx) -> None:
+    api = ctx.api(demo=True)
+    idle = api.progress()
+    _assert_shape(idle, G3_PROGRESS, "progress() idle")
+    subs = api.list_subscriptions()["subscriptions"]
+    started = api.start_scan([s["id"] for s in subs])
+    assert started == {"ok": True}, f"start_scan() gave {started!r}; the fake_api.js shape is {{'ok': True}}"
+    end = _wait(api)
+    assert end["state"] == "done", end
+    _assert_shape(end, G3_PROGRESS, "progress() done")
+    assert end["ok"] is True
+
+
+def test_g3_progress_shape_error(ctx) -> None:
+    api = ctx.api()
+    end = _scan_with(ctx, api, FakeRun(exc=RuntimeError("judge scan failure")))
+    assert end["state"] == "error", end
+    _assert_shape(end, {**G3_PROGRESS, "error": str}, "progress() error")
+
+
+def test_g3_sign_in_shape(ctx) -> None:
+    status = FakeStatus(signed_in=False)
+    ctx.use_status(status)
+    ctx.use_login(FakeLogin(status))
+    api = ctx.api()
+    result = api.sign_in()
+    assert result == {"ok": True}, f"sign_in() gave {result!r}; the fake_api.js shape is {{'ok': True}}"
+    assert _wait(api)["state"] == "done"
+
+
+def test_g3_results_shape_demo(ctx) -> None:
+    api = ctx.api(demo=True)
+    _demo_scan(api)
+    result = api.results()
+    _assert_shape(
+        result,
+        {"ok": bool, "summary": dict, "subscription_risk_ranking": list, "scoring_basis": str, "principals": list},
+        "results()",
+    )
+    assert result["ok"] is True
+    _assert_shape(result["summary"], G3_SUMMARY, "results() summary")
+    assert result["subscription_risk_ranking"] and result["principals"]
+    for item in result["subscription_risk_ranking"]:
+        _assert_shape(item, G3_RANKING, "results() ranking item")
+    for item in result["principals"]:
+        _assert_shape(item, G3_RESULT_PRINCIPAL, "results() principal item")
+    assert "judgment" in result["scoring_basis"].lower(), result["scoring_basis"]
+
+
+def test_g3_principal_shape_demo(ctx) -> None:
+    api = ctx.api(demo=True)
+    _demo_scan(api)
+    result = api.principal(DEMO_OWNER)
+    _assert_shape(result, {"ok": bool, "principal": dict, "assignments": list}, "principal()")
+    assert result["ok"] is True
+    _assert_shape(result["principal"], G3_DETAIL_PRINCIPAL, "principal() principal")
+    assert result["principal"]["principal_id"] == DEMO_OWNER
+    assert result["assignments"], "demo-owner has no assignments"
+    for item in result["assignments"]:
+        _assert_shape(item, G3_ASSIGNMENT, "principal() assignment")
+    for item in result["principal"]["assignments"]:
+        _assert_shape(item, G3_ASSIGNMENT, "principal() principal.assignments item")
+
+
+def test_g3_export_pdf_shape_demo(ctx) -> None:
+    target = ctx.tmp / "export" / "shape.pdf"
+    target.parent.mkdir()
+    api = ctx.api(demo=True, save_dialog=lambda name: str(target))
+    _demo_scan(api)
+    result = api.export_pdf()
+    _assert_shape(result, {"ok": bool, "path": str}, "export_pdf()")
+    assert result["ok"] is True
+    assert Path(result["path"]).resolve() == target.resolve(), result
+    assert target.read_bytes()[:5] == b"%PDF-"
+
+
+def test_g3_fake_api_uses_the_same_keys() -> None:
+    """The fake is the contract. This test keeps the Python shapes and the fake in step."""
+    text = _FAKE_JS.read_text(encoding="utf-8")
+    for keys in (G3_STATUS, G3_PROGRESS, G3_RESULT_PRINCIPAL):
+        for key in keys:
+            assert re.search(rf"\b{key}\s*:", text), f"fake_api.js has no key {key}"
+    for key in ("subscriptions", "summary", "subscription_risk_ranking", "scoring_basis", "principals", "assignments", "path"):
+        assert re.search(rf"\b{key}\s*:", text), f"fake_api.js has no key {key}"
+    data = json.loads(re.search(r"var DATA = (\{.*?\n  \});", text, re.S).group(1))
+    for item in data["subscriptions"]:
+        assert set(item) == set(G3_SUBSCRIPTION)
+    assert set(data["summary"]) == set(G3_SUMMARY)
+    for item in data["subscription_risk_ranking"]:
+        assert set(item) == set(G3_RANKING)
+    for principal in data["principals"]:
+        assert set(principal) == set(G3_DETAIL_PRINCIPAL)
+        for assignment in principal["assignments"]:
+            assert set(assignment) == set(G3_ASSIGNMENT)
+    # Make the lead rule visible in a failing run: the GUI package must exist.
+    _gui_api_module()
+
+
+# ===========================================================================
 # Y3. Threads
 # ===========================================================================
 

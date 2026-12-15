@@ -13,8 +13,9 @@
  *   ?cancel=export export_pdf() gives the cancel error.
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
- * The contract does not fix the success shapes. If the real GuiApi gives
- * other keys, change this file to agree with it.
+ * Lead ruling G3 (CR-12): these success shapes are the contract. The real
+ * GuiApi must give the same keys (see tests/gui/README.md). Only the judge
+ * changes this file.
  */
 (function () {
   "use strict";

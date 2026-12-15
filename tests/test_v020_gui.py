@@ -33,7 +33,8 @@ How the judge reads the contract (assumptions where the contract is silent):
 - Y2i: the test finds the public functions the same way as pywebview 6.2.1
   (webview/util.py, get_functions): each public method, and each method of
   a public non-callable object or class. Only the API methods may be there:
-  the eight of Y2 and, since CR-13 Z3h, the seven of Z3 (15 in all).
+  the eight of Y2, since CR-13 Z3h the seven of Z3, and since CR-14 K10a
+  list_models and sign_out (17 in all).
 - CR-13 Z4d: each results() principal item also has "explained" (bool), and
   principal() also has "ai" (an object or null) at the top level.
 - Y4b and Y4f: no "scheme://" URL at all in the web files, except to a
@@ -101,7 +102,8 @@ CR12_METHODS = {
     "export_pdf",
 }
 # CR-13 Z3h changes Y2i: the page can call the eight CR-12 methods and these
-# seven (15 in all). G6 holds for all 15.
+# seven (15 in all). CR-14 K10a adds list_models and sign_out (17 in all).
+# G6 holds for all 17.
 CR13_METHODS = {
     "model_settings",
     "save_model_settings",
@@ -111,7 +113,8 @@ CR13_METHODS = {
     "explain",
     "open_source",
 }
-API_METHODS = CR12_METHODS | CR13_METHODS
+CR14_METHODS = {"list_models", "sign_out"}
+API_METHODS = CR12_METHODS | CR13_METHODS | CR14_METHODS
 STATES = {"idle", "signing_in", "scanning", "done", "error"}
 
 # Placeholder IDs only (the demo form).
@@ -1422,7 +1425,8 @@ def test_y2i_method_parameters() -> None:
     GuiApi = _gui_api_module().GuiApi
     expected = {
         "status": 0,
-        "sign_in": 0,
+        # CR-14 K5a: sign_in(tenant=None).
+        "sign_in": 1,
         "list_subscriptions": 0,
         "start_scan": 1,
         "progress": 0,
@@ -1440,7 +1444,7 @@ def test_y2i_method_parameters() -> None:
             f"{name} takes *args or **kwargs"
         )
         assert len(params) == count, f"{name} takes {[p.name for p in params]}, expected {count} parameter(s)"
-    for name in ("start_scan", "principal"):
+    for name in ("start_scan", "principal", "sign_in"):
         param = list(inspect.signature(getattr(GuiApi, name)).parameters)[1]
         assert not re.search(r"path|file|url|code|script|dir", param, re.I), f"{name}({param}) takes a path, URL or code"
 
@@ -1856,7 +1860,7 @@ def test_g6_js_api_has_no_reachable_state(ctx, fake_webview) -> None:
     after = _g6_reachable(lookup, js_api)
     assert _exposed_functions(js_api) == API_METHODS, sorted(_exposed_functions(js_api))
     assert not before and not after, (
-        "the pywebview 6.2.1 call path finds callables beyond the 15 methods of Z3h: "
+        "the pywebview 6.2.1 call path finds callables beyond the 17 methods of Z3h and K10a: "
         f"before the scan {before[:15]}, after the scan {after[:15]}"
     )
 

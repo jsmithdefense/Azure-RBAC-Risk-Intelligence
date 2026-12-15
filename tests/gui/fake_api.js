@@ -15,11 +15,17 @@
  *   ?model=remote  a remote AI endpoint at the start (CR-13).
  *   ?key=env       the API key comes from the environment (CR-13).
  *   ?fail=explain  the explain job ends in the error state (CR-13).
+ *   ?key=other     the saved key is for an other endpoint (CR-14, K3e).
+ *   ?fail=models   list_models() gives an error (CR-14, K2e).
+ *   ?fail=signout  sign_out() gives an error (CR-14, K4d).
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
  * Lead ruling G3 (CR-12): these success shapes are the contract. The real
  * GuiApi must give the same keys (see tests/gui/README.md). Only the judge
- * changes this file. CR-13 (Z5d) adds the seven methods of Z3.
+ * changes this file. CR-13 (Z5d) adds the seven methods of Z3. CR-14 adds
+ * list_models and sign_out, the tenant parameter of sign_in, the keys
+ * providers, provider, key_endpoint and key_matches of model_settings, and
+ * the keys sends_key and key_endpoint of explain_plan.
  */
 (function () {
   "use strict";
@@ -418,6 +424,9 @@
   var failExplain = params.get("fail") === "explain";
   var modelMode = params.get("model");
   var envKey = params.get("key") === "env";
+  var otherKey = params.get("key") === "other";
+  var failModels = params.get("fail") === "models";
+  var failSignOut = params.get("fail") === "signout";
 
   var signedIn = false;
   var lastSubIds = null;
@@ -430,8 +439,47 @@
     base_url: modelMode === "none" ? "" : modelMode === "remote" ? "https://fake-model.example.test/v1" : "http://localhost:11434/v1",
     model: modelMode === "none" ? "" : "fake-model"
   };
-  var keySaved = false;
+  var keySaved = otherKey;
+  // The origin that the saved key is bound to (CR-14, K3a). Never the key.
+  var keyOrigin = otherKey ? "http://127.0.0.1:18081" : null;
   var confirmed = {};
+
+  // The providers of the picker (CR-14, K1c). The real GuiApi builds the
+  // Ollama entry from the packaged preset in config/llm.json.
+  var PROVIDERS = [
+    { id: "ollama", name: "Ollama (local)", base_url: "http://localhost:11434/v1", needs_api_key: false },
+    { id: "custom", name: "Custom endpoint", base_url: null, needs_api_key: null }
+  ];
+
+  function originOf(url) {
+    var m = /^(https?):\/\/(?:[^@\/]*@)?([^\/?#]+)/i.exec(url || "");
+    if (!m) {
+      return null;
+    }
+    var scheme = m[1].toLowerCase();
+    var host = m[2].toLowerCase();
+    if ((scheme === "http" && /:80$/.test(host)) || (scheme === "https" && /:443$/.test(host))) {
+      host = host.replace(/:\d+$/, "");
+    }
+    return scheme + "://" + host;
+  }
+
+  function providerId() {
+    if (!settings.base_url) {
+      return null;
+    }
+    var url = settings.base_url.replace(/\/$/, "");
+    for (var i = 0; i < PROVIDERS.length; i += 1) {
+      if (PROVIDERS[i].base_url && PROVIDERS[i].base_url === url) {
+        return PROVIDERS[i].id;
+      }
+    }
+    return "custom";
+  }
+
+  function keyMatches() {
+    return keySaved && keyOrigin !== null && keyOrigin === originOf(settings.base_url);
+  }
   var explained = {};
 
   function endpointLabel() {
@@ -456,7 +504,11 @@
       endpoint_label: endpointLabel(),
       has_key: keySource() !== null,
       key_source: keySource(),
-      overridden_by: envKey ? ["LLM_API_KEY"] : []
+      overridden_by: envKey ? ["LLM_API_KEY"] : [],
+      providers: PROVIDERS,
+      provider: providerId(),
+      key_endpoint: keySaved ? keyOrigin : null,
+      key_matches: keyMatches()
     };
   }
 
@@ -543,9 +595,18 @@
       });
     },
 
-    sign_in: function () {
+    sign_in: function (tenant) {
       if (demo) {
         return error("Sign-in is not available in demo mode.");
+      }
+      // CR-14 (K5a): an optional tenant: a GUID or a domain name.
+      var typed = typeof tenant === "string" ? tenant.trim() : "";
+      if (tenant !== undefined && tenant !== null && typeof tenant !== "string") {
+        return error("The tenant must be text.");
+      }
+      if (typed && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(typed) &&
+          !(typed.length <= 253 && /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i.test(typed))) {
+        return error("Type a tenant ID (a GUID) or a domain name, or leave the field empty.");
       }
       if (busy()) {
         return error("A job is running. Wait for it to end.");
@@ -553,7 +614,7 @@
       job = { state: "signing_in", fraction: 0, message: "Sign in in the browser. ARRI waits up to 300 s.", error: null };
       setTimeout(function () {
         if (failSignIn) {
-          job = { state: "error", fraction: 0, message: "", error: "Fake sign-in failure. Use the CLI: arri login." };
+          job = { state: "error", fraction: 0, message: "", error: "Fake sign-in failure." };
           return;
         }
         signedIn = true;
@@ -563,6 +624,9 @@
     },
 
     list_subscriptions: function () {
+      if (busy()) {
+        return error("A job is running. Wait for it to end.");
+      }
       if (!demo && !signedIn) {
         return error("No sign-in. Click Sign in first.");
       }
@@ -696,13 +760,19 @@
       if (typeof key !== "string" || !key.trim() || /\s/.test(key) || hasControl(key) || key.length > 4096) {
         return error("The API key is not usable. It must be text with no space or control character, at most 4096 characters.");
       }
+      // CR-14 (K3a): the key is bound to the origin of the endpoint.
+      if (!settings.base_url) {
+        return error("Set the endpoint first.");
+      }
       // The fake does not keep the value.
       keySaved = true;
+      keyOrigin = originOf(settings.base_url);
       return later({ ok: true, has_key: true });
     },
 
     clear_api_key: function () {
       keySaved = false;
+      keyOrigin = null;
       return later({ ok: true, has_key: keySource() !== null });
     },
 
@@ -719,7 +789,9 @@
       }
       var label = endpointLabel();
       var local = label === "local address";
-      return later({
+      // CR-14 (K3f): sends_key, and key_endpoint when a key is sent.
+      var sendsKey = envKey || keyMatches();
+      var plan = {
         ok: true,
         endpoint: settings.model + " via " + settings.base_url + " (" + label + ")",
         is_local: local,
@@ -727,8 +799,13 @@
         input_tokens: 1200 + 150 * found.assignment_count,
         output_tokens: 900,
         estimated_cost_usd: local ? null : 0.0042,
-        needs_confirm: !confirmed[settings.base_url]
-      });
+        needs_confirm: !confirmed[settings.base_url],
+        sends_key: sendsKey
+      };
+      if (sendsKey) {
+        plan.key_endpoint = originOf(settings.base_url);
+      }
+      return later(plan);
     },
 
     explain: function (principalId, confirm) {
@@ -781,6 +858,43 @@
       // The fake opens nothing. The real GuiApi opens the system browser.
       window.console.log("fake open_source: " + url);
       return later({ ok: true });
+    },
+
+    // ---------------------------------------------------------------
+    // CR-14: the live model list (K2) and Sign out (K4)
+    // ---------------------------------------------------------------
+
+    list_models: function (providerId) {
+      if (providerId !== "ollama" && providerId !== "saved") {
+        return error("Unknown provider. ARRI sent nothing.");
+      }
+      if (providerId === "saved" && !settings.base_url) {
+        return error("No endpoint is set. ARRI sent nothing.");
+      }
+      if (failModels) {
+        return error("Fake model list failure: the endpoint did not answer.");
+      }
+      return later({ ok: true, models: ["fake-model", "fake-model-large", "fake-model-small"], provider: providerId });
+    },
+
+    sign_out: function () {
+      if (demo) {
+        return error("Sign-out is not available in demo mode.");
+      }
+      if (busy()) {
+        return error("A job is running. Wait for it to end.");
+      }
+      // CR-14 (K4c, K4d): the results and the subscription list go, also
+      // when the sign-out fails. The confirmed endpoints stay.
+      current = null;
+      lastSubIds = null;
+      explained = {};
+      job = { state: "idle", fraction: 0, message: "", error: null };
+      if (failSignOut) {
+        return error("Fake sign-out failure.");
+      }
+      signedIn = false;
+      return later({ ok: true, signed_in: false });
     }
   };
 

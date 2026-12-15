@@ -475,6 +475,14 @@ const SETTINGS = {
   has_key: false,
   key_source: null,
   overridden_by: ["LLM_BASE_URL", "LLM_MODEL"],
+  // CR-14 (K1c, K3d) adds these keys.
+  providers: [
+    { id: "ollama", name: "Ollama (local)", base_url: "http://localhost:11434/v1", needs_api_key: false },
+    { id: "custom", name: "Custom endpoint", base_url: null, needs_api_key: null },
+  ],
+  provider: "custom",
+  key_endpoint: null,
+  key_matches: false,
 };
 const PRINCIPAL = {
   principal_id: P,
@@ -519,9 +527,13 @@ const handlers = {
     output_tokens: 900,
     estimated_cost_usd: null,
     needs_confirm: true,
+    sends_key: false,
   }),
   explain: () => ({ ok: true }),
   open_source: () => ({ ok: true }),
+  // CR-14 (K2, K4) adds these methods.
+  list_models: () => ({ ok: true, models: ["judge-env-model"], provider: "saved" }),
+  sign_out: () => ({ ok: true, signed_in: false }),
 };
 const api = {};
 for (const name of Object.keys(handlers)) {
@@ -839,11 +851,13 @@ def test_e17_gui_explain_leaves_no_key_in_the_report_or_the_pdf(ex, monkeypatch,
     target = ex.tmp / "export" / "e17.pdf"
     target.parent.mkdir()
     api = ex.api(demo=True, save_dialog=lambda name: str(target))
+    # CR-14 (K3a): save_api_key needs an endpoint and binds the key to it.
+    # Thus save the endpoint first.
+    _assert_ok(api.save_model_settings(LOCAL_URL, MODEL), "save_model_settings()")
     if route == "store":
         assert api.save_api_key(E17_KEY) == {"ok": True, "has_key": True}
     else:
         monkeypatch.setenv("LLM_API_KEY", E17_KEY)
-    _assert_ok(api.save_model_settings(LOCAL_URL, MODEL), "save_model_settings()")
     _scan_demo(api)
     model = KeyEchoModel()
     monkeypatch.setattr(engine, "complete_json_with_usage", model)

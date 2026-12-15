@@ -108,7 +108,9 @@ CR13_METHODS = {
     "explain",
     "open_source",
 }
-API_METHODS = CR12_METHODS | CR13_METHODS
+# CR-14 (K10a) adds two page methods. The page has 17 methods.
+CR14_METHODS = {"list_models", "sign_out"}
+API_METHODS = CR12_METHODS | CR13_METHODS | CR14_METHODS
 STATES = {"idle", "signing_in", "scanning", "explaining", "done", "error"}
 BUSY = {"signing_in", "scanning", "explaining"}
 
@@ -133,6 +135,8 @@ STORE_KEY = "judge-fake-key-123"
 ENV_KEY = "judge-fake-env-key-456"
 
 LOCAL_URL = "http://127.0.0.1:11434/v1"
+# The origin of LOCAL_URL. CR-14 (K3a, K3i) binds the stored key to an origin.
+LOCAL_ORIGIN = "http://127.0.0.1:11434"
 OTHER_LOCAL_URL = "http://127.0.0.1:11435/v1"
 LAN_URL = "http://192.168.1.10:8000/v1"
 REMOTE_URL = "https://judge-model.example.test/v1"
@@ -155,6 +159,11 @@ Z3A_SETTINGS = {
     "has_key": bool,
     "key_source": _STR_OR_NONE,
     "overridden_by": list,
+    # CR-14 (K1c, K3d) adds these keys.
+    "providers": list,
+    "provider": _STR_OR_NONE,
+    "key_endpoint": _STR_OR_NONE,
+    "key_matches": bool,
 }
 Z3C_SAVE_KEY = {"ok": bool, "has_key": bool}
 Z3D_CLEAR_KEY = {"ok": bool, "has_key": bool}
@@ -167,6 +176,9 @@ Z3E_PLAN = {
     "output_tokens": int,
     "estimated_cost_usd": _NUM_OR_NONE,
     "needs_confirm": bool,
+    # CR-14 (K3f) adds sends_key. key_endpoint is there only when sends_key
+    # is true (_assert_plan_shape).
+    "sends_key": bool,
 }
 Z4D_AI = {"summary": str, "actions": list, "model": str}
 OVERRIDE_NAMES = {"LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "ARRI_LLM_CONFIG"}
@@ -229,6 +241,23 @@ def _assert_shape(value, shape: dict, label: str) -> None:
         numeric = types_ in (_NUM, int, _NUM_OR_NONE)
         ok = isinstance(got, types_) and not (numeric and isinstance(got, bool))
         assert ok, f"{label}: {key} = {got!r} is not {types_}"
+
+
+def _assert_plan_shape(value, label: str) -> None:
+    """
+    Examine an explain_plan() value. CR-14 (K3f): key_endpoint is there
+    when sends_key is true. When sends_key is false, it can be absent or
+    null (the judge reading).
+    """
+    assert isinstance(value, dict), f"{label}: not a dict: {value!r}"
+    rest = dict(value)
+    if value.get("sends_key") is True or "key_endpoint" in value:
+        assert "key_endpoint" in value, f"{label}: sends_key is true and key_endpoint is absent"
+        endpoint = rest.pop("key_endpoint")
+        assert isinstance(endpoint, _STR_OR_NONE), f"{label}: key_endpoint = {endpoint!r}"
+        if value.get("sends_key") is True:
+            assert isinstance(endpoint, str) and endpoint, f"{label}: sends_key is true and key_endpoint is {endpoint!r}"
+    _assert_shape(rest, Z3E_PLAN, label)
 
 
 def _progress(api) -> dict:
@@ -503,9 +532,13 @@ class Ex:
         self.mp.setenv("ARRI_LLM_CONFIG", str(path))
         return path
 
-    def put_store_key(self, key: str = STORE_KEY) -> None:
-        """Save a key through the keystore module (not through the GUI)."""
-        self.keystore().save_api_key(key)
+    def put_store_key(self, key: str = STORE_KEY, origin: str = LOCAL_ORIGIN) -> None:
+        """
+        Save a key through the keystore module (not through the GUI). CR-14
+        (K3i): the key is bound to an origin, by default the origin of
+        LOCAL_URL.
+        """
+        self.keystore().save_api_key(key, origin)
         self.store.loads = 0
 
     # Reports --------------------------------------------------------------
@@ -1157,8 +1190,9 @@ def test_z1e_loader_ignores_api_key_comments_and_presets_in_user_file(cfgenv) ->
 
 def test_z1e_user_file_never_holds_the_key(ex) -> None:
     api = ex.api(demo=True)
-    _assert_ok(api.save_api_key(STORE_KEY), "save_api_key()")
+    # CR-14 (K3a): save_api_key needs an endpoint. Thus save the endpoint first.
     _assert_ok(api.save_model_settings(LOCAL_URL, MODEL), "save_model_settings()")
+    _assert_ok(api.save_api_key(STORE_KEY), "save_api_key()")
     _assert_ok(api.save_model_settings(REMOTE_URL, MODEL), "save_model_settings() again")
     text = ex.user_file.read_text(encoding="utf-8")
     assert STORE_KEY not in text, "the user settings file holds the API key"
@@ -1217,7 +1251,8 @@ def test_z1f_failed_replace_keeps_old_file_and_gives_error(ex, monkeypatch) -> N
 
 def test_z2a_keystore_functions_and_error_type(ex) -> None:
     ks = ex.keystore()
-    for name, count in (("load_api_key", 0), ("save_api_key", 1), ("delete_api_key", 0)):
+    # CR-14 (K3i): save_api_key(key, origin) and load_api_key_entry().
+    for name, count in (("load_api_key", 0), ("load_api_key_entry", 0), ("save_api_key", 2), ("delete_api_key", 0)):
         func = getattr(ks, name, None)
         assert callable(func), f"arri.keystore has no function {name}"
         params = [
@@ -1277,7 +1312,7 @@ def test_z2a_macos_keychain_item_service_arri_account_llm_api_key(ex, monkeypatc
 
 def test_z2b_store_goes_through_persistence_attribute(ex) -> None:
     ks = ex.keystore()
-    ks.save_api_key(STORE_KEY)
+    ks.save_api_key(STORE_KEY, LOCAL_ORIGIN)
     assert ex.store.saves >= 1, "keystore.save_api_key did not use keystore._persistence()"
     assert ks.load_api_key() == STORE_KEY
     assert ex.store.loads >= 1, "keystore.load_api_key did not use keystore._persistence()"
@@ -1287,7 +1322,7 @@ def test_z2_round_trip_and_missing_key(ex) -> None:
     ks = ex.keystore()
     assert ks.load_api_key() is None, "with no saved key, load_api_key must give None"
     ks.delete_api_key()  # A missing key is not an error.
-    ks.save_api_key(STORE_KEY)
+    ks.save_api_key(STORE_KEY, LOCAL_ORIGIN)
     assert ks.load_api_key() == STORE_KEY
     ks.delete_api_key()
     assert ks.load_api_key() is None, "after delete_api_key, load_api_key must give None"
@@ -1297,7 +1332,7 @@ def test_z2c_save_failure_raises_keystore_error_without_key(ex) -> None:
     ks = ex.keystore()
     ex.store.fail_save_with_content = True
     with pytest.raises(ks.KeyStoreError) as info:
-        ks.save_api_key(STORE_KEY)
+        ks.save_api_key(STORE_KEY, LOCAL_ORIGIN)
     assert STORE_KEY not in str(info.value), "the KeyStoreError message holds the key"
     assert str(info.value).strip(), "the KeyStoreError has no message"
 
@@ -1321,7 +1356,7 @@ def test_z2c_store_unavailable_raises_keystore_error(ex, monkeypatch) -> None:
 
     monkeypatch.setattr(ks, "_persistence", unavailable)
     with pytest.raises(ks.KeyStoreError) as info:
-        ks.save_api_key(STORE_KEY)
+        ks.save_api_key(STORE_KEY, LOCAL_ORIGIN)
     assert STORE_KEY not in str(info.value)
 
 
@@ -1416,9 +1451,11 @@ def test_z2e_key_never_in_page_values_report_pdf_file_or_logs(ex, route, caplog,
         ex.mp.setenv("LLM_API_KEY", ENV_KEY)
     api = ex.api(demo=True, save_dialog=lambda name: str(target))
     outputs = []
+    # CR-14 (K3a): save_api_key needs an endpoint, and binds the key to it.
+    # Thus save the endpoint first.
+    outputs.append(api.save_model_settings(REMOTE_URL, MODEL))
     if route == "store":
         outputs.append(api.save_api_key(STORE_KEY))
-    outputs.append(api.save_model_settings(REMOTE_URL, MODEL))
     outputs.append(api.model_settings())
     _scan_demo(api)
     outputs.append(api.explain_plan(DEMO_OWNER))
@@ -1633,6 +1670,7 @@ def test_z3b_write_failure_is_an_error_value(ex, monkeypatch) -> None:
 
 def test_z3c_save_api_key_stores_and_does_not_echo(ex) -> None:
     api = ex.api(demo=True)
+    ex.use_env_endpoint()  # CR-14 (K3a): save_api_key needs an endpoint.
     result = api.save_api_key(STORE_KEY)
     assert result == {"ok": True, "has_key": True}, f"save_api_key() gave {result!r}"
     _assert_shape(result, Z3C_SAVE_KEY, "save_api_key()")
@@ -1657,6 +1695,7 @@ def test_z3c_bad_keys_are_errors_and_store_nothing(ex, key) -> None:
 
 def test_z3c_key_of_4096_characters_is_accepted(ex) -> None:
     key = "k" * 4096
+    ex.use_env_endpoint()  # CR-14 (K3a): save_api_key needs an endpoint.
     result = ex.api(demo=True).save_api_key(key)
     assert result == {"ok": True, "has_key": True}, "save_api_key() refused a 4096-character key"
     assert ex.keystore().load_api_key() == key
@@ -1664,6 +1703,7 @@ def test_z3c_key_of_4096_characters_is_accepted(ex) -> None:
 
 def test_z3c_store_failure_is_an_error_value_without_the_key(ex) -> None:
     ex.store.fail_save_with_content = True
+    ex.use_env_endpoint()  # CR-14 (K3a): save_api_key needs an endpoint.
     result = ex.api(demo=True).save_api_key(STORE_KEY)
     _assert_error(result, "save_api_key() with a store failure")
     assert STORE_KEY not in _dump(result), "the error holds the key"
@@ -1671,6 +1711,7 @@ def test_z3c_store_failure_is_an_error_value_without_the_key(ex) -> None:
 
 def test_z3d_clear_api_key_deletes_the_stored_key(ex) -> None:
     api = ex.api(demo=True)
+    ex.use_env_endpoint()  # CR-14 (K3a): save_api_key needs an endpoint.
     assert api.save_api_key(STORE_KEY) == {"ok": True, "has_key": True}
     result = api.clear_api_key()
     assert result == {"ok": True, "has_key": False}, f"clear_api_key() gave {result!r}"
@@ -1687,6 +1728,7 @@ def test_z3d_clear_with_no_saved_key_is_not_an_error(ex) -> None:
 
 def test_z3d_clear_reports_the_effective_key(ex) -> None:
     ex.mp.setenv("LLM_API_KEY", ENV_KEY)
+    ex.use_env_endpoint()  # CR-14 (K3a): save_api_key needs an endpoint.
     api = ex.api(demo=True)
     assert api.save_api_key(STORE_KEY) == {"ok": True, "has_key": True}
     result = api.clear_api_key()
@@ -1714,7 +1756,7 @@ def test_z3e_explain_plan_matches_engine_plan(ex, monkeypatch, url) -> None:
     api = _demo_api(ex)
     before = ex.report_path().read_bytes()
     result = api.explain_plan(DEMO_OWNER)
-    _assert_shape(result, Z3E_PLAN, "explain_plan()")
+    _assert_plan_shape(result, "explain_plan()")
     assert calls, "explain_plan() does not use engine.enrichment_plan"
     cfg = _expected_cfg()
     want = real_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], cfg)
@@ -1982,7 +2024,7 @@ def test_z3g_before_results_is_error(ex) -> None:
 
 
 # ===========================================================================
-# Z3h. The 15 page methods and G6
+# Z3h. The page methods and G6 (15 in CR-13; CR-14 K10a makes them 17)
 # ===========================================================================
 
 
@@ -2010,7 +2052,7 @@ def test_z3h_new_method_parameters() -> None:
             )
 
 
-def test_z3h_exposed_methods_are_the_15(ex) -> None:
+def test_z3h_exposed_methods_are_the_17(ex) -> None:
     for api in (ex.api(), ex.api(demo=True, save_dialog=lambda name: None)):
         exposed = _exposed_functions(api)
         assert exposed == API_METHODS, (
@@ -2018,7 +2060,7 @@ def test_z3h_exposed_methods_are_the_15(ex) -> None:
         )
 
 
-def test_z3h_g6_bridge_lookup_reaches_only_the_15_methods(ex, monkeypatch) -> None:
+def test_z3h_g6_bridge_lookup_reaches_only_the_17_methods(ex, monkeypatch) -> None:
     mod, rec = _fake_webview()
     monkeypatch.setitem(sys.modules, "webview", mod)
     ex.use_env_endpoint()
@@ -2058,7 +2100,7 @@ def test_z3h_g6_bridge_lookup_reaches_only_the_15_methods(ex, monkeypatch) -> No
     after = _g6_reachable(lookup, js_api)
     assert _exposed_functions(js_api) == API_METHODS, sorted(_exposed_functions(js_api))
     assert not before and not after, (
-        "the pywebview 6.2.1 call path finds callables beyond the 15 methods: "
+        "the pywebview 6.2.1 call path finds callables beyond the 17 methods: "
         f"before {before[:15]}, after {after[:15]}"
     )
 
@@ -2354,7 +2396,7 @@ def test_z5d_demo_gui_api_keys_match_the_fake(ex) -> None:
     _assert_shape(api.save_model_settings(REMOTE_URL, MODEL), Z3A_SETTINGS, "save_model_settings()")
     _assert_shape(api.save_api_key(STORE_KEY), Z3C_SAVE_KEY, "save_api_key()")
     _assert_shape(api.clear_api_key(), Z3D_CLEAR_KEY, "clear_api_key()")
-    _assert_shape(api.explain_plan(DEMO_OWNER), Z3E_PLAN, "explain_plan()")
+    _assert_plan_shape(api.explain_plan(DEMO_OWNER), "explain_plan()")
     assert api.explain(DEMO_OWNER, True) == {"ok": True}
     assert _wait(api)["state"] == "done"
     detail = api.principal(DEMO_OWNER)

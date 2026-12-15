@@ -45,6 +45,13 @@ Add them to the page URL, for example `index.html?mode=signin&fail=scan`.
 | `fail=scan` | The scan ends in the error state. |
 | `fail=signin` | The sign-in ends in the error state (with `mode=signin`). |
 | `cancel=export` | Export PDF gives `{ok: false, error: "cancelled"}`. |
+| `model=none` | No AI endpoint and no model at the start. Explain gives the error that points to the AI model settings. |
+| `model=remote` | A remote AI endpoint at the start (the confirm step shows "remote" and a cost). |
+| `key=env` | The API key comes from the environment: `key_source` is `"environment"` and `overridden_by` names `LLM_API_KEY`. |
+| `fail=explain` | The explain job ends in the error state. |
+
+Without `model=none` or `model=remote`, the fake starts with a local
+endpoint (`http://localhost:11434/v1`, model `fake-model`) and no key.
 
 ## Data and shapes
 
@@ -53,6 +60,8 @@ The data is the demo tenant of the package: placeholder IDs only.
 Lead ruling G3 (CR-12): the success shapes of this fake are the contract.
 The real `GuiApi` must give the same keys. Only the judge changes this file.
 `tests/test_v020_gui.py` (the `test_g3_*` tests) checks the keys and types.
+CR-13 (Z5d) adds seven methods with the same rule. `tests/test_v020_explain.py`
+(the `test_z5d_*` and `test_z3*_shape*` tests) checks their keys and types.
 
 An error is always `{ok: false, error: str}`. A cancel in the save dialog is
 exactly `{ok: false, error: "cancelled"}`. No success value and no error holds
@@ -66,8 +75,15 @@ the tenant ID (rulings Y2a and G2).
 | `start_scan(ids)` | `ok: true` (only these keys) |
 | `progress()` | `ok: true`, `state: str`, `fraction: number 0..1`, `message: str`; and `error: str` only when `state` is `"error"` |
 | `results()` | `ok: true`, `summary: Summary`, `subscription_risk_ranking: [Ranking]`, `scoring_basis: str`, `principals: [ResultPrincipal]` |
-| `principal(id)` | `ok: true`, `principal: DetailPrincipal`, `assignments: [Assignment]` |
+| `principal(id)` | `ok: true`, `principal: DetailPrincipal`, `assignments: [Assignment]`, `ai: AiResult or null` (CR-13) |
 | `export_pdf()` | `ok: true`, `path: str` |
+| `model_settings()` | `ok: true`, `base_url: str`, `model: str`, `endpoint_label: "local address" or "remote" or null`, `has_key: bool`, `key_source: "environment" or "store" or null`, `overridden_by: [str]` |
+| `save_model_settings(base_url, model)` | the same keys and types as `model_settings()` |
+| `save_api_key(key)` | `ok: true`, `has_key: true` (only these keys) |
+| `clear_api_key()` | `ok: true`, `has_key: bool` (only these keys) |
+| `explain_plan(id)` | `ok: true`, `endpoint: str`, `is_local: bool`, `data_leaves_machine: bool`, `input_tokens: int`, `output_tokens: int`, `estimated_cost_usd: number or null`, `needs_confirm: bool` |
+| `explain(id, confirm)` | `ok: true` (only these keys) |
+| `open_source(url)` | `ok: true` (only these keys) |
 
 The item types (each has exactly these keys):
 
@@ -79,13 +95,22 @@ The item types (each has exactly these keys):
 - `ResultPrincipal`: `principal_id: str`, `display_name: str`,
   `principal_type: str`, `severity: str`, `cumulative_score: number`,
   `assignment_count: int`, `riskiest_role: str`,
-  `group_member_count: int or null`. The order of the list is the order of
-  `run_analysis`.
-- `DetailPrincipal`: the keys of `ResultPrincipal` and
+  `group_member_count: int or null`, `explained: bool` (CR-13, Z4d). The
+  order of the list is the order of `run_analysis`.
+- `DetailPrincipal`: the keys of `ResultPrincipal` without `explained`, and
   `assignments: [Assignment]`.
+- `AiResult` (CR-13, Z4d): `summary: str` (the AI narrative, in the report
+  text layout), `actions: [object]` (the sanitized remediation actions, read
+  only), `model: str` (the model name).
 - `Assignment`: `role_name: str`, `classification: str`, `score: number`,
   `severity: str`, `triggering_action: str or null`, `basis: str or null`,
   `source: str or null`, `classification_source: str or null`, `scope: str`,
   `scope_type: str`, `scope_display_name: str`, `subscription_id: str`.
 
-`state` is one of `idle`, `signing_in`, `scanning`, `done`, `error`.
+`state` is one of `idle`, `signing_in`, `scanning`, `explaining` (CR-13),
+`done`, `error`.
+
+No value of the seven CR-13 methods holds the API key (Z2e). `endpoint` is
+the `describe_endpoint()` line: `<model> via <url> (local address|remote)`.
+`needs_confirm` is true for the first Explain to an endpoint (base_url) in the
+life of one `GuiApi` object.

@@ -32,8 +32,10 @@ How the judge reads the contract (assumptions where the contract is silent):
 - The scoring basis line contains the word "judgment".
 - Y2i: the test finds the public functions the same way as pywebview 6.2.1
   (webview/util.py, get_functions): each public method, and each method of
-  a public non-callable object or class. Only the eight API methods may be
-  there.
+  a public non-callable object or class. Only the API methods may be there:
+  the eight of Y2 and, since CR-13 Z3h, the seven of Z3 (15 in all).
+- CR-13 Z4d: each results() principal item also has "explained" (bool), and
+  principal() also has "ai" (an object or null) at the top level.
 - Y4b and Y4f: no "scheme://" URL at all in the web files, except to a
   loopback host. The page script does not set an href, open a window or
   change location. Thus a Learn source shows as text, not as a link.
@@ -88,7 +90,7 @@ from arri import analysis_api, rbac_collector, signin  # noqa: E402
 from arri import demo as arri_demo  # noqa: E402
 from arri import pdf_report  # noqa: E402
 
-API_METHODS = {
+CR12_METHODS = {
     "status",
     "sign_in",
     "list_subscriptions",
@@ -98,6 +100,18 @@ API_METHODS = {
     "principal",
     "export_pdf",
 }
+# CR-13 Z3h changes Y2i: the page can call the eight CR-12 methods and these
+# seven (15 in all). G6 holds for all 15.
+CR13_METHODS = {
+    "model_settings",
+    "save_model_settings",
+    "save_api_key",
+    "clear_api_key",
+    "explain_plan",
+    "explain",
+    "open_source",
+}
+API_METHODS = CR12_METHODS | CR13_METHODS
 STATES = {"idle", "signing_in", "scanning", "done", "error"}
 
 # Placeholder IDs only (the demo form).
@@ -1416,6 +1430,7 @@ def test_y2i_method_parameters() -> None:
         "principal": 1,
         "export_pdf": 0,
     }
+    # The parameters of the seven CR-13 methods: tests/test_v020_explain.py.
     for name, count in expected.items():
         method = getattr(GuiApi, name, None)
         assert callable(method), f"GuiApi has no method {name}"
@@ -1604,7 +1619,8 @@ def test_g3_results_shape_demo(ctx) -> None:
     for item in result["subscription_risk_ranking"]:
         _assert_shape(item, G3_RANKING, "results() ranking item")
     for item in result["principals"]:
-        _assert_shape(item, G3_RESULT_PRINCIPAL, "results() principal item")
+        # CR-13 Z4d adds "explained" to each principal item of results().
+        _assert_shape(item, {**G3_RESULT_PRINCIPAL, "explained": bool}, "results() principal item")
     assert "judgment" in result["scoring_basis"].lower(), result["scoring_basis"]
 
 
@@ -1612,7 +1628,10 @@ def test_g3_principal_shape_demo(ctx) -> None:
     api = ctx.api(demo=True)
     _demo_scan(api)
     result = api.principal(DEMO_OWNER)
-    _assert_shape(result, {"ok": bool, "principal": dict, "assignments": list}, "principal()")
+    # CR-13 Z4d adds "ai" to principal(). It is null before an Explain.
+    _assert_shape(
+        result, {"ok": bool, "principal": dict, "assignments": list, "ai": type(None)}, "principal()"
+    )
     assert result["ok"] is True
     _assert_shape(result["principal"], G3_DETAIL_PRINCIPAL, "principal() principal")
     assert result["principal"]["principal_id"] == DEMO_OWNER
@@ -1815,7 +1834,8 @@ def test_g6_js_api_has_no_reachable_state(ctx, fake_webview) -> None:
 
     before = _g6_reachable(lookup, js_api)
 
-    # The eight methods still work through the same lookup.
+    # The CR-12 methods still work through the same lookup. The CR-13
+    # methods: tests/test_v020_explain.py, test_z3h_*.
     call = lambda name, *params: lookup(js_api, name)(*params)  # noqa: E731
     status = call("status")
     assert isinstance(status, dict) and status.get("demo") is True, status
@@ -1836,7 +1856,7 @@ def test_g6_js_api_has_no_reachable_state(ctx, fake_webview) -> None:
     after = _g6_reachable(lookup, js_api)
     assert _exposed_functions(js_api) == API_METHODS, sorted(_exposed_functions(js_api))
     assert not before and not after, (
-        "the pywebview 6.2.1 call path finds callables beyond the eight methods: "
+        "the pywebview 6.2.1 call path finds callables beyond the 15 methods of Z3h: "
         f"before the scan {before[:15]}, after the scan {after[:15]}"
     )
 

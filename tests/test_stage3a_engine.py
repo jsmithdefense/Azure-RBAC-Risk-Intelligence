@@ -506,7 +506,10 @@ def test_enrich_report_selected_principals(iso) -> None:
 
     for pid, principal in by_id.items():
         if pid in (js.DEMO_OWNER_ID, js.DEMO_CI_ID):
-            rest = {k: v for k, v in after_by_id[pid].items() if k not in ("capability_summary", "remediation_actions")}
+            # CR-13 Z4e: enrich_report also stores the model name as ai_model.
+            assert after_by_id[pid].get("ai_model") == js.FAKE_MODEL_NAME, f"ai_model of {principal['name']}"
+            changed = ("capability_summary", "remediation_actions", "ai_model")
+            rest = {k: v for k, v in after_by_id[pid].items() if k not in changed}
             assert rest == principal, f"enrich_report changed other fields of {principal['name']}"
         else:
             assert after_by_id[pid] == principal, f"enrich_report changed {principal['name']}"

@@ -11,11 +11,15 @@
  *   ?fail=scan     the scan ends in the error state.
  *   ?fail=signin   the sign-in ends in the error state (with ?mode=signin).
  *   ?cancel=export export_pdf() gives the cancel error.
+ *   ?model=none    no AI endpoint and no model at the start (CR-13).
+ *   ?model=remote  a remote AI endpoint at the start (CR-13).
+ *   ?key=env       the API key comes from the environment (CR-13).
+ *   ?fail=explain  the explain job ends in the error state (CR-13).
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
  * Lead ruling G3 (CR-12): these success shapes are the contract. The real
  * GuiApi must give the same keys (see tests/gui/README.md). Only the judge
- * changes this file.
+ * changes this file. CR-13 (Z5d) adds the seven methods of Z3.
  */
 (function () {
   "use strict";
@@ -411,10 +415,91 @@
   var failSignIn = params.get("fail") === "signin";
   var cancelExport = params.get("cancel") === "export";
 
+  var failExplain = params.get("fail") === "explain";
+  var modelMode = params.get("model");
+  var envKey = params.get("key") === "env";
+
   var signedIn = false;
   var lastSubIds = null;
   var current = null;
   var job = { state: "idle", fraction: 0, message: "", error: null };
+
+  // The AI model settings (CR-13, Z3a). The fake never keeps a key value:
+  // it keeps only the fact that a key is saved.
+  var settings = {
+    base_url: modelMode === "none" ? "" : modelMode === "remote" ? "https://fake-model.example.test/v1" : "http://localhost:11434/v1",
+    model: modelMode === "none" ? "" : "fake-model"
+  };
+  var keySaved = false;
+  var confirmed = {};
+  var explained = {};
+
+  function endpointLabel() {
+    if (!settings.base_url) {
+      return null;
+    }
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(settings.base_url) ? "local address" : "remote";
+  }
+
+  function keySource() {
+    if (envKey) {
+      return "environment";
+    }
+    return keySaved ? "store" : null;
+  }
+
+  function settingsValue() {
+    return {
+      ok: true,
+      base_url: settings.base_url,
+      model: settings.model,
+      endpoint_label: endpointLabel(),
+      has_key: keySource() !== null,
+      key_source: keySource(),
+      overridden_by: envKey ? ["LLM_API_KEY"] : []
+    };
+  }
+
+  function findPrincipal(principalId) {
+    if (current === null || typeof principalId !== "string") {
+      return null;
+    }
+    return current.principals.filter(function (p) {
+      return p.principal_id === principalId;
+    })[0] || null;
+  }
+
+  function hasControl(text) {
+    return /[\u0000-\u001f\u007f]/.test(text);
+  }
+
+  function fakeAi(p) {
+    return {
+      summary:
+        "Capability Summary:\n- " + p.display_name + " can change " + p.riskiest_role + " resources (fake AI text).\n\n" +
+        "Recommended Actions:\n\n1. [CRITICAL | Effort: Low] Remove the " + p.riskiest_role + " assignment\n\n" +
+        "   Why\n\n   Fake reason.\n\n   Steps\n\n     1. Open Access control (IAM).\n     2. Remove the assignment.\n\n" +
+        "   Validation\n\n   The assignment is absent.",
+      actions: [
+        {
+          priority: "CRITICAL",
+          effort: "Low",
+          title: "Remove the " + p.riskiest_role + " assignment",
+          action_type: "remove_role_assignment",
+          parameters: {
+            principal_id: p.principal_id,
+            principal_type: p.principal_type,
+            role_name: p.assignments[0].role_name,
+            scope: p.assignments[0].scope,
+            subscription_id: p.assignments[0].subscription_id,
+            subscription_name: "demo-sub"
+          },
+          validation: { type: "role_assignment_absent", description: "The assignment is absent." }
+        }
+      ],
+      model: settings.model
+    };
+  }
 
   function later(value) {
     return new Promise(function (resolve) {
@@ -429,7 +514,7 @@
   }
 
   function busy() {
-    return job.state === "signing_in" || job.state === "scanning";
+    return job.state === "signing_in" || job.state === "scanning" || job.state === "explaining";
   }
 
   function runSteps(steps, onDone) {
@@ -503,6 +588,7 @@
         }
       }
       current = null;
+      explained = {};
       job = { state: "scanning", fraction: 0, message: "Starting the scan", error: null };
       var steps = subscriptionIds.map(function (id, n) {
         var sub = DATA.subscriptions.filter(function (s) {
@@ -549,7 +635,8 @@
             cumulative_score: p.cumulative_score,
             assignment_count: p.assignment_count,
             riskiest_role: p.riskiest_role,
-            group_member_count: p.group_member_count
+            group_member_count: p.group_member_count,
+            explained: !!explained[p.principal_id]
           };
         })
       });
@@ -559,13 +646,16 @@
       if (current === null) {
         return error("No results. Run a scan first.");
       }
-      var found = current.principals.filter(function (p) {
-        return p.principal_id === principalId;
-      })[0];
+      var found = findPrincipal(principalId);
       if (!found) {
         return error("Unknown principal id.");
       }
-      return later({ ok: true, principal: found, assignments: found.assignments });
+      return later({
+        ok: true,
+        principal: found,
+        assignments: found.assignments,
+        ai: explained[found.principal_id] || null
+      });
     },
 
     export_pdf: function () {
@@ -576,6 +666,121 @@
         return later({ ok: false, error: "cancelled" });
       }
       return later({ ok: true, path: "/tmp/arri-fake-export.pdf" });
+    },
+
+    // ---------------------------------------------------------------
+    // CR-13: Explain and the AI model settings (Z3a to Z3g)
+    // ---------------------------------------------------------------
+
+    model_settings: function () {
+      return later(settingsValue());
+    },
+
+    save_model_settings: function (baseUrl, model) {
+      if (typeof baseUrl !== "string" || typeof model !== "string") {
+        return error("The endpoint URL and the model name must be text.");
+      }
+      var url = baseUrl.trim();
+      if (!/^https?:\/\/[^\/\s@]+/i.test(url) || /\s/.test(baseUrl) || hasControl(baseUrl)) {
+        return error("The endpoint URL is not usable. This message does not show the URL.");
+      }
+      var name = model.trim();
+      if (!name || name.length > 200 || hasControl(name)) {
+        return error("The model name must not be empty, must have at most 200 characters and no control character.");
+      }
+      settings = { base_url: url, model: name };
+      return later(settingsValue());
+    },
+
+    save_api_key: function (key) {
+      if (typeof key !== "string" || !key.trim() || /\s/.test(key) || hasControl(key) || key.length > 4096) {
+        return error("The API key is not usable. It must be text with no space or control character, at most 4096 characters.");
+      }
+      // The fake does not keep the value.
+      keySaved = true;
+      return later({ ok: true, has_key: true });
+    },
+
+    clear_api_key: function () {
+      keySaved = false;
+      return later({ ok: true, has_key: keySource() !== null });
+    },
+
+    explain_plan: function (principalId) {
+      if (current === null) {
+        return error("No results. Run a scan first.");
+      }
+      var found = findPrincipal(principalId);
+      if (!found) {
+        return error("Unknown principal id.");
+      }
+      if (!settings.base_url || !settings.model) {
+        return error("No AI model is set. Open the AI model settings and set the endpoint URL and the model.");
+      }
+      var label = endpointLabel();
+      var local = label === "local address";
+      return later({
+        ok: true,
+        endpoint: settings.model + " via " + settings.base_url + " (" + label + ")",
+        is_local: local,
+        data_leaves_machine: !local,
+        input_tokens: 1200 + 150 * found.assignment_count,
+        output_tokens: 900,
+        estimated_cost_usd: local ? null : 0.0042,
+        needs_confirm: !confirmed[settings.base_url]
+      });
+    },
+
+    explain: function (principalId, confirm) {
+      if (busy()) {
+        return error("A job is running. Wait for it to end.");
+      }
+      if (current === null) {
+        return error("No results. Run a scan first.");
+      }
+      var found = findPrincipal(principalId);
+      if (!found) {
+        return error("Unknown principal id.");
+      }
+      if (!settings.base_url || !settings.model) {
+        return error("No AI model is set. Open the AI model settings and set the endpoint URL and the model.");
+      }
+      if (!confirmed[settings.base_url] && confirm !== true) {
+        return error("Confirm the endpoint first. ARRI sent nothing.");
+      }
+      if (confirm === true) {
+        confirmed[settings.base_url] = true;
+      }
+      job = { state: "explaining", fraction: 0, message: "Explaining " + found.display_name, error: null };
+      runSteps([[0.5, "Waiting for the model"]], function () {
+        if (failExplain) {
+          job = { state: "error", fraction: job.fraction, message: "", error: "Fake model failure." };
+          return;
+        }
+        explained[found.principal_id] = fakeAi(found);
+        job = { state: "done", fraction: 1, message: "Explain complete.", error: null };
+      });
+      return later({ ok: true });
+    },
+
+    open_source: function (url) {
+      if (current === null) {
+        return error("No results. Run a scan first.");
+      }
+      var known = false;
+      current.principals.forEach(function (p) {
+        p.assignments.forEach(function (a) {
+          if (a.source === url || a.classification_source === url) {
+            known = true;
+          }
+        });
+      });
+      if (typeof url !== "string" || !known || url.indexOf("https://learn.microsoft.com/") !== 0) {
+        return error("ARRI opens only a Microsoft Learn source from the results.");
+      }
+      // The fake opens nothing. The real GuiApi opens the system browser.
+      window.console.log("fake open_source: " + url);
+      return later({ ok: true });
     }
   };
 

@@ -181,7 +181,7 @@ Each other IP address and each other host name is remote. ARRI judges an IPv4-ma
 
 ARRI judges only the address. It does not know who operates the server. This has two effects:
 
-- A gateway or a proxy on a local address shows as local, also when it sends the request on to a cloud provider.
+- A gateway on a local address that you set as `LLM_BASE_URL` shows as local, also when it sends the request on to a cloud provider.
 - A server of your own shows as remote when you reach it by a host name or by an address outside these ranges. An example is a `100.64.0.0/10` address of a VPN.
 
 For a remote endpoint with no `LLM_API_KEY`, ARRI prints the note and asks the question about the key. ARRI does not block a remote endpoint.
@@ -202,7 +202,7 @@ The request also holds ARRI's instructions for the model, the model name and the
 
 **Where it goes.** ARRI makes the request with the Python standard library (`urllib`).
 
-- **Proxy.** `urllib` obeys the proxy variables of the environment (`http_proxy`, `https_proxy`, `no_proxy`). On macOS and Windows, it uses the proxy settings of the system when no proxy variable is set. A request to a local endpoint also goes through the proxy, unless the host is exempt. With a proxy variable, `no_proxy` must name the host. With the proxy settings of the system, the bypass settings of the system must name the host, and `urllib` does not read `no_proxy`.
+- **Proxy.** For a local endpoint, ARRI uses no proxy. It connects directly to the host of the endpoint. A local server that you reach only through a proxy does not work with ARRI. For a remote endpoint, `urllib` obeys the proxy variables of the environment (`http_proxy`, `https_proxy`, `no_proxy`). On macOS and Windows, it uses the proxy settings of the system when no proxy variable is set. To exempt a remote host from the proxy, name the host in `no_proxy` when you use a proxy variable. With the proxy settings of the system, name the host in the bypass settings of the system. In this case, `urllib` does not read `no_proxy`.
 - **Redirect.** ARRI does not follow a redirect of the AI endpoint. A redirect answer is an error, and ARRI sends nothing to the new address. Set the final URL of the endpoint.
 
 **A local example** with Ollama:
@@ -334,7 +334,7 @@ See [AI model](#ai-model-optional).
 - `graph.microsoft.com`
 - the AI endpoint that you set
 
-ARRI's own code contacts no other host. The author did not fully examine the libraries that ARRI uses. The Microsoft Graph requests use `urllib` and obey the same proxy settings as the AI request.
+ARRI's own code contacts no other host. The author did not fully examine the libraries that ARRI uses. The Microsoft Graph requests use `urllib` and obey the same proxy settings as a request to a remote AI endpoint.
 
 `arri --demo` and the tools of `arri-mcp` with `ARRI_DEMO=1` contact none of the Microsoft hosts. With no AI endpoint, they contact no host. `arri-mcp` starts the MCP library with its banner off. Thus the update check of that library, a request to a package index, does not run.
 

@@ -18,6 +18,13 @@
  *   ?key=other     the saved key is for an other endpoint (CR-14, K3e).
  *   ?fail=models   list_models() gives an error (CR-14, K2e).
  *   ?fail=signout  sign_out() gives an error (CR-14, K4d).
+ *   ?fast=1        short timers: the jobs end in some ms (the page tests of
+ *                  CR-16 use it; tests/gui/cr16_page_harness.js).
+ *   ?fail=explain_one     the second explain job of the window ends in the
+ *                  error state; the other jobs end in done (CR-16, W9).
+ *   ?fail=endpoint_changed the second explain() call gives the error of
+ *                  lead ruling E15 at once (CR-16, W9).
+ *   ?html=1        the insight text holds HTML markup (CR-16, W13).
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
  * Lead ruling G3 (CR-12): these success shapes are the contract. The real
@@ -25,7 +32,9 @@
  * changes this file. CR-13 (Z5d) adds the seven methods of Z3. CR-14 adds
  * list_models and sign_out, the tenant parameter of sign_in, the keys
  * providers, provider, key_endpoint and key_matches of model_settings, and
- * the keys sends_key and key_endpoint of explain_plan.
+ * the keys sends_key and key_endpoint of explain_plan. CR-15 (I4) removes
+ * the key actions of the AI result: the result is {summary, model}, and the
+ * summary is the insight text ("Capability Summary:" and "If Compromised:").
  */
 (function () {
   "use strict";
@@ -427,6 +436,16 @@
   var otherKey = params.get("key") === "other";
   var failModels = params.get("fail") === "models";
   var failSignOut = params.get("fail") === "signout";
+  // CR-16: short timers, one failed explain job, the E15 error, HTML text.
+  var fast = params.get("fast") === "1";
+  var failExplainOne = params.get("fail") === "explain_one";
+  var failEndpointChanged = params.get("fail") === "endpoint_changed";
+  var htmlText = params.get("html") === "1";
+  var STEP_MS = fast ? 40 : 700;
+  var REPLY_MS = fast ? 5 : 30;
+  var SIGN_IN_MS = fast ? 60 : 2000;
+  // The count of explain() calls in this window (CR-16, W9).
+  var explainCalls = 0;
 
   var signedIn = false;
   var lastSubIds = null;
@@ -525,30 +544,16 @@
     return /[\u0000-\u001f\u007f]/.test(text);
   }
 
+  // The insight of CR-15 (I3, I4): the text layout of the report, with no
+  // recommended actions and no remediation actions.
   function fakeAi(p) {
+    var a = p.assignments[0];
+    var extra = htmlText ? " <img src=x onerror=alert(1)><b>bold</b>" : "";
     return {
       summary:
-        "Capability Summary:\n- " + p.display_name + " can change " + p.riskiest_role + " resources (fake AI text).\n\n" +
-        "Recommended Actions:\n\n1. [CRITICAL | Effort: Low] Remove the " + p.riskiest_role + " assignment\n\n" +
-        "   Why\n\n   Fake reason.\n\n   Steps\n\n     1. Open Access control (IAM).\n     2. Remove the assignment.\n\n" +
-        "   Validation\n\n   The assignment is absent.",
-      actions: [
-        {
-          priority: "CRITICAL",
-          effort: "Low",
-          title: "Remove the " + p.riskiest_role + " assignment",
-          action_type: "remove_role_assignment",
-          parameters: {
-            principal_id: p.principal_id,
-            principal_type: p.principal_type,
-            role_name: p.assignments[0].role_name,
-            scope: p.assignments[0].scope,
-            subscription_id: p.assignments[0].subscription_id,
-            subscription_name: "demo-sub"
-          },
-          validation: { type: "role_assignment_absent", description: "The assignment is absent." }
-        }
-      ],
+        "Capability Summary:\n- " + p.display_name + " can change " + p.riskiest_role + " resources (fake AI text)." + extra + "\n\n" +
+        "If Compromised:\n- An attacker who controls " + p.display_name + " could use " + a.role_name + " at " + a.scope +
+        " to change the resources there (fake AI text).",
       model: settings.model
     };
   }
@@ -557,7 +562,7 @@
     return new Promise(function (resolve) {
       setTimeout(function () {
         resolve(JSON.parse(JSON.stringify(value)));
-      }, 30);
+      }, REPLY_MS);
     });
   }
 
@@ -579,7 +584,7 @@
       job.fraction = steps[i][0];
       job.message = steps[i][1];
       i += 1;
-      setTimeout(next, 700);
+      setTimeout(next, STEP_MS);
     }
     next();
   }
@@ -619,7 +624,7 @@
         }
         signedIn = true;
         job = { state: "done", fraction: 1, message: "Signed in.", error: null };
-      }, 2000);
+      }, SIGN_IN_MS);
       return later({ ok: true });
     },
 
@@ -797,7 +802,8 @@
         is_local: local,
         data_leaves_machine: !local,
         input_tokens: 1200 + 150 * found.assignment_count,
-        output_tokens: 900,
+        // CR-15 (I2): the output estimate of the insight, at most 500.
+        output_tokens: 400,
         estimated_cost_usd: local ? null : 0.0042,
         needs_confirm: !confirmed[settings.base_url],
         sends_key: sendsKey
@@ -825,13 +831,22 @@
       if (!confirmed[settings.base_url] && confirm !== true) {
         return error("Confirm the endpoint first. ARRI sent nothing.");
       }
+      explainCalls += 1;
+      if (failEndpointChanged && explainCalls === 2) {
+        // The error of lead ruling E15. Nothing starts.
+        return error(
+          "The AI model endpoint changed after the confirm step. Click Explain again to see where the data goes. ARRI sent nothing."
+        );
+      }
       if (confirm === true) {
         confirmed[settings.base_url] = true;
       }
+      var failThis = failExplain || (failExplainOne && explainCalls === 2);
       job = { state: "explaining", fraction: 0, message: "Explaining " + found.display_name, error: null };
-      runSteps([[0.5, "Waiting for the model"]], function () {
-        if (failExplain) {
-          job = { state: "error", fraction: job.fraction, message: "", error: "Fake model failure." };
+      // A job of some steps (CR-16, W9).
+      runSteps([[0.3, "Sending the data"], [0.6, "Waiting for the model"], [0.9, "Saving the result"]], function () {
+        if (failThis) {
+          job = { state: "error", fraction: job.fraction, message: "", error: "Fake model failure for " + found.display_name + "." };
           return;
         }
         explained[found.principal_id] = fakeAi(found);

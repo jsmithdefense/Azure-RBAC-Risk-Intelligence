@@ -52,6 +52,10 @@ Add them to the page URL, for example `index.html?mode=signin&fail=scan`.
 | `key=other` | A key is saved for an other endpoint (`key_matches` is false; CR-14, K3e). |
 | `fail=models` | `list_models()` gives an error (CR-14, K2e). |
 | `fail=signout` | `sign_out()` gives an error (with `mode=signin`; CR-14, K4d). |
+| `fast=1` | Short timers: each job ends in some ms (CR-16 page tests). |
+| `fail=explain_one` | The second explain job of the window ends in the error state (CR-16, W9). |
+| `fail=endpoint_changed` | The second `explain()` call gives the error of lead ruling E15 at once (CR-16, W9). |
+| `html=1` | The insight text holds HTML markup; the page must show it as text (CR-16, W13). |
 
 Without `model=none` or `model=remote`, the fake starts with a local
 endpoint (`http://localhost:11434/v1`, model `fake-model`) and no key.
@@ -67,7 +71,11 @@ CR-13 (Z5d) adds seven methods with the same rule. `tests/test_v020_explain.py`
 (the `test_z5d_*` and `test_z3*_shape*` tests) checks their keys and types.
 CR-14 adds `list_models` and `sign_out`, the tenant parameter of `sign_in`,
 four keys of `model_settings()` and two keys of `explain_plan()`.
-`tests/test_v020_cr14.py` checks them.
+`tests/test_v020_cr14.py` checks them. CR-15 (I4) removes `actions` from
+`AiResult`. `tests/test_v020_cr15.py` checks it.
+
+`tests/gui/cr16_page_harness.js` runs the page in Node.js with a fake DOM
+and this fake (the page tests of CR-15 I5 and CR-16 W1 to W13).
 
 An error is always `{ok: false, error: str}`. A cancel in the save dialog is
 exactly `{ok: false, error: "cancelled"}`. No success value and no error holds
@@ -110,9 +118,9 @@ The item types (each has exactly these keys):
   order of the list is the order of `run_analysis`.
 - `DetailPrincipal`: the keys of `ResultPrincipal` without `explained`, and
   `assignments: [Assignment]`.
-- `AiResult` (CR-13, Z4d): `summary: str` (the AI narrative, in the report
-  text layout), `actions: [object]` (the sanitized remediation actions, read
-  only), `model: str` (the model name).
+- `AiResult` (CR-13, Z4d; CR-15, I4): `summary: str` (the insight, in the
+  report text layout: "Capability Summary:" and "If Compromised:"),
+  `model: str` (the model name). CR-15 removes the key `actions`.
 - `Assignment`: `role_name: str`, `classification: str`, `score: number`,
   `severity: str`, `triggering_action: str or null`, `basis: str or null`,
   `source: str or null`, `classification_source: str or null`, `scope: str`,

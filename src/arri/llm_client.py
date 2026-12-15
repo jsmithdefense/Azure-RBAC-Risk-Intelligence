@@ -865,6 +865,10 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
 
     Some models put the text in ``reasoning`` and leave ``content`` empty. Thus
     the function examines ``reasoning`` also, before it raises an error.
+
+    When ``content`` is empty and finish_reason is "length", the model used
+    all max_tokens before it gave an answer. Then the function raises
+    LLMError and does not use the reasoning text.
     """
     if not isinstance(payload, dict):
         raise LLMError(f"{cfg.base_url} sent JSON that is not an object. It is not an OpenAI-compatible answer.")
@@ -893,13 +897,24 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
             f"({type(content).__name__}). The tool needs the answer as one text."
         )
     text = (content or "").strip()
+    finish = choices[0].get("finish_reason")
+
+    if not text and finish == "length":
+        # The model stopped at the token limit before it gave an answer. The
+        # reasoning text is then only the start of its thinking. Do not use
+        # it as the answer.
+        raise LLMError(
+            f"{cfg.model} used all max_tokens ({cfg.max_tokens}) tokens before it "
+            "gave an answer (finish_reason='length'). A thinking model can use all "
+            "of them on its thinking. Turn off thinking for the model, or increase "
+            "max_tokens in the file that ARRI_LLM_CONFIG names."
+        )
 
     if not text:
         reasoning = message.get("reasoning")
         text = reasoning.strip() if isinstance(reasoning, str) else ""
 
     if not text:
-        finish = choices[0].get("finish_reason")
         raise LLMError(
             f"{cfg.model} sent an empty answer (finish_reason={finish!r}). "
             "If finish_reason is 'length', increase max_tokens in the file "

@@ -658,6 +658,9 @@
 
   function openSettings() {
     hideError();
+    // The settings can change the endpoint. Thus a confirm step that is
+    // open now can show an old endpoint. Close it (lead ruling E15).
+    hideConfirm();
     $("settings-status").textContent = "";
     call(api.model_settings()).then(function (st) {
       if (!st.ok) {
@@ -677,6 +680,8 @@
 
   function onSaveSettings() {
     hideError();
+    // The save can change the endpoint. Close an open confirm step (E15).
+    hideConfirm();
     var url = $("set-url").value;
     var model = $("set-model").value;
     var status = $("settings-status");

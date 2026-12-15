@@ -14,6 +14,11 @@
  *   variable and clears the field after the call. No value from the API
  *   holds the key.
  * - The confirm step of Explain is a part of the page (no browser dialog).
+ * - The provider list and the Ollama URL come from model_settings(). The
+ *   page has no copy of a preset URL (CR-14 K1b).
+ * - The page calls list_models() only when the user clicks Load models
+ *   (CR-14 K2f). The model field stays free text.
+ * - The page never fills the tenant field (CR-14 K5d).
  */
 (function () {
   "use strict";
@@ -33,9 +38,12 @@
   var detailId = null;
   // The principal of the confirm step that waits for Send or Cancel.
   var pendingExplainId = null;
-  // The endpoint URL and the model name that the settings screen loaded.
-  // The page saves them only when a field is different (lead ruling E16).
+  // The endpoint URL, the model name and the provider that the settings
+  // screen loaded. The page saves the URL and the model only when a field is
+  // different (lead ruling E16).
   var loadedSettings = null;
+  // The provider list of the last model_settings() value (CR-14 K1c).
+  var providers = [];
 
   function $(id) {
     return document.getElementById(id);
@@ -117,6 +125,8 @@
 
   function setBusy(busy) {
     $("sign-in").disabled = busy || demo;
+    $("tenant").disabled = busy || demo;
+    $("sign-out").disabled = busy;
     $("scan").disabled = busy;
     $("refresh-subs").disabled = busy;
     $("export").disabled = busy;
@@ -138,6 +148,7 @@
       if (!st.ok) {
         showError(st.error);
         $("who").textContent = "Sign-in status unknown";
+        show("sign-out-box", false);
         show("start", true);
         return st;
       }
@@ -159,20 +170,59 @@
         $("sign-in").textContent = "Sign in";
         show("start", true);
       }
+      // Sign out shows only for a real sign-in (CR-14 K4e).
+      show("sign-out-box", signedIn && !demo);
       $("sign-in").disabled = demo;
+      $("tenant").disabled = demo;
       return st;
     });
   }
 
   function onSignIn() {
     hideError();
-    call(api.sign_in()).then(function (res) {
+    // The tenant field is optional (CR-14 K5d). An empty field gives no tenant.
+    var tenant = $("tenant").value.trim();
+    call(tenant ? api.sign_in(tenant) : api.sign_in()).then(function (res) {
       if (!res.ok) {
         showError(res.error);
         return;
       }
       startPolling("signin");
     });
+  }
+
+  // Sign out (CR-14 K4). The API clears the results. The page then shows the
+  // start screen of a user who is not signed in.
+  function onSignOut() {
+    hideError();
+    call(api.sign_out()).then(function (res) {
+      if (res.ok) {
+        clearScanScreens();
+        refreshStatus();
+        return;
+      }
+      showError(res.error);
+      // A failed logout also clears the results. A busy job does not.
+      call(api.results()).then(function (r) {
+        if (!r.ok) {
+          clearScanScreens();
+        }
+        refreshStatus();
+      });
+    });
+  }
+
+  // Remove the subscriptions, the results and the detail from the page.
+  function clearScanScreens() {
+    closeDetail();
+    clear($("sub-list"));
+    clear($("ranking-body"));
+    clear($("principal-body"));
+    subNames = {};
+    show("sub-empty", false);
+    show("subs", false);
+    show("export-status", false);
+    show("results", false);
   }
 
   // -------------------------------------------------------------------
@@ -300,6 +350,8 @@
       }
       if (p.state === "done") {
         if (kind === "signin") {
+          // ARRI does not keep the typed tenant for the next sign-in (K5e).
+          $("tenant").value = "";
           refreshStatus().then(function (st) {
             if (st.ok && (st.signed_in || st.demo)) {
               loadSubscriptions();
@@ -580,6 +632,11 @@
     $("confirm-leaves").textContent = plan.data_leaves_machine
       ? "The data of this principal leaves this machine. ARRI knows only the address; the endpoint can send the data on."
       : "The endpoint is on this machine. ARRI knows only the address; the server can send the data on.";
+    // Tell where the API key goes (CR-14 K3f).
+    $("confirm-key").textContent =
+      plan.sends_key === true
+        ? "ARRI sends the API key to " + (plan.key_endpoint || "this endpoint") + "."
+        : "ARRI sends no API key to this endpoint.";
     var cost =
       typeof plan.estimated_cost_usd === "number" && isFinite(plan.estimated_cost_usd)
         ? "about $" + plan.estimated_cost_usd.toFixed(4)
@@ -634,6 +691,7 @@
     environment: "Key from the environment",
     none: "No key"
   };
+  var NOT_SET = "Not set";
 
   var OVERRIDE_TEXT = {
     LLM_BASE_URL: "LLM_BASE_URL in the environment replaces the saved endpoint URL.",
@@ -642,16 +700,139 @@
     ARRI_LLM_CONFIG: "ARRI_LLM_CONFIG names a settings file. That file replaces the saved endpoint URL and model name."
   };
 
+  // The state line of the key (CR-14 K3e, K8b). It never holds the key.
+  function keyStateText(st) {
+    if (st.key_source === "environment") {
+      return KEY_TEXT.environment + ": LLM_API_KEY. ARRI sends it to the endpoint that is set.";
+    }
+    if (st.key_source !== "store") {
+      return KEY_TEXT.none + ".";
+    }
+    var origin = typeof st.key_endpoint === "string" && st.key_endpoint ? st.key_endpoint : null;
+    if (st.key_matches === true && origin) {
+      return KEY_TEXT.store + " for " + origin + ".";
+    }
+    if (!origin) {
+      return "A saved key is for no endpoint (an older ARRI version saved it). ARRI does not send it. Save the key again for this endpoint.";
+    }
+    if (!st.base_url) {
+      return KEY_TEXT.store + " for " + origin + ". Set that endpoint to use it.";
+    }
+    return "The saved key is for " + origin + ". ARRI does not send it to this endpoint. Save the key again for this endpoint.";
+  }
+
+  function providerById(id) {
+    for (var i = 0; i < providers.length; i += 1) {
+      if (providers[i].id === id) {
+        return providers[i];
+      }
+    }
+    return null;
+  }
+
+  // Fill the provider list from model_settings() (CR-14 K1a, K1c).
+  function renderProviders(st) {
+    providers = (Array.isArray(st.providers) ? st.providers : []).filter(function (p) {
+      return p && typeof p.id === "string" && typeof p.name === "string";
+    });
+    if (!providerById("custom")) {
+      providers.push({ id: "custom", name: "Custom endpoint", base_url: null, needs_api_key: null });
+    }
+    var select = $("set-provider");
+    clear(select);
+    providers.forEach(function (p) {
+      var opt = textEl("option", p.name);
+      opt.value = p.id;
+      select.appendChild(opt);
+    });
+    var chosen = typeof st.provider === "string" && providerById(st.provider) ? st.provider : "custom";
+    select.value = chosen;
+    applyProvider(chosen);
+  }
+
+  // Show the endpoint field for the chosen provider (CR-14 K1d). A preset
+  // shows its URL, and the field is read-only. The custom endpoint is
+  // editable, and shows the saved endpoint only when that is a custom one.
+  function applyProvider(id) {
+    var field = $("set-url");
+    var preset = providerById(id);
+    if (preset && preset.id !== "custom" && typeof preset.base_url === "string" && preset.base_url) {
+      field.value = preset.base_url;
+      field.readOnly = true;
+      return;
+    }
+    field.readOnly = false;
+    field.value = loadedSettings && loadedSettings.provider === "custom" ? loadedSettings.url : "";
+  }
+
+  function onProviderChange() {
+    applyProvider($("set-provider").value);
+    clearModelList();
+  }
+
+  function clearModelList() {
+    clear($("set-model-list"));
+    show("set-model-list", false);
+    $("models-status").textContent = "";
+  }
+
+  // Load the model names of the chosen endpoint (CR-14 K2f). Only on a click.
+  function onLoadModels() {
+    hideError();
+    var id = $("set-provider").value;
+    var target;
+    if (id !== "custom" && providerById(id)) {
+      target = id;
+    } else {
+      var typed = $("set-url").value.trim();
+      if (!loadedSettings || loadedSettings.provider !== "custom" || typed !== loadedSettings.url.trim()) {
+        showError("Save the custom endpoint first. Load models asks the saved endpoint.");
+        return;
+      }
+      target = "saved";
+    }
+    clearModelList();
+    $("models-status").textContent = "Loading the model names.";
+    call(api.list_models(target)).then(function (res) {
+      if (!res.ok) {
+        $("models-status").textContent = "";
+        showError(res.error);
+        return;
+      }
+      var names = Array.isArray(res.models) ? res.models : [];
+      var list = $("set-model-list");
+      var first = textEl("option", "Choose a loaded model");
+      first.value = "";
+      list.appendChild(first);
+      names.forEach(function (name) {
+        var opt = textEl("option", name);
+        opt.value = String(name);
+        list.appendChild(opt);
+      });
+      show("set-model-list", true);
+      $("models-status").textContent = names.length + " model(s). Choose one, or type a name.";
+    });
+  }
+
+  function onModelChosen() {
+    var name = $("set-model-list").value;
+    if (name) {
+      $("set-model").value = name;
+    }
+  }
+
   function renderSettings(st) {
-    loadedSettings = { url: st.base_url || "", model: st.model || "" };
-    $("set-url").value = loadedSettings.url;
+    loadedSettings = { url: st.base_url || "", model: st.model || "", provider: st.provider || null };
+    renderProviders(st);
     $("set-model").value = loadedSettings.model;
     $("set-key").value = "";
+    // The state lines show the values in use (CR-14 K8a).
+    $("set-url-state").textContent = loadedSettings.url ? "In use: " + loadedSettings.url : NOT_SET;
+    $("set-model-state").textContent = loadedSettings.model ? "In use: " + loadedSettings.model : NOT_SET;
     $("set-endpoint-label").textContent = st.endpoint_label
       ? "The endpoint has a " + (st.endpoint_label === "remote" ? "remote address." : "local address.")
       : "No endpoint is set.";
-    var source = st.key_source === "store" || st.key_source === "environment" ? st.key_source : "none";
-    $("set-key-status").textContent = KEY_TEXT[source] + ".";
+    $("set-key-status").textContent = keyStateText(st);
     var list = $("set-overrides");
     clear(list);
     (Array.isArray(st.overridden_by) ? st.overridden_by : []).forEach(function (name) {
@@ -666,6 +847,7 @@
     // open now can show an old endpoint. Close it (lead ruling E15).
     hideConfirm();
     $("settings-status").textContent = "";
+    clearModelList();
     call(api.model_settings()).then(function (st) {
       if (!st.ok) {
         showError(st.error);
@@ -812,6 +994,10 @@
     $("settings-close").addEventListener("click", closeSettings);
     $("settings-save").addEventListener("click", onSaveSettings);
     $("settings-clear-key").addEventListener("click", onClearKey);
+    $("set-provider").addEventListener("change", onProviderChange);
+    $("load-models").addEventListener("click", onLoadModels);
+    $("set-model-list").addEventListener("change", onModelChosen);
+    $("sign-out").addEventListener("click", onSignOut);
 
     refreshStatus().then(function (st) {
       if (!st.ok) {

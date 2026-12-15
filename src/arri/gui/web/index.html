@@ -35,40 +35,62 @@
       <button id="error-close" type="button" class="link-button">Close</button>
     </div>
 
-    <!-- The AI model settings (CR-13). The key field is never filled from saved data. -->
+    <!--
+      The AI model settings (CR-13, CR-14). The key field is never filled from
+      saved data. The provider list comes from model_settings(); the page has
+      no copy of a preset URL.
+    -->
     <section id="settings" class="card" hidden>
       <div class="card-head">
         <h2>AI model settings</h2>
         <button id="settings-close" type="button">Close</button>
       </div>
-      <p class="muted small">Explain sends the data of one principal to this endpoint. Use any endpoint with the OpenAI-compatible chat completions protocol.</p>
+      <p class="muted small">Explain sends the data of one principal to this endpoint. Choose Ollama (local), or a custom endpoint with the OpenAI-compatible chat completions protocol. ARRI does not test other providers in this release.</p>
       <div class="form-grid">
+        <label for="set-provider">Provider</label>
+        <select id="set-provider"></select>
         <label for="set-url">Endpoint URL</label>
-        <input id="set-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434/v1">
+        <input id="set-url" type="text" autocomplete="off" spellcheck="false">
+        <span id="set-url-state" class="field-state muted small"></span>
         <label for="set-model">Model name</label>
-        <input id="set-model" type="text" autocomplete="off" spellcheck="false" placeholder="qwen3:14b">
+        <input id="set-model" type="text" autocomplete="off" spellcheck="false">
+        <span id="set-model-state" class="field-state muted small"></span>
+        <span class="field-state">
+          <button id="load-models" type="button">Load models</button>
+          <select id="set-model-list" aria-label="Loaded models" hidden></select>
+          <span id="models-status" class="muted small"></span>
+        </span>
         <label for="set-key">API key</label>
         <input id="set-key" type="password" autocomplete="off" spellcheck="false" placeholder="Not needed for most local servers">
+        <span id="set-key-status" class="field-state small"></span>
       </div>
       <p id="set-endpoint-label" class="muted small"></p>
-      <p id="set-key-status" class="small"></p>
       <ul id="set-overrides" class="note-list small" hidden></ul>
       <div class="actions">
         <button id="settings-save" type="button" class="primary">Save</button>
         <button id="settings-clear-key" type="button">Clear key</button>
         <span id="settings-status" class="muted small"></span>
       </div>
-      <p class="hint">ARRI keeps the API key in the secret store of the operating system (the Keychain on macOS), not in a file. LLM_API_KEY in the environment comes first. The endpoint URL and the model name go into llm.json in the ARRI state folder.</p>
+      <p class="hint">ARRI keeps the API key in the secret store of the operating system (the Keychain on macOS), not in a file. ARRI sends the saved key only to the endpoint that was set when you saved it. Load models asks the endpoint for its model names; it sends no RBAC data. LLM_API_KEY in the environment comes first and goes to any endpoint. The endpoint URL and the model name go into llm.json in the ARRI state folder.</p>
     </section>
 
     <!-- Screen 1: start. Who is signed in, and the Sign in button. -->
     <section id="start" class="card" hidden>
       <h2>Sign-in</h2>
       <p id="start-text" class="muted">ARRI reads the role assignments with your Azure sign-in.</p>
+      <div class="form-grid">
+        <label for="tenant">Tenant (ID or domain)</label>
+        <input id="tenant" type="text" autocomplete="off" spellcheck="false">
+        <span class="field-state muted small">Optional. Leave empty to let Microsoft pick the tenant. If ARRI finds no subscriptions, type the tenant of the subscription.</span>
+      </div>
       <div class="actions">
         <button id="sign-in" type="button" class="primary">Sign in</button>
+        <span id="sign-out-box" class="sign-out-box" hidden>
+          <button id="sign-out" type="button">Sign out</button>
+          <span class="muted small">This also signs out the arri CLI and the MCP server on this computer.</span>
+        </span>
       </div>
-      <p class="hint">Sign in opens your browser. If you close the browser without a sign-in, ARRI waits up to 300 s and then shows an error. Sign out: run <code>arri logout</code> in a terminal.</p>
+      <p class="hint">Sign in opens your browser. If you close the browser without a sign-in, ARRI waits up to 300 s and then shows an error.</p>
     </section>
 
     <!-- Screen 2: the subscriptions, with check boxes, and the Scan button. -->
@@ -148,6 +170,7 @@
           <h3>Send this principal to the AI model?</h3>
           <p id="confirm-endpoint" class="mono confirm-line"></p>
           <p id="confirm-leaves" class="confirm-line"></p>
+          <p id="confirm-key" class="confirm-line"></p>
           <p id="confirm-size" class="muted small"></p>
           <p class="muted small">ARRI asks once for each endpoint in this window. Later Explain calls to the same endpoint run at once.</p>
           <div class="actions">

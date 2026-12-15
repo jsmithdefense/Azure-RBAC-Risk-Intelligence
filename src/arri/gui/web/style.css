@@ -564,7 +564,8 @@ table.detail-table .sev {
   margin-top: 10px;
 }
 
-.form-grid input {
+.form-grid input,
+.form-grid select {
   font: inherit;
   width: 100%;
   padding: 6px 8px;
@@ -572,6 +573,34 @@ table.detail-table .sev {
   border-radius: 6px;
   background: var(--surface);
   color: var(--text);
+}
+
+/* The endpoint field of a preset is read-only (CR-14 K1d). */
+.form-grid input[readonly] {
+  background: var(--bg);
+  color: var(--muted);
+}
+
+/* A state line or a control under a field, in the second column. */
+.field-state {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: -4px;
+  overflow-wrap: anywhere;
+}
+
+.field-state select {
+  width: auto;
+  max-width: 100%;
+}
+
+.sign-out-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .note-list {

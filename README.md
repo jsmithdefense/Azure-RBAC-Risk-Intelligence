@@ -1,15 +1,15 @@
 # ARRI: Azure RBAC Risk Intelligence
 
-Status: early release (v0.1.0). Not stable. See [What is validated](#what-is-validated).
+Status: early release (v0.1.1). Not stable. See [What is validated](#what-is-validated).
 
-ARRI reads the role assignments of your Azure subscriptions. It puts each assigned role in a risk class by its permissions, and it ranks the principals (users, groups, service principals and managed identities) by a score. The result is one ranked list of who holds risky access across the subscriptions that you select. Where Microsoft documents the rule for a class, the report gives the Microsoft Learn page.
+ARRI reads the role assignments of your Azure subscriptions. It puts each assigned role in a risk class by its permissions, and it ranks the principals (users, groups, service principals and managed identities) by severity, then by score. The result is one ranked list of who holds risky access across the subscriptions that you select. Where Microsoft documents the rule for a class, the report gives the Microsoft Learn page.
 
 The scan needs no AI model. An optional AI step writes a summary and remediation actions for the principals that you select.
 
 **Not in this version:**
 
 - ARRI reads Azure role assignments only. It does not read Microsoft Entra directory roles, PIM eligible assignments, deny assignments or conditions (ABAC).
-- A CLI scan shows and saves only the 10 principals with the highest scores.
+- A CLI scan shows and saves only the first 10 principals in the ranking.
 - The CLI always asks questions. It has no flag to run without them.
 
 ## Install
@@ -140,8 +140,8 @@ To start remediation, answer `y` to `Run remediation engine? [y/N]` at the end o
 - Each action asks `Execute this remediation? [y/N]`, unless it is blocked.
 - A remove action runs only when you start the scan with `arri --allow-remove-assignments`. Its principal, role and scope must also agree with an assignment in the report.
 - ARRI shows each other remove action with a `blocked:` line and does not run it.
-- After a delete, ARRI reads the assignments again. If this second read fails, ARRI still shows the result as a success. Examine the audit file.
-- Each action that runs or is blocked goes into `reports/remediation_audit_<time>.json` in the working directory, also when `ARRI_REPORTS_DIR` is set.
+- After a delete, ARRI reads the assignments again to make sure that the assignment is gone. If this second read fails, ARRI shows the result as `UNVERIFIED`. Then examine the assignment in the Azure portal.
+- Each action that runs or is blocked goes into `remediation_audit_<time>.json` in the reports folder.
 
 > **Disclaimer.** An AI model writes the remediation actions. Nobody has verified them. A change to a role assignment can break production access. Before you approve an action, make sure that the principal, the role and the scope are correct, and that your organization approves the change. The author accepts no liability for changes that you make to your Azure environment.
 
@@ -152,7 +152,7 @@ To start remediation, answer `y` to `Run remediation engine? [y/N]` at the end o
 | Name | Kind | What it does |
 |---|---|---|
 | `azure_rbac_analyze` | tool | Full analysis. Saves a report file and returns its `report_id`. |
-| `azure_rbac_get_high_risk` | tool | The principals with the highest scores. |
+| `azure_rbac_get_high_risk` | tool | The first principals in the ranking (severity, then score). |
 | `azure_rbac_explain_role` | tool | The class and the permissions of one role. |
 | `azure_rbac_enrich` | tool | The AI step for a saved report. By default (`dry_run` true), it only shows the plan and sends nothing. |
 | `azure_rbac_export_pdf` | tool | A PDF of a saved report. |
@@ -201,6 +201,8 @@ The score of one assignment is the sum of three numbers:
 
 An assignment is Critical from 75, High from 60 and Medium from 40. The score of a principal is the sum of its assignments: Critical from 150, High from 120, Medium from 80. The severity of a principal is never lower than the severity of its worst assignment.
 
+ARRI ranks the principals by severity first, then by score. Thus a principal with one Critical assignment ranks above a principal with a higher score that is only Medium.
+
 **The weights and thresholds are ARRI's own judgment.** Microsoft publishes no such numbers. Each report and each scan says so. In the report, each assignment has a `basis` and, where Microsoft documents the rule, a `source`. To use your own weights, set `ARRI_RISK_WEIGHTS` to a JSON file with the same keys as `src/arri/config/risk_weights.json`.
 
 **Other limits:**
@@ -209,6 +211,18 @@ An assignment is Critical from 75, High from 60 and Medium from 40. The score of
 - ARRI scores a management group scope as a subscription scope.
 - A group is one principal. ARRI counts its members, but it does not score them.
 - ARRI does not find privilege escalation paths, and it does not compare the tenant before and after a remediation.
+
+## Potential additions
+
+ARRI does not do these things. They are ideas for whoever builds on ARRI, with no plan or date:
+
+- **Microsoft Entra ID:** directory roles (for example Global Administrator), next to the Azure roles.
+- **More of Azure RBAC:** PIM eligible assignments, deny assignments, conditions on assignments (ABAC), a separate weight for a management group scope, and the members of a group as principals.
+- **Credential operations from Microsoft data:** take the list from Microsoft's provider operations data, in place of ARRI's own list of names.
+- **A check for new built-in roles:** compare the packaged role data with Microsoft's current list.
+- **Use of access:** the last sign-in of a principal, to find access that nobody uses.
+- **Attack paths:** how one permission leads to another. BloodHound, with its AzureHound collector, already does this.
+- **A scan with no questions:** for scripts and CI.
 
 ## What is validated
 

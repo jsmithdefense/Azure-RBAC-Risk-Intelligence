@@ -62,6 +62,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
+import pytest
 
 from azure.core.exceptions import ResourceNotFoundError
 
@@ -417,6 +418,13 @@ def _run(principals, world: FakeWorld) -> EngineRun:
     return EngineRun(buffer.getvalue(), world, records)
 
 
+@pytest.fixture
+def _no_reports_dir(monkeypatch):
+    # The test reads the audit file in <cwd>/reports. Thus remove
+    # ARRI_REPORTS_DIR, so that the shell environment cannot change the folder.
+    monkeypatch.delenv("ARRI_REPORTS_DIR", raising=False)
+
+
 def _assert_only_deleted(run: EngineRun, label: str) -> None:
     got = run.world.deleted_labels()
     assert got == [label], f"expected one delete of {label!r}, got {got} (calls {run.world.deletes})"
@@ -444,6 +452,7 @@ def _assert_failed_no_delete(run: EngineRun) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_single_exact_assignment_is_deleted() -> None:
     world = FakeWorld([("rg", _USER_A, "Owner", _SCOPE_RG)])
     run = _run(_report("Owner", _SCOPE_RG), world)
@@ -498,6 +507,7 @@ def test_target_sub_deletes_only_sub_when_sub_listed_first() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_only_parent_owner_target_child_fails_without_delete() -> None:
     world = FakeWorld([("sub", _USER_A, "Owner", _SCOPE_SUB)])
     run = _run(_report("Owner", _SCOPE_RG), world)
@@ -505,6 +515,7 @@ def test_only_parent_owner_target_child_fails_without_delete() -> None:
     assert _norm(_SCOPE_RG) in run.error_text, f"the error does not name the scope: {run.error_text!r}"
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_only_child_owner_target_parent_fails_without_delete() -> None:
     world = FakeWorld([("rg", _USER_A, "Owner", _SCOPE_RG)])
     run = _run(_report("Owner", _SCOPE_SUB), world)
@@ -512,6 +523,7 @@ def test_only_child_owner_target_parent_fails_without_delete() -> None:
     assert _norm(_SCOPE_SUB) in run.error_text, f"the error does not name the scope: {run.error_text!r}"
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_other_role_at_scope_is_not_a_match() -> None:
     world = FakeWorld([
         ("rg-reader", _USER_A, "Reader", _SCOPE_RG),
@@ -526,6 +538,7 @@ def test_other_role_at_scope_is_not_a_match() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_action_scope_upper_case_and_trailing_slash() -> None:
     world = FakeWorld([("rg", _USER_A, "Owner", _SCOPE_RG)])
     run = _run(_report("Owner", _SCOPE_RG.upper() + "/"), world)
@@ -533,6 +546,7 @@ def test_action_scope_upper_case_and_trailing_slash() -> None:
     _assert_success(run)
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_azure_scope_other_case_and_trailing_slash() -> None:
     azure_scope = _SCOPE_RG.replace("resourceGroups/rg-judge", "resourcegroups/RG-Judge") + "/"
     world = FakeWorld([("rg", _USER_A, "Owner", azure_scope)])
@@ -550,6 +564,7 @@ def test_case_and_slash_with_parent_present() -> None:
     _assert_only_deleted(run, "rg")
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_scope_prefix_is_not_a_match() -> None:
     # rg-judge2 starts with the text of rg-judge, but it is a different scope.
     world = FakeWorld([("rg2", _USER_A, "Owner", _SCOPE_RG + "2")])
@@ -562,6 +577,7 @@ def test_scope_prefix_is_not_a_match() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_two_exact_matches_fail_without_delete() -> None:
     world = FakeWorld([
         ("rg-1", _USER_A, "Owner", _SCOPE_RG),
@@ -577,6 +593,7 @@ def test_two_exact_matches_fail_without_delete() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_other_principal_only_is_never_deleted() -> None:
     world = FakeWorld([("b-rg", _USER_B, "Owner", _SCOPE_RG)], leak_other_principals=True)
     run = _run(_report("Owner", _SCOPE_RG), world)
@@ -601,6 +618,7 @@ def test_other_principal_listed_first_is_never_deleted() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_post_check_ignores_same_role_at_parent() -> None:
     world = FakeWorld([
         ("rg", _USER_A, "Owner", _SCOPE_RG),
@@ -611,6 +629,7 @@ def test_post_check_ignores_same_role_at_parent() -> None:
     _assert_success(run)
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_post_check_ignores_same_role_at_child() -> None:
     world = FakeWorld([
         ("sub", _USER_A, "Owner", _SCOPE_SUB),
@@ -622,6 +641,7 @@ def test_post_check_ignores_same_role_at_child() -> None:
     _assert_success(run)
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_post_check_reports_target_that_stays() -> None:
     # The fake ignores the delete. The target is still there after it.
     world = FakeWorld([("rg", _USER_A, "Owner", _SCOPE_RG)], ignore_deletes=True)

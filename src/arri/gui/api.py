@@ -238,10 +238,12 @@ class _GuiCore:
             with self._lock:
                 if self._job["state"] in _BUSY_STATES:
                     return _error(_BUSY_TEXT)
-            # In demo mode, these two calls read the demo tenant.
-            credential = analysis_api._credential()
-            self._remember_tenant(credential)
-            found = analysis_api._resolve_target_subscriptions(credential, None)
+            # In demo mode, these two calls read the demo tenant. The GUI
+            # writes no scan line to stdout or stderr (K7a).
+            with analysis_api.quiet_output():
+                credential = analysis_api._credential()
+                self._remember_tenant(credential)
+                found = analysis_api._resolve_target_subscriptions(credential, None)
             subs = []
             for item in found or []:
                 if not isinstance(item, dict) or not item.get("id"):
@@ -781,7 +783,10 @@ class _GuiCore:
                 self._remember_tenant(signin.status())
             except Exception:  # noqa: BLE001  (the scan can run without it)
                 pass
-        result = analysis_api.run_analysis(ids, save_report=True, progress=on_progress)
+        # The CLI prints the scan lines. The GUI shows only its progress bar
+        # (K7a).
+        with analysis_api.quiet_output():
+            result = analysis_api.run_analysis(ids, save_report=True, progress=on_progress)
         view = self._make_view(result)
         with self._lock:
             self._result = view

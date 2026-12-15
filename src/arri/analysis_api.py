@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
@@ -61,6 +62,64 @@ from .risk_model import (
 from .role_taxonomy_generator import permission_lists, resolve_role_classification
 
 
+# The error when no subscription is visible. The CLI and the MCP server show
+# this text. The GUI compares with it and shows its own text (CR-14 K6a).
+NO_SUBSCRIPTIONS_TEXT = (
+    "No enabled Azure subscriptions are visible to this sign-in. "
+    "Confirm that the account has Reader at subscription scope. To use a "
+    "different account, do `arri logout` and then `arri login`."
+)
+
+# The switch of quiet_output(). It is set for one thread only.
+_quiet = threading.local()
+
+
+def _is_quiet() -> bool:
+    """Tell if the current thread is in a quiet_output() block."""
+    return bool(getattr(_quiet, "on", False))
+
+
+@contextlib.contextmanager
+def quiet_output() -> Iterator[None]:
+    """
+    Remove the printed lines of the analysis for the current thread.
+
+    The GUI uses this block around a scan (CR-14 K7). The lines of the
+    analysis (for example "Analyzing subscription" with the subscription ID)
+    then go neither to stdout nor to stderr. The output of other threads
+    does not change. The CLI and the MCP server do not use this block.
+    """
+    before = _is_quiet()
+    _quiet.on = True
+    try:
+        yield
+    finally:
+        _quiet.on = before
+
+
+class _QuietWriter:
+    """
+    A stream for sys.stdout that removes the text of a quiet thread.
+
+    The text of each other thread goes to the target stream.
+    """
+
+    def __init__(self, target: Any) -> None:
+        self._target = target
+
+    def write(self, text: str) -> int:
+        if _is_quiet():
+            return len(text)
+        return self._target.write(text)
+
+    def flush(self) -> None:
+        if not _is_quiet():
+            self._target.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target, name)
+
+
 @contextlib.contextmanager
 def _silenced() -> Iterator[None]:
     """
@@ -70,8 +129,11 @@ def _silenced() -> Iterator[None]:
     the JSON-RPC data on stdout. Thus these lines would make that data bad. If
     the lines go to stderr, the server log still shows them, and stdout stays
     correct.
+
+    In a quiet_output() block, the lines of the current thread go nowhere.
     """
-    with contextlib.redirect_stdout(sys.stderr):
+    target: Any = _QuietWriter(sys.stderr) if _is_quiet() else sys.stderr
+    with contextlib.redirect_stdout(target):
         yield
 
 
@@ -122,11 +184,7 @@ def _resolve_target_subscriptions(
         available = list_subscriptions(credential)
 
     if not available:
-        raise RuntimeError(
-            "No enabled Azure subscriptions are visible to this sign-in. "
-            "Confirm that the account has Reader at subscription scope. To use a "
-            "different account, do `arri logout` and then `arri login`."
-        )
+        raise RuntimeError(NO_SUBSCRIPTIONS_TEXT)
 
     if not subscription_ids:
         return available

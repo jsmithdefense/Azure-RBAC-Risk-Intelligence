@@ -644,8 +644,10 @@ def test_k2c_authorization_only_under_k3(ex, server, case) -> None:
     _no_secret(_dump(result), STORE_KEY, ENV_KEY)
 
 
-@pytest.mark.parametrize("origin, sent", [("http://localhost:11434", True), (LOCAL_ORIGIN, False), (REMOTE_ORIGIN, False)])
-def test_k2c_ollama_sends_the_key_only_for_its_origin(ex, origin, sent) -> None:
+# K12 (review fix) changes this test: list_models("ollama") never sends a
+# key, also a key bound to the origin of the preset.
+@pytest.mark.parametrize("origin, sent", [("http://localhost:11434", False), (LOCAL_ORIGIN, False), (REMOTE_ORIGIN, False)])
+def test_k2c_ollama_sends_no_stored_key(ex, origin, sent) -> None:
     rec = record_open(ex, real=False)
     use_fake_keystore(ex, (STORE_KEY, origin))
     _assert_ok(ex.api().list_models("ollama"), "list_models('ollama')")

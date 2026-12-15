@@ -978,11 +978,23 @@ const handlers = {
   },
 };
 
+// A method in config.hold does not answer until a "release" step. While
+// sign_out is held, progress() gives the state "signing_out" (K11).
+const holds = {};
 const api = {};
 for (const name of Object.keys(handlers)) {
   api[name] = function () {
     const args = Array.from(arguments);
     out.calls.push({ name: name, argc: args.length, args: clone(args.map((a) => (a === undefined ? null : a))) });
+    if ((config.hold || []).indexOf(name) >= 0 && !holds[name]) {
+      if (name === "sign_out") state.job = "signing_out";
+      return new Promise((resolve) => {
+        holds[name] = () => {
+          if (name === "sign_out") state.job = "idle";
+          resolve(clone(handlers[name].apply(null, args)));
+        };
+      });
+    }
     return Promise.resolve(clone(handlers[name].apply(null, args)));
   };
 }
@@ -1099,6 +1111,9 @@ function snap() {
     sign_in_text: byId("sign-in") ? norm(byId("sign-in").textContent) : null,
     text_items: textItems(),
     intervals: timers.intervals,
+    buttons: descendants(root)
+      .filter((e) => e.tagName === "BUTTON" && visible(e))
+      .map((e) => ({ id: e.id, text: norm(e.textContent), disabled: !!e.disabled })),
   };
 }
 
@@ -1115,6 +1130,22 @@ async function runStep(step) {
       const el = byId(step.id);
       if (!el) out.missing.push("#" + step.id);
       else fire(el, "click");
+      await flush();
+      break;
+    }
+    case "user_click": {
+      // A click as a user makes it: a disabled or a hidden control gets no click.
+      const el = byId(step.id) || findButton(step.id);
+      if (!el) out.missing.push(step.id);
+      else if (el.disabled) out.disabled.push(step.id);
+      else if (!visible(el)) out.disabled.push(step.id + " (hidden)");
+      else fire(el, "click");
+      await flush();
+      break;
+    }
+    case "release": {
+      const done = holds[step.name];
+      if (done) done();
       await flush();
       break;
     }

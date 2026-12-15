@@ -33,6 +33,9 @@
   var detailId = null;
   // The principal of the confirm step that waits for Send or Cancel.
   var pendingExplainId = null;
+  // The endpoint URL and the model name that the settings screen loaded.
+  // The page saves them only when a field is different (lead ruling E16).
+  var loadedSettings = null;
 
   function $(id) {
     return document.getElementById(id);
@@ -640,8 +643,9 @@
   };
 
   function renderSettings(st) {
-    $("set-url").value = st.base_url || "";
-    $("set-model").value = st.model || "";
+    loadedSettings = { url: st.base_url || "", model: st.model || "" };
+    $("set-url").value = loadedSettings.url;
+    $("set-model").value = loadedSettings.model;
     $("set-key").value = "";
     $("set-endpoint-label").textContent = st.endpoint_label
       ? "The endpoint has a " + (st.endpoint_label === "remote" ? "remote address." : "local address.")
@@ -678,6 +682,13 @@
     show("settings", false);
   }
 
+  function settingsChanged(url, model) {
+    if (!loadedSettings) {
+      return !!(url.trim() || model.trim());
+    }
+    return url.trim() !== loadedSettings.url.trim() || model.trim() !== loadedSettings.model.trim();
+  }
+
   function onSaveSettings() {
     hideError();
     // The save can change the endpoint. Close an open confirm step (E15).
@@ -687,7 +698,10 @@
     var status = $("settings-status");
     status.textContent = "";
     var steps = Promise.resolve({ ok: true });
-    if (url.trim() || model.trim()) {
+    // Save the endpoint and the model only when a field changed. Else a
+    // save of only the key copies the values of LLM_BASE_URL and LLM_MODEL
+    // from the environment into the user file (lead ruling E16).
+    if (settingsChanged(url, model)) {
       steps = call(api.save_model_settings(url, model));
     }
     steps

@@ -38,6 +38,7 @@ import http.client
 import ipaddress
 import json
 import math
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -81,11 +82,20 @@ class LLMConfig:
         return urllib.parse.urlparse(self.base_url).hostname or ""
 
     def _ip(self) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-        """Give the host as an IP address. Give None if the host is a name."""
+        """
+        Give the host as an IP address. Give None if the host is a name.
+
+        An IPv4-mapped IPv6 address (``::ffff:a.b.c.d``) goes to the IPv4
+        address a.b.c.d. Thus is_loopback and is_local judge it by its IPv4
+        address. Not each supported Python version does this itself.
+        """
         try:
-            return ipaddress.ip_address(self.host)
+            ip = ipaddress.ip_address(self.host)
         except ValueError:
             return None
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        return ip
 
     @property
     def is_loopback(self) -> bool:
@@ -142,8 +152,8 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
     the model run tool. One of these must be true:
     - LLM_BASE_URL is set and is not empty.
     - ARRI_LLM_CONFIG names a file, and that file has a base_url.
-    The base_url in the packaged config/llm.json does not count. (The CLI
-    uses it, because the CLI shows the endpoint and asks first.)
+    A base_url in the packaged config/llm.json does not count. The packaged
+    file gives no endpoint.
     """
     from_env = str(env.get("LLM_BASE_URL") or "").strip()
     if from_env:
@@ -151,6 +161,40 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
     if str(env.get(LLM_CONFIG_ENV) or "").strip():
         return str(file_defaults.get("base_url") or "").strip()
     return ""
+
+
+def missing_settings(file_defaults: dict[str, Any], env: dict[str, str]) -> list[str]:
+    """
+    Return the names of the settings that are missing, in this order:
+    LLM_BASE_URL, LLM_MODEL, LLM_API_KEY.
+
+    - LLM_BASE_URL is missing when configured_base_url gives "".
+    - LLM_MODEL is missing when the environment and the configuration file
+      both give no model name.
+    - LLM_API_KEY is missing only when an endpoint is set, that endpoint is
+      not local (the rule of LLMConfig.is_local), and the environment gives
+      no key. An endpoint text that is not a correct URL is not local. An
+      endpoint that has an @ outside its host part is not local.
+
+    The function does not raise for any text in the settings. It makes no
+    network request. The result has only names, never the value of the key.
+    """
+    missing: list[str] = []
+    base_url = configured_base_url(file_defaults, env)
+    if not base_url:
+        missing.append("LLM_BASE_URL")
+    if not (str(env.get("LLM_MODEL") or "").strip() or str(file_defaults.get("model") or "").strip()):
+        missing.append("LLM_MODEL")
+    if base_url and not str(env.get("LLM_API_KEY") or "").strip():
+        shown = without_user_info(base_url)
+        try:
+            local = "@" not in shown and LLMConfig(base_url=shown, model="").is_local
+        except ValueError:
+            # urllib cannot read the text as a URL.
+            local = False
+        if not local:
+            missing.append("LLM_API_KEY")
+    return missing
 
 
 def without_user_info(url: str) -> str:
@@ -169,6 +213,38 @@ def without_user_info(url: str) -> str:
     if "@" not in parts.netloc:
         return url
     return urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
+def _has_space_or_control(text: str) -> bool:
+    """Tell if text has a white-space character or a control character."""
+    return any(ch.isspace() or unicodedata.category(ch) == "Cc" for ch in text)
+
+
+def endpoint_for_message(url: str) -> str:
+    """
+    Give the endpoint URL in the form for a short message, or "".
+
+    The result has the scheme, the host, the port and the path only. The
+    user-info part, the query part and the fragment are removed, because
+    they can hold a password or a key. The result is "" when the text is
+    not safe to show: it has an @ outside its host part, a white-space
+    character or a control character, or it is not an http or https URL
+    with a host that urllib can read. The function does not raise.
+    """
+    shown = without_user_info(url)
+    if "@" in shown or _has_space_or_control(shown):
+        return ""
+    if not shown.lower().startswith(("http://", "https://")):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(shown)
+        # The read of a port that is not a number raises ValueError.
+        _ = parts.port
+        if not parts.hostname:
+            return ""
+        return urllib.parse.urlunsplit(parts._replace(query="", fragment=""))
+    except ValueError:
+        return ""
 
 
 def _config_number(
@@ -205,6 +281,65 @@ def _config_number(
     return number
 
 
+def usable_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str:
+    """
+    Return the endpoint URL in the form that the client uses, or "" when no
+    endpoint is set. Raise LLMError when an endpoint is set and is not
+    usable.
+
+    resolve_config uses this function. The note at the start of a scan uses
+    it also. Thus the two give the same error for the same endpoint, with
+    or without a model. The function examines the type of the value before
+    it makes a text from it. The rules are in the docstring of
+    resolve_config. The messages show no part of the endpoint.
+    """
+    where_url = "The endpoint URL (LLM_BASE_URL, or base_url in the AI model configuration)"
+    if not isinstance(env.get("LLM_BASE_URL") or file_defaults.get("base_url") or "", str):
+        raise LLMError(
+            "The value of 'base_url' in the AI model configuration must be text. "
+            "Set LLM_BASE_URL, or correct base_url in the file that "
+            "ARRI_LLM_CONFIG names."
+        )
+    base_url = configured_base_url(file_defaults, env)
+    if not base_url:
+        return ""
+    if _has_space_or_control(base_url):
+        raise LLMError(
+            f"{where_url} has a white-space character or a control character. "
+            "Remove that character. This message does not show the URL."
+        )
+    base_url = without_user_info(base_url)
+
+    if "@" in base_url:
+        raise LLMError(
+            "The endpoint URL (LLM_BASE_URL, or base_url in the AI model "
+            "configuration) has an @ outside its host part. A password in the "
+            "URL is not used and must be removed: ARRI sends only the key from "
+            "LLM_API_KEY. If a part of the path needs an @, write it as %40. "
+            "This message does not show the URL, because it can hold a password."
+        )
+    if not base_url.lower().startswith(("http://", "https://")):
+        raise LLMError(
+            f"{where_url} must start with http:// or https://. For example, "
+            "use http://localhost:11434/v1 for Ollama. This message does not "
+            "show the URL."
+        )
+    try:
+        parts = urllib.parse.urlsplit(base_url)
+        # The read of a port that is not a number raises ValueError.
+        _ = parts.port
+        readable = bool(parts.hostname)
+    except ValueError:
+        readable = False
+    if not readable:
+        raise LLMError(
+            f"{where_url} is not a correct URL. It has no host, or a part of "
+            "it cannot be read. For example, use http://localhost:11434/v1 "
+            "for Ollama. This message does not show the URL."
+        )
+    return base_url
+
+
 def resolve_config(
     file_defaults: dict[str, Any],
     env: dict[str, str],
@@ -223,7 +358,13 @@ def resolve_config(
 
     A user-info part in the endpoint URL (``user:password@``) is removed. See
     without_user_info. A value that is not usable raises LLMError, and the
-    message names the key.
+    message names the key. No other error type comes from an endpoint or a
+    model that is not usable. These are not usable:
+    - A base_url or a model in the configuration file that is not text.
+    - An endpoint that has a white-space character or a control character.
+    - An endpoint that does not start with ``http://`` or ``https://``.
+    - An endpoint that has no host, or that urllib cannot read.
+    The messages for the endpoint show no part of the endpoint.
 
     A URL that still has the character ``@`` after that removal is not
     usable. Python reads a password with ``#``, ``/`` or ``?`` as a part of
@@ -231,28 +372,29 @@ def resolve_config(
     part, and the password would stay in the URL. The message for such a URL
     shows no part of the URL. A percent-encoded ``%40`` is not that
     character.
+
+    The endpoint is examined first (see usable_base_url). Thus an endpoint
+    that is not usable gives its error also when no model is set.
     """
-    base_url = without_user_info(configured_base_url(file_defaults, env))
-    model = (model_override or env.get("LLM_MODEL") or file_defaults.get("model") or "").strip()
-
-    if "@" in base_url:
-        raise LLMError(
-            "The endpoint URL (LLM_BASE_URL, or base_url in the AI model "
-            "configuration) has an @ outside its host part. A password in the "
-            "URL is not used and must be removed: ARRI sends only the key from "
-            "LLM_API_KEY. If a part of the path needs an @, write it as %40. "
-            "This message does not show the URL, because it can hold a password."
-        )
-
+    base_url = usable_base_url(file_defaults, env)
     if not base_url:
         raise LLMError(
             "No LLM endpoint is configured. Set LLM_BASE_URL, or add base_url to "
-            "config/llm.json. For example, use https://openrouter.ai/api/v1 for "
-            "OpenRouter, or http://localhost:11434/v1 for Ollama."
+            "the file that ARRI_LLM_CONFIG names. For example, use "
+            "https://openrouter.ai/api/v1 for OpenRouter, or "
+            "http://localhost:11434/v1 for Ollama."
         )
+    model = model_override or env.get("LLM_MODEL") or file_defaults.get("model") or ""
+    if not isinstance(model, str):
+        raise LLMError(
+            "The value of 'model' in the AI model configuration must be text. "
+            "Set LLM_MODEL, or correct model in the file that ARRI_LLM_CONFIG names."
+        )
+    model = model.strip()
     if not model:
         raise LLMError(
-            "No model is configured. Set LLM_MODEL, or add model to config/llm.json."
+            "No model is configured. Set LLM_MODEL, or add model to the file "
+            "that ARRI_LLM_CONFIG names."
         )
 
     all_prices = file_defaults.get("pricing") or {}
@@ -379,7 +521,7 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
         raise LLMError(
             f"{cfg.base_url} did not answer in {cfg.timeout_seconds} seconds. "
             "A local model on a small computer can be slow. Increase "
-            "timeout_seconds in config/llm.json."
+            "timeout_seconds in the file that ARRI_LLM_CONFIG names."
         ) from exc
     except (http.client.HTTPException, OSError) as exc:
         # For example, the server closes the connection before the answer.
@@ -447,7 +589,8 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
         finish = choices[0].get("finish_reason")
         raise LLMError(
             f"{cfg.model} sent an empty answer (finish_reason={finish!r}). "
-            "If finish_reason is 'length', increase max_tokens in config/llm.json."
+            "If finish_reason is 'length', increase max_tokens in the file "
+            "that ARRI_LLM_CONFIG names."
         )
 
     return text

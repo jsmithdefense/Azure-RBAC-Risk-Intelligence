@@ -1,17 +1,18 @@
 {
   "_comment": [
-    "This is the endpoint for AI enrichment. Use any endpoint that accepts the",
+    "These are the settings for AI enrichment. This file gives no endpoint and",
+    "no model. You must set them: LLM_BASE_URL and LLM_MODEL in the environment,",
+    "or base_url and model here. Use any endpoint that accepts the",
     "OpenAI-compatible chat completions protocol.",
-    "An environment variable replaces a value here: LLM_BASE_URL, LLM_MODEL, LLM_API_KEY.",
+    "An environment variable replaces a value here: LLM_BASE_URL, LLM_MODEL.",
     "Do not put an API key in this file. Git controls this file. The tool reads",
-    "the key only from the environment. Use LLM_API_KEY, or a .env file. Git does",
-    "not control a .env file.",
+    "the key only from the environment. Set LLM_API_KEY in the environment.",
     "Refer to 'presets' below for example endpoints. Some of them are local",
     "servers. A local server keeps your RBAC data in your network."
   ],
 
-  "base_url": "https://openrouter.ai/api/v1",
-  "model": "z-ai/glm-5.2",
+  "base_url": "",
+  "model": "",
 
   "max_tokens": 4000,
   "temperature": 0.0,

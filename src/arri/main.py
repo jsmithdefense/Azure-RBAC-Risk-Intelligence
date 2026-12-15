@@ -13,7 +13,7 @@ from azure.core.exceptions import ClientAuthenticationError
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import signin
-from .ai_enrichment import run_ai_enrichment
+from .ai_enrichment import model_setup_note, run_ai_enrichment
 from .config_loader import load_risk_config
 from .pdf_report import generate_pdf_report
 from .rbac_collector import (
@@ -467,7 +467,16 @@ def _run() -> None:
         client_factory = AuthorizationManagementClient
         name_lookup = resolve_principal_name
         member_lookup = get_group_member_count
-    
+
+    # Tell the user early which AI model settings are missing. The note is
+    # one line on stderr. It never stops the scan, also with --quiet.
+    note = model_setup_note()
+    if note:
+        # Write the stdout text first. Thus the note is in its place when
+        # stdout and stderr go to the same file.
+        sys.stdout.flush()
+        print(note, file=sys.stderr)
+
     if not available_subs:
         print("No active subscriptions found.")
         if not args.demo:

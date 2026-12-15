@@ -31,7 +31,14 @@ from .engine import (  # noqa: F401  (older code imports these names from here)
     _render_summary_text,
     sanitize_remediation_actions,
 )
-from .llm_client import LLMError, configured_base_url, resolve_config
+from .llm_client import (
+    LLMError,
+    configured_base_url,
+    endpoint_for_message,
+    missing_settings,
+    resolve_config,
+    usable_base_url,
+)
 
 
 def _select_principals(
@@ -119,6 +126,73 @@ NO_MODEL_LINE = (
 )
 
 
+def _error_line(exc: BaseException) -> str:
+    """Give the text of an error on one line. An error with no text gives its type name."""
+    return " ".join(str(exc).split()) or type(exc).__name__
+
+
+def model_setup_note() -> str | None:
+    """
+    Give the note about the AI model for the start of a scan, or None.
+
+    The note is one line that starts with "Note:". It is None when nothing
+    is missing and the configuration is usable. These are the notes:
+    - No endpoint: the note says that no AI model is configured.
+    - An endpoint is set and it is not usable (usable_base_url raises
+      LLMError): "AI enrichment unavailable" and the text of that error,
+      with or without a model.
+    - An endpoint and a model are set, but the configuration is not usable
+      (resolve_config raises LLMError): the same note with that error.
+    - A setting is missing: the note names only the settings that are
+      missing.
+    The AI step prints the same error text as an "unavailable" note.
+    - Each other error: "AI enrichment unavailable" and the error text.
+
+    The function never raises an Exception, because the note must never
+    stop a scan. It does not catch Ctrl-C. The note never shows the value
+    of LLM_API_KEY. It shows the endpoint in the form of
+    endpoint_for_message: no user-info part, no query part and no fragment.
+    """
+    try:
+        return _model_setup_note()
+    except Exception as exc:  # noqa: BLE001  (the note must never stop a scan)
+        return f"Note: AI enrichment unavailable: {_error_line(exc)}"
+
+
+def _model_setup_note() -> str | None:
+    """Make the note of model_setup_note. This function can raise."""
+    env = dict(os.environ)
+    file_defaults = load_llm_defaults()
+    # The AI step does the same examinations in the same order. Thus the
+    # note and the AI step give the same error. model_setup_note makes the
+    # "unavailable" note from an LLMError of these two calls.
+    endpoint_is_set = bool(usable_base_url(file_defaults, env))
+    missing = missing_settings(file_defaults, env)
+    if endpoint_is_set and "LLM_MODEL" not in missing:
+        resolve_config(file_defaults, env)
+    if not missing:
+        return None
+    if "LLM_BASE_URL" in missing:
+        names = "LLM_BASE_URL and LLM_MODEL" if "LLM_MODEL" in missing else "LLM_BASE_URL"
+        return (
+            "Note: no AI model is configured. The scan, the scores and the report do "
+            "not need a model. ARRI skips the AI summaries and the remediation "
+            f"actions. To use a model, set {names}. A hosted endpoint also needs "
+            "LLM_API_KEY."
+        )
+
+    parts: list[str] = []
+    if "LLM_MODEL" in missing:
+        parts.append("LLM_MODEL is not set, so ARRI skips the AI summaries and the remediation actions.")
+    if "LLM_API_KEY" in missing:
+        endpoint = endpoint_for_message(configured_base_url(file_defaults, env))
+        shown = f" {endpoint}" if endpoint else ""
+        parts.append(f"LLM_API_KEY is not set, and the AI endpoint{shown} is remote.")
+        if "LLM_MODEL" not in missing:
+            parts.append("Set LLM_API_KEY.")
+    return "Note: " + " ".join(parts)
+
+
 def run_ai_enrichment(
     report_path: str,
     top_principals: list[Any],
@@ -129,31 +203,46 @@ def run_ai_enrichment(
     """
     Do the AI step of the CLI.
 
-    First, find the model configuration. If no endpoint is configured, print
-    NO_MODEL_LINE and return. Do not ask the user to select principals then.
-    Otherwise ask for the selection, then show the endpoint and ask for
-    consent, as before.
+    This is the order:
+    1. Read the model configuration. If it cannot be read, print the error
+       and return.
+    2. If no endpoint is configured, print NO_MODEL_LINE and return.
+    3. Make the configuration (resolve_config). If it is not usable, for
+       example with no model, print the error and return.
+    4. If the endpoint is remote and LLM_API_KEY is not set, show the
+       endpoint and ask the user. Continue only if the user types y. The
+       line shows the endpoint in the form of endpoint_for_message.
+    5. Ask the user to select principals. Then show the endpoint and ask
+       for consent.
+
+    Thus the user selects principals only when the configuration is usable.
+    Each error of steps 1 to 3 stops only the AI step. The questions of the
+    CLI that come after the AI step still come. Ctrl-C is not caught here.
     """
     env = dict(os.environ)
     try:
         file_defaults = load_llm_defaults()
-    except (OSError, ValueError) as exc:
-        print(f"AI enrichment unavailable: {exc}")
+        cfg = resolve_config(file_defaults, env) if usable_base_url(file_defaults, env) else None
+        # missing_settings also makes the note at the start of a scan. Thus
+        # the note and the question about the key agree.
+        ask_about_key = cfg is not None and "LLM_API_KEY" in missing_settings(file_defaults, env)
+    except Exception as exc:  # noqa: BLE001  (an error here must stop only the AI step)
+        print(f"AI enrichment unavailable: {_error_line(exc)}")
         return
 
-    if not configured_base_url(file_defaults, env):
+    if cfg is None:
         print(NO_MODEL_LINE)
         return
+
+    if ask_about_key:
+        print(f"The AI endpoint {endpoint_for_message(cfg.base_url)} is remote, and LLM_API_KEY is not set.")
+        if input("Continue without a key? [y/N]: ").strip().lower() != "y":
+            print("AI enrichment skipped.")
+            return
 
     selected = _select_principals(top_principals, principal_names)
     if not selected:
         print("AI enrichment skipped.")
-        return
-
-    try:
-        cfg = resolve_config(file_defaults, env)
-    except LLMError as exc:
-        print(f"AI enrichment unavailable: {exc}")
         return
 
     # The engine reads the principals from the report file. report_writer

@@ -617,10 +617,9 @@ def _assert_no_model(result: _Result) -> None:
 
 
 def test_r2_no_endpoint_exits_2_and_makes_no_request() -> None:
-    # No LLM_BASE_URL and no ARRI_LLM_CONFIG. The packaged config/llm.json
-    # has a base_url, but it does not count here.
-    packaged = json.loads((sb.PKG / "config" / "llm.json").read_text(encoding="utf-8"))
-    assert str(packaged.get("base_url", "")).strip(), "the packaged config/llm.json has no base_url"
+    # No LLM_BASE_URL and no ARRI_LLM_CONFIG. Stage 3c, A1: the packaged
+    # config/llm.json gives no endpoint. Before stage 3c it gave one, and
+    # that endpoint did not count here.
     _assert_no_model(_run(via="none"))
 
 

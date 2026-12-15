@@ -310,6 +310,14 @@ class _GuiCore:
             target = Path(chosen).expanduser()
             if target.suffix.lower() != ".pdf":
                 target = target.with_name(target.name + ".pdf")
+                # The native panel asked about an overwrite only for the
+                # chosen name, not for the name with ".pdf". Thus do not
+                # overwrite a file that has the new name (G7).
+                if target.exists():
+                    return _error(
+                        f"The file {target.name} exists. ARRI does not overwrite it. "
+                        "Export again and choose a different name."
+                    )
             made = Path(pdf_report.generate_pdf_report(report_path))
             if made.resolve() != target.resolve():
                 shutil.copyfile(made, target)

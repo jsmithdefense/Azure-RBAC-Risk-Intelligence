@@ -52,6 +52,28 @@ from .config_loader import LLM_CONFIG_ENV
 # where the data goes. The tool does not block remote endpoints.
 _MACHINE_HOSTS = {"localhost", "0.0.0.0", "host.docker.internal"}
 
+# An IP address in one of these ranges is local. Each other IP address is
+# remote. The ranges are given here, and the code does not use
+# ipaddress.is_private. The set of is_private is larger (it has, for example,
+# the documentation ranges), and it can change with the Python version.
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(text)
+    for text in (
+        # Loopback.
+        "127.0.0.0/8",
+        "::1/128",
+        # The private IPv4 ranges of RFC 1918.
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        # Link-local.
+        "169.254.0.0/16",
+        "fe80::/10",
+        # IPv6 unique local addresses.
+        "fc00::/7",
+    )
+)
+
 
 class LLMError(RuntimeError):
     """The endpoint did not answer, or its answer is not usable."""
@@ -112,15 +134,22 @@ class LLMConfig:
     @property
     def is_local(self) -> bool:
         """
-        Return True if the endpoint is on your machine or in your network.
+        Return True if the address of the endpoint is a local address.
 
-        A private IP literal is local. A host name is never local only
-        because it starts with digits, for example 10.example.com.
+        The host is local when it is a name in _MACHINE_HOSTS, or an IP
+        address in a range of _LOCAL_NETWORKS. Each other IP address and
+        each other host name is remote. A host name is never local only
+        because it starts with digits, for example 10.example.com. The rule
+        makes no DNS lookup.
+
+        The rule judges the address only. It cannot know who operates the
+        server. A wrong "remote" gives the user one more question. A wrong
+        "local" hides a note and a question. Thus the rule prefers "remote".
         """
-        if self.is_loopback:
+        if self.host.lower() in _MACHINE_HOSTS:
             return True
         ip = self._ip()
-        return ip is not None and ip.is_private
+        return ip is not None and any(ip in network for network in _LOCAL_NETWORKS)
 
     def describe_endpoint(self) -> str:
         """

@@ -35,11 +35,11 @@ arri logout     # remove the saved sign-in
 ```
 
 - `arri login` opens a browser one time and saves the sign-in. Later scans use the saved sign-in and open no browser.
-- There is one exception. If Microsoft asks for a new sign-in, a CLI scan opens the browser one more time. An example is a claim or a scope that the saved sign-in does not have.
+- There is one exception. If Microsoft asks for a new sign-in, a CLI scan opens the browser one more time. For example, Microsoft asks for a new sign-in when the scan needs a claim or a scope that the saved sign-in does not have.
 - ARRI sets no age limit on the saved sign-in. The sign-in stays until you run `arri logout`, or until Microsoft or the tenant ends it.
 - A scan with no saved sign-in opens the browser itself and saves the sign-in.
 - The tokens go into the encrypted store of the operating system. This store is the macOS Keychain, libsecret on Linux, or a file that DPAPI protects on Windows. ARRI never stores a token unencrypted.
-- If the encrypted store is not usable, `arri login` stops with an error. A scan then does one browser sign-in and keeps it in memory for that run.
+- If the encrypted store is not usable, `arri login` stops with an error. In that case, a scan does one browser sign-in and keeps it in memory for that run.
 - The file `signin.json` in `~/.arri` (or in the folder that `ARRI_STATE_DIR` names) holds who signed in and when. It holds no token.
 - `arri login --tenant TENANT` signs in to one tenant. `TENANT` is the tenant ID or the domain name that the Azure portal shows. Use it for a personal Microsoft account, or when your account is in more than one tenant. Without it, Microsoft selects the tenant. That tenant possibly has no subscriptions.
 - ARRI does not use `az login` and does not use `DefaultAzureCredential`.
@@ -307,7 +307,7 @@ The built-in `Reader` role has `*/read`, which includes the three read operation
 
 Microsoft documents that a member user with the default permissions has permission to read these properties. Thus no Microsoft Entra admin role is necessary. A guest user with restricted access does not have permission to read other users or groups.
 
-If a Graph request fails, the scan continues. The report then shows the ID in place of the name, and the member count of the group is 0. In the report, this 0 looks the same as a group with no members. This applies to an HTTP error, a network error and a time-out. It also applies to an answer that is not JSON (for a name) or not a number (for a member count).
+If a Graph request fails with an HTTP error, a network error or a time-out, the scan continues. The same is true for an answer that is not JSON (for a name) or not a number (for a member count). The report then shows the ID in place of the name, and the member count of the group is 0. In the report, this 0 looks the same as a group with no members.
 
 A failed token request for Microsoft Graph is different: the scan stops with an error before ARRI saves the report.
 
@@ -347,7 +347,7 @@ The MCP tools give names, IDs and scope paths to the MCP client. ARRI does not c
 - The test suite (2146 tests pass, 1 is skipped) passes on macOS. CI runs it on Linux with Python 3.11 and Python 3.15 for each push and each pull request, with a secret scan.
 - CI installs ARRI with pipx on a clean runner and runs `arri --help` and `arri-mcp --help`.
 - CI runs `arri --demo` with the outbound network blocked.
-- One live run by the author on macOS against a dedicated test tenant with one subscription (2026-12-14). The run included one browser sign-in, two scans that used the saved sign-in with no browser, a sign-out, and the names of the principals.
+- One live run by the author on macOS against a dedicated test tenant with one subscription (2026-12-14). The run included one browser sign-in, two scans that used the saved sign-in with no browser, and a sign-out. The scans showed the names of the principals.
 - One local model run with Ollama and `qwen3.5:9b` on the demo tenant (2026-12-14). With the default `max_tokens` of 4000, 0 of 3 principals gave valid JSON. With `max_tokens` 16000, 1 principal gave valid JSON in 227 seconds. This shows that the local path works. It is not a model benchmark.
 - A client in the test suite lists and calls the MCP tools. One more check started `arri-mcp` as its own process, listed the tools and called one on the demo tenant.
 

@@ -288,14 +288,16 @@ class _GuiCore:
         try:
             with self._lock:
                 job = dict(self._job)
+            # A scan message can name a scope with the tenant ID, and an
+            # Explain message names the principal. Thus clean the texts (G5).
             out = {
                 "ok": True,
                 "state": job["state"],
                 "fraction": job["fraction"],
-                "message": job["message"],
+                "message": self._clean(str(job["message"] or "")),
             }
             if job["state"] == "error":
-                out["error"] = job["error"] or "The job did not complete."
+                out["error"] = self._clean(str(job["error"] or "The job did not complete."))
             return out
         except Exception as exc:  # noqa: BLE001
             return _error(_text(exc))

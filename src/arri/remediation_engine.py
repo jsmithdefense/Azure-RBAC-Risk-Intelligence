@@ -249,8 +249,10 @@ def _execute_remove_role_assignment(
             }
         return {"status": "success", "error": None, "validation_result": True}
     except Exception as exc:
-        # Deletion appeared to succeed but validation query failed — treat as success with a warning
-        return {"status": "success", "error": f"Validation query failed: {exc}", "validation_result": None}
+        # The delete ran, but the second read failed. ARRI does not know if
+        # the assignment is gone. Thus the status is "unverified", not
+        # "success".
+        return {"status": "unverified", "error": f"Validation query failed: {exc}", "validation_result": None}
 
 
 def _execute_action(
@@ -426,7 +428,7 @@ def run_remediation_engine(
 
     audit_path = _audit_path()
     audit_written = False
-    counts = {"success": 0, "failed": 0, "manual": 0, "skipped": 0}
+    counts = {"success": 0, "unverified": 0, "failed": 0, "manual": 0, "skipped": 0}
 
     print()
     for principal, action in selected:
@@ -507,6 +509,11 @@ def run_remediation_engine(
 
         if status == "success":
             print("  Result: SUCCESS — assignment removed and validated.")
+        elif status == "unverified":
+            print(
+                "  Result: UNVERIFIED — the delete ran, but ARRI could not read the"
+                " assignments again. Check the assignment in the Azure portal."
+            )
         elif status == "failed":
             print(f"  Result: FAILED — {result.get('error', 'unknown error')}")
         elif status == "manual":
@@ -518,6 +525,7 @@ def run_remediation_engine(
     print("REMEDIATION SUMMARY")
     print("=" * 90)
     print(f"  Succeeded:      {counts['success']}")
+    print(f"  Unverified:     {counts['unverified']}")
     print(f"  Failed:         {counts['failed']}")
     print(f"  Manual/skipped: {counts['manual'] + counts['skipped']}")
     if audit_written:

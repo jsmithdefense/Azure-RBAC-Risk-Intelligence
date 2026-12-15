@@ -491,7 +491,8 @@ def enrichment_plan(
         "model": cfg.model,
         "is_local": cfg.is_local,
         # A model server in your network is local, but the data still goes
-        # out of this machine. Only a loopback endpoint keeps the data here.
+        # out of this machine. Only a loopback endpoint is on this machine.
+        # ARRI does not know where that server sends the data next.
         "data_leaves_machine": not cfg.is_loopback,
         "principals": planned,
         "estimated_cost_usd": None if cost is None else float(cost),

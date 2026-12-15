@@ -125,7 +125,8 @@ class LLMConfig:
         """
         Return True if the endpoint is on this machine.
 
-        Then the RBAC data does not go out of the machine.
+        ARRI knows only the address. It does not know where the server on
+        this machine sends the data next.
         """
         if self.host.lower() in _MACHINE_HOSTS:
             return True

@@ -75,9 +75,10 @@ The window has these steps:
 2. Select the subscriptions (all are selected first). Click **Scan**. A progress bar shows the current step.
 3. Read the tenant summary, the subscription ranking and the top 10 principals. The order is severity first, then score.
 4. Click a principal to see its assignments: severity, score, role, class, the action that decided the class, scope, subscription and the Microsoft Learn source.
-5. Click **Export PDF** and select a file in the save dialog.
+5. Optional: click **Explain** in the principal detail. See [Explain](#explain) below.
+6. Click **Export PDF** and select a file in the save dialog.
 
-The GUI does not have the AI step, remediation, sign-out or a weights editor. To sign out, use `arri logout`.
+The GUI does not run remediation, and it has no sign-out and no weights editor. To sign out, use `arri logout`.
 
 Limits:
 
@@ -86,6 +87,19 @@ Limits:
 - The GUI keeps the sign-in only in the encrypted token store of the operating system (for example, the keyring on Linux). With no usable token store, the GUI cannot sign in. It shows the error. Use the CLI (`arri`) in a terminal: it can keep a sign-in in memory for one run.
 - pywebview 6.2.1 does not have the hardening of the JS bridge that is planned upstream. Thus ARRI sets the protections itself: no file URLs, no downloads, no debug port, a strict Content Security Policy, and only the page of the package in the window.
 - The GUI shows the top 10 principals, as the CLI does.
+- The tests check the API key store only with fakes. A live check of the store is planned on macOS only.
+
+### Explain
+
+**Explain** sends the data of one principal to your AI model. This is the same data as the AI step of the CLI. The panel then shows what the principal can do and the recommended actions with their steps and a check. The remediation actions show as a read-only list. ARRI does not run them. The AI text has the label "AI output from <model>. Check it before you act." Explain does not tell why a principal matters to your business. Business context is not in this version.
+
+- **Confirm step:** the first Explain to an endpoint in a window shows the endpoint, whether the data leaves this machine, the estimated tokens and the estimated cost (or "no price known"). Click **Send** to send the data, or **Cancel**. Later Explain calls to the same endpoint run at once until you close the window.
+- **AI model settings:** click **AI model settings** in the header. Type the endpoint URL and the model name, and an API key if the endpoint needs one. Click **Save**. **Clear key** deletes the saved key. The screen shows "A key is saved", "Key from the environment" or "No key". It never shows the key.
+- **The key:** the GUI keeps the key in the secret store of the operating system: the Keychain on macOS, DPAPI on Windows, libsecret on Linux. A non-empty `LLM_API_KEY` in the environment comes first. The CLI and the MCP server read the key only from `LLM_API_KEY`, never from the secret store.
+- **The settings file:** the GUI writes the endpoint URL and the model name to `llm.json` in the ARRI state folder (`~/.arri/llm.json`, or `$ARRI_STATE_DIR/llm.json`). The file never holds a key. The order: if `ARRI_LLM_CONFIG` is set, that file replaces all files. Else ARRI reads the packaged settings, and the keys of `~/.arri/llm.json` replace them. `LLM_BASE_URL` and `LLM_MODEL` in the environment replace both. The screen names each variable that replaces a saved value.
+- **The CLI and the MCP server also read this file.** For the MCP server and the model run tool, an endpoint in this file counts as set by the operator.
+- **The PDF:** each principal that you explained shows in Section 5, with the model name and the line "This section is AI output. Check it before you act."
+- **Demo:** Explain works on the demo tenant too, but it still needs a model endpoint. For example, start a local Ollama server, then set `http://localhost:11434/v1` and a model name in the AI model settings.
 
 ## What ARRI needs access to
 
@@ -94,7 +108,7 @@ Limits:
 | Sign-in | A browser sign-in with the public "Microsoft Azure CLI" application. ARRI registers no application. | Delegated: ARRI has the access of the signed-in user, no more. Your Conditional Access policies for Azure management and Microsoft Graph apply. |
 | Azure Resource Manager | Lists subscriptions, and reads role assignments and role definitions | The built-in `Reader` role includes these read operations. A remove action needs `Microsoft.Authorization/roleAssignments/delete`. |
 | Microsoft Graph | The names of principals and the member counts of groups | Read only. Microsoft documents that a member user with the default permissions has enough. |
-| AI endpoint | The optional AI step, only when you set an endpoint | The CLI sends data only after your `y`. The MCP tool sends data only when the client sets `dry_run` to false. |
+| AI endpoint | The optional AI step, only when you set an endpoint | The CLI sends data only after your `y`. The GUI sends data only after **Send** in the confirm step (once for each endpoint in a window). The MCP tool sends data only when the client sets `dry_run` to false. |
 | Your machine | The tokens, `~/.arri/signin.json`, and the reports | The reports hold names, IDs and scope paths. Protect them. |
 
 ARRI's own code contacts only the Microsoft sign-in host, `management.azure.com`, `graph.microsoft.com`, and the AI endpoint that you set. The demo contacts no Microsoft host.
@@ -129,8 +143,9 @@ ARRI ships with no AI endpoint and no model. To use the AI step, set an endpoint
 |---|---|
 | `LLM_BASE_URL` | The endpoint URL. |
 | `LLM_MODEL` | The model name. |
-| `LLM_API_KEY` | The key, from the environment only. A local server usually needs none. |
+| `LLM_API_KEY` | The key, from the environment only. A local server usually needs none. The GUI can also use a key from the secret store (see [Explain](#explain)). |
 | `ARRI_LLM_CONFIG` | A JSON file with `base_url`, `model`, `max_tokens` and other request settings. |
+| `~/.arri/llm.json` | The endpoint and the model that the GUI saved. Read when `ARRI_LLM_CONFIG` is not set. |
 
 A local example with Ollama:
 
@@ -267,6 +282,7 @@ ARRI does not do these things. They are ideas for whoever builds on ARRI, with n
 - [ ] The scores against a lab with known access
 - [ ] Sign-in on Windows and on a Linux desktop
 - [ ] A hosted AI endpoint on this version
+- [ ] The API key store of the GUI on a real system (the tests use fakes; a live check is planned on macOS only)
 - [ ] The accuracy of the AI text (one summary from the local run had a wrong claim)
 - [ ] The remediation engine on a live tenant
 - [ ] A comparison of models (ARRI recommends none)

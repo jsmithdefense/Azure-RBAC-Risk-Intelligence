@@ -633,6 +633,9 @@ def _demo_api(ex: Ex, **kwargs):
 
 
 def _explain(api, pid: str, confirm=True) -> dict:
+    if confirm is True:
+        # E15: the confirm binds to the endpoint of the last plan.
+        api.explain_plan(pid)
     started = api.explain(pid, confirm)
     _assert_ok(started, f"explain({pid}, {confirm!r})")
     return _wait(api)
@@ -1790,6 +1793,7 @@ def test_z3f_explain_returns_at_once_and_runs_on_worker(ex) -> None:
     api = _demo_api(ex)
     gate = ex.gate()
     ex.model.gate = gate
+    api.explain_plan(DEMO_OWNER)
     started = time.monotonic()
     result = api.explain(DEMO_OWNER, True)
     assert result == {"ok": True}, f"explain() gave {result!r}; the fake_api.js shape is {{'ok': True}}"
@@ -1842,6 +1846,7 @@ def test_z3f_busy_job_refuses_other_calls(ex) -> None:
     api = _demo_api(ex)
     gate = ex.gate()
     ex.model.gate = gate
+    api.explain_plan(DEMO_OWNER)
     assert api.explain(DEMO_OWNER, True) == {"ok": True}
     _wait_for(api, lambda p: p["state"] == "explaining")
     _assert_error(api.explain(DEMO_STACKER, True), "explain() while a job runs")
@@ -2070,6 +2075,7 @@ def test_z4a_progress_explaining_then_done_and_last_scan_kept(ex) -> None:
     _assert_ok(before, "results()")
     gate = ex.gate()
     ex.model.gate = gate
+    api.explain_plan(DEMO_OWNER)
     assert api.explain(DEMO_OWNER, True) == {"ok": True}
     _wait_for(api, lambda p: p["state"] == "explaining")
     gate.set()

@@ -752,8 +752,8 @@ def test_t2e_is_loopback_does_not_change(no_lookup, host, loopback) -> None:
 @pytest.mark.parametrize(
     "host,label",
     [
-        ("10.0.0.5", "local - data stays on your network"),
-        ("localhost", "local - data stays on your network"),
+        ("10.0.0.5", "local address"),
+        ("localhost", "local address"),
         ("example.com", "remote"),
         ("8.8.8.8", "remote"),
     ],

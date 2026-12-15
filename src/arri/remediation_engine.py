@@ -417,7 +417,12 @@ def run_remediation_engine(
 
     print()
     print("Select actions to execute (comma-separated numbers, 0=all, S=skip):")
-    raw = input("> ").strip()
+    try:
+        raw = input("> ").strip()
+    except EOFError:
+        # End of input (a closed stdin) counts as S.
+        print()
+        raw = "S"
     indices = _parse_selection(raw, len(all_items))
 
     if indices is None:
@@ -476,7 +481,12 @@ def run_remediation_engine(
                 print()
                 continue
 
-        confirm = input("Execute this remediation? [y/N]: ").strip().lower()
+        try:
+            confirm = input("Execute this remediation? [y/N]: ").strip().lower()
+        except EOFError:
+            # End of input (a closed stdin) counts as N.
+            print()
+            confirm = "n"
         if confirm != "y":
             print("  Skipped.")
             counts["skipped"] += 1

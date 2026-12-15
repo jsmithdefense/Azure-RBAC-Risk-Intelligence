@@ -490,7 +490,16 @@ def _run() -> None:
             )
         sys.exit(1)
     
-    selected_subs = select_subscriptions_interactive(available_subs)
+    try:
+        selected_subs = select_subscriptions_interactive(available_subs)
+    except EOFError:
+        # End of input (a closed stdin) does not select all subscriptions.
+        # An empty line does. Stop with exit code 1.
+        print()
+        _fail(
+            "No input at the subscription question. ARRI stops. "
+            "Give the numbers of the subscriptions, or 0 for all."
+        )
     
     if not selected_subs:
         print("No subscriptions selected.")
@@ -621,7 +630,12 @@ def _run() -> None:
         quiet=args.quiet,
     )
 
-    export_pdf = input("Export report as PDF? [y/N]: ").strip().lower()
+    try:
+        export_pdf = input("Export report as PDF? [y/N]: ").strip().lower()
+    except EOFError:
+        # End of input (a closed stdin) counts as N.
+        print()
+        export_pdf = "n"
     if export_pdf == "y":
         try:
             # The PDF reads only the report file. Thus the PDF also shows the
@@ -631,7 +645,12 @@ def _run() -> None:
         except Exception as exc:
             print(f"Failed to generate PDF report: {exc}")
 
-    run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
+    try:
+        run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
+    except EOFError:
+        # End of input (a closed stdin) counts as N.
+        print()
+        run_remediation = "n"
     if run_remediation == "y":
         from .remediation_engine import run_remediation_engine
         run_remediation_engine(

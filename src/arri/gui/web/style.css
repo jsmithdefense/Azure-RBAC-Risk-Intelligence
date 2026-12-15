@@ -525,23 +525,24 @@ table.detail-table .sev {
 }
 
 .ai-summary {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 13px;
 }
 
-.ai-actions {
-  margin: 6px 0 0;
-  padding-left: 22px;
+.ai-heading {
+  margin: 10px 0 4px;
+  font-size: 13px;
 }
 
-.ai-actions li {
-  margin-bottom: 8px;
+.ai-lines {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.ai-lines li {
+  margin-bottom: 6px;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.ai-action-title {
-  font-weight: 600;
 }
 
 .ai-badge {

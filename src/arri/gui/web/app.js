@@ -567,56 +567,64 @@
   // Explain: the AI result of one principal
   // -------------------------------------------------------------------
 
+  // The headings of the insight text (engine._render_insight_text) and the
+  // headings that the page shows for them (CR-15 I5).
+  var AI_HEADINGS = {
+    "Capability Summary:": "cap",
+    "If Compromised:": "comp"
+  };
+  // An other heading of the report text: words and a colon, with no "- ".
+  var OTHER_HEADING = /^[A-Z][A-Za-z ]*:$/;
+
+  // Divide the insight text into its two parts. A line before the first
+  // heading goes to the capability part. The page shows no other part: the
+  // GUI gives the insight only.
+  function splitInsight(text) {
+    var parts = { cap: [], comp: [], other: [] };
+    var section = "cap";
+    String(text || "").split(/\r?\n/).forEach(function (line) {
+      var stripped = line.trim();
+      if (Object.prototype.hasOwnProperty.call(AI_HEADINGS, stripped)) {
+        section = AI_HEADINGS[stripped];
+        return;
+      }
+      if (OTHER_HEADING.test(stripped)) {
+        section = "other";
+        return;
+      }
+      if (!stripped) {
+        return;
+      }
+      parts[section].push(stripped.replace(/^- /, ""));
+    });
+    return parts;
+  }
+
+  function insightPart(box, title, lines) {
+    box.appendChild(textEl("h4", title, "ai-heading"));
+    var list = document.createElement("ul");
+    list.className = "ai-lines";
+    lines.forEach(function (line) {
+      list.appendChild(textEl("li", line));
+    });
+    box.appendChild(list);
+  }
+
   function renderAi(ai) {
-    var actions = $("ai-actions");
-    clear(actions);
+    var box = $("ai-summary");
+    clear(box);
     if (!ai || typeof ai !== "object") {
       $("ai-label").textContent = "";
-      $("ai-summary").textContent = "";
       show("ai-section", false);
       $("explain").textContent = "Explain";
       return;
     }
     $("ai-label").textContent = "AI output from " + (ai.model || "an unknown model") + ". Check it before you act.";
-    $("ai-summary").textContent = ai.summary || "";
-    (Array.isArray(ai.actions) ? ai.actions : []).forEach(function (action) {
-      actions.appendChild(actionItem(action));
-    });
-    if (!actions.firstChild) {
-      actions.appendChild(textEl("li", "The model gave no remediation action.", "muted"));
-    }
+    var parts = splitInsight(ai.summary);
+    insightPart(box, "Capability summary", parts.cap.length ? parts.cap : ["The model gave no capability summary."]);
+    insightPart(box, "If compromised", parts.comp.length ? parts.comp : ["The model gave no if-compromised analysis."]);
     $("explain").textContent = "Explain again";
     show("ai-section", true);
-  }
-
-  function actionItem(action) {
-    var li = document.createElement("li");
-    var head = [action.priority, action.effort ? "Effort: " + action.effort : ""].filter(Boolean).join(" | ");
-    li.appendChild(textEl("span", action.title || action.action_type || "Action", "ai-action-title"));
-    if (head) {
-      li.appendChild(textEl("span", " [" + head + "]", "muted small"));
-    }
-    if (action.action_type) {
-      li.appendChild(textEl("span", action.action_type, "mono block small"));
-    }
-    if (action.description) {
-      li.appendChild(textEl("span", action.description, "block small"));
-    }
-    var params = action.parameters && typeof action.parameters === "object" ? action.parameters : null;
-    if (params) {
-      var target = [params.role_name, params.scope].filter(Boolean).join(" at ");
-      if (target) {
-        li.appendChild(textEl("span", target, "mono block small"));
-      }
-    }
-    if (action.requires) {
-      li.appendChild(textEl("span", "Requires: " + action.requires, "block small"));
-    }
-    var check = action.validation && typeof action.validation === "object" ? action.validation.description : action.validation;
-    if (check) {
-      li.appendChild(textEl("span", "Check: " + check, "muted block small"));
-    }
-    return li;
   }
 
   function onExplain() {

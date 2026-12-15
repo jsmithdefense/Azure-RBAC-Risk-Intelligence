@@ -594,6 +594,9 @@ def _run_main_demo(extra_args: list[str]) -> list[dict]:
     }
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp) / "guard.log"
+        # T1: the pop above removes ARRI_STATE_DIR. Keep the state folder
+        # temporary, never the real ~/.arri.
+        os.environ["ARRI_STATE_DIR"] = str(Path(tmp) / "state")
         guard.install(str(log))
         try:
             os.chdir(tmp)
@@ -615,6 +618,7 @@ def _run_main_demo(extra_args: list[str]) -> list[dict]:
             if saved["main_fn"] is not None:
                 main_mod.run_remediation_engine = saved["main_fn"]
             guard.uninstall()
+            os.environ.pop("ARRI_STATE_DIR", None)
             os.environ.update(removed_env)
         events = guard.read_log(str(log))
     bad = [e for e in events if e["kind"] in ("connect", "getaddrinfo", "credential")]

@@ -81,7 +81,17 @@ def _clean_env() -> dict:
     }
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["NO_COLOR"] = "1"
+    # T1: the filter removes ARRI_STATE_DIR. Give the child a temporary
+    # state folder, never the real ~/.arri.
+    env["ARRI_STATE_DIR"] = _temp_state_dir()
     return env
+
+
+def _temp_state_dir() -> str:
+    value = os.environ.get("ARRI_STATE_DIR", "").strip()
+    if value and not value.startswith("~"):
+        return value
+    return tempfile.mkdtemp(prefix="arri-judge-state-")
 
 
 def _norm(name: str) -> str:

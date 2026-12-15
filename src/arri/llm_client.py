@@ -451,7 +451,7 @@ def list_models(base_url: str, api_key: Optional[str] = None) -> list[str]:
         name = item.get("id") if isinstance(item, dict) else None
         if not isinstance(name, str) or not 1 <= len(name) <= _MAX_MODEL_ID_LENGTH:
             continue
-        if any(unicodedata.category(ch) == "Cc" for ch in name):
+        if any(unicodedata.category(ch) in _BAD_ID_CATEGORIES for ch in name):
             continue
         found.add(name)
     if not found:

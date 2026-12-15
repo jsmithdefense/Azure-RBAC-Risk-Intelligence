@@ -145,7 +145,9 @@ ARRI reads no `.env` file. Set the variables in the environment of the command.
 
 **The note.** Each scan prints one `Note:` line on stderr when a setting is missing or the configuration is not usable. It names the settings that are missing. It never stops the scan.
 
-**Local and remote.** An endpoint is local when its host is `localhost`, `host.docker.internal` or `0.0.0.0`, or an IP address that the Python `ipaddress` module calls loopback or private (`is_loopback`, `is_private`). This set is wider than the RFC 1918 ranges: it includes link-local addresses such as 169.254.x.x. Each other host name is remote, also a name in your own network.
+**Local and remote.** ARRI calls an endpoint local when the host in its URL is one of these: this machine (`localhost`, `0.0.0.0`, `host.docker.internal`, or a loopback address in `127.0.0.0/8` or `::1`), a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or an IPv6 unique local address in `fc00::/7`), or a link-local address (`169.254.0.0/16`, `fe80::/10`). Each other IP address and each other host name is remote. ARRI makes no DNS lookup for this.
+
+ARRI judges only the address. It cannot know who operates the server. Thus a gateway or a proxy on a local address that sends the request on to a cloud provider still shows as local. A server of your own that you reach by a host name, or by an address outside these ranges (for example a `100.64.0.0/10` address of a VPN), shows as remote. Then ARRI labels the endpoint as remote, and with no `LLM_API_KEY` it prints the note and asks the question about the key. A remote endpoint is not blocked.
 
 **Before data is sent.** The AI step comes after the report is saved, in this order:
 
@@ -155,7 +157,7 @@ ARRI reads no `.env` file. Set the variables in the environment of the command.
 
 **What is sent.** For each principal that you select: its ID, name and type, its severity and score, and for each assignment the role name, the class, the action that decided the class, the scope path, the scope type, the display name of the scope, and the subscription ID and name. The request also holds ARRI's instructions for the model, the model name and the request settings.
 
-**Where it goes.** ARRI makes the request with the Python standard library (`urllib`). That library obeys the proxy variables of the environment (`http_proxy`, `https_proxy`, `no_proxy`), and on macOS and Windows the proxy settings of the system when no proxy variable is set. When a proxy is set and `no_proxy` does not name the host, a request to a local endpoint also goes through the proxy. When the endpoint answers with a redirect (301, 302 or 303), the library makes a GET request to the new address and keeps the `Authorization` header. Thus give the final URL of the endpoint.
+**Where it goes.** ARRI makes the request with the Python standard library (`urllib`). That library obeys the proxy variables of the environment (`http_proxy`, `https_proxy`, `no_proxy`), and on macOS and Windows the proxy settings of the system when no proxy variable is set. When a proxy is set and `no_proxy` does not name the host, a request to a local endpoint also goes through the proxy. ARRI does not follow a redirect of the AI endpoint: a redirect answer is an error, ARRI sends nothing to the new address, and you must set the final URL of the endpoint.
 
 **A local example** with Ollama:
 

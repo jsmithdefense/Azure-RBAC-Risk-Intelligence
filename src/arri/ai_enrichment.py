@@ -5,7 +5,7 @@ The module does not depend on one supplier. The endpoint, the model and the
 credential come from config/llm.json and from the environment. Refer to
 arri/llm_client.py. A remote service and a local model server use the same code.
 There is no special condition for one or the other. Thus a company can use its
-own endpoint, and the RBAC data stays in its network.
+own endpoint. ARRI cannot know where that endpoint sends the data next.
 
 The work is in arri/engine.py: the payload, the plan, the model call, the text
 of the summary and the PIM corrections. The MCP server uses the same engine.

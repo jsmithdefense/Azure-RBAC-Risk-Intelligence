@@ -27,9 +27,10 @@ SDK. There are three reasons:
 Be accurate about privacy. This tool must connect to ``management.azure.com`` and
 to ``graph.microsoft.com``. That is its function. Thus the tool does use the
 network. This module gives a smaller guarantee: analysis data goes only to the
-endpoint that you configure. If ``base_url`` points to a local server, the RBAC
-data stays in your network. Use ``describe_endpoint()`` to show the user where
-the data goes before you send it.
+endpoint that you configure. ARRI examines only the address of the endpoint. It
+cannot know where the endpoint sends the data next: a gateway on a local address
+can send the data to a cloud supplier. Use ``describe_endpoint()`` to show the
+user the endpoint before you send the data.
 """
 
 from __future__ import annotations
@@ -158,7 +159,9 @@ class LLMConfig:
         Show this line before the first request. The user must know if the RBAC
         data goes out of the machine.
         """
-        location = "local - data stays on your network" if self.is_local else "remote"
+        # "local address" tells only the type of the address. ARRI does not
+        # know where the endpoint sends the data next.
+        location = "local address" if self.is_local else "remote"
         return f"{self.model} via {self.base_url} ({location})"
 
 

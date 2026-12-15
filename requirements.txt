@@ -1,6 +1,6 @@
-azure-identity
+azure-identity>=1.27.1,<2
 msal
 azure-mgmt-authorization
 azure-mgmt-subscription
 reportlab
-fastmcp
+fastmcp>=4.2.9,<5

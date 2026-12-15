@@ -429,15 +429,155 @@ tr.selected:hover {
   font-weight: 500;
 }
 
-.source {
-  font-size: 11.5px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-  min-width: 180px;
-}
-
 .detail {
   border-color: var(--accent);
+}
+
+h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin: 14px 0 6px;
+}
+
+/*
+ * The detail table must fit the panel at the minimum window width (860 px).
+ * The layout is fixed: each column gets a part of the width, and long
+ * words (actions, scopes) break inside their cell. The wrapper scrolls
+ * only if a cell still cannot fit.
+ */
+.table-fit {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+table.detail-table {
+  table-layout: fixed;
+}
+
+table.detail-table th,
+table.detail-table td {
+  padding: 6px 6px;
+  overflow-wrap: anywhere;
+}
+
+/* Normal case headers are narrower. Thus no header word breaks. */
+table.detail-table th {
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+table.detail-table .sev {
+  white-space: normal;
+}
+
+.col-sev { width: 12%; }
+.col-score { width: 8%; }
+.col-role { width: 14%; }
+.col-class { width: 13%; }
+.col-action { width: 16%; }
+.col-scope { width: 13%; }
+.col-sub { width: 12%; }
+.col-source { width: 12%; }
+
+.source-link {
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--accent);
+  text-align: left;
+  white-space: normal;
+}
+
+/* Explain: the confirm step and the AI result */
+
+.confirm {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--row-selected);
+}
+
+.confirm h3 {
+  margin-top: 0;
+}
+
+.confirm-line {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-section {
+  margin-top: 14px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-label {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--demo-bg);
+  color: var(--demo-text);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.ai-summary {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.ai-actions {
+  margin: 6px 0 0;
+  padding-left: 22px;
+}
+
+.ai-actions li {
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.ai-action-title {
+  font-weight: 600;
+}
+
+.ai-badge {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--demo-bg);
+  color: var(--demo-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* The AI model settings */
+
+.form-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.form-grid input {
+  font: inherit;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.note-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
 }
 
 /* Severity label: a colored dot, a colored background and the text. */

@@ -25,6 +25,7 @@
     <div class="header-right">
       <span id="demo-banner" class="demo-banner" hidden>Demo tenant, no Azure call</span>
       <span id="who" class="who">Connecting</span>
+      <button id="open-settings" type="button">AI model settings</button>
     </div>
   </header>
 
@@ -33,6 +34,32 @@
       <span id="error-text" class="alert-text"></span>
       <button id="error-close" type="button" class="link-button">Close</button>
     </div>
+
+    <!-- The AI model settings (CR-13). The key field is never filled from saved data. -->
+    <section id="settings" class="card" hidden>
+      <div class="card-head">
+        <h2>AI model settings</h2>
+        <button id="settings-close" type="button">Close</button>
+      </div>
+      <p class="muted small">Explain sends the data of one principal to this endpoint. Use any endpoint with the OpenAI-compatible chat completions protocol.</p>
+      <div class="form-grid">
+        <label for="set-url">Endpoint URL</label>
+        <input id="set-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434/v1">
+        <label for="set-model">Model name</label>
+        <input id="set-model" type="text" autocomplete="off" spellcheck="false" placeholder="qwen3:14b">
+        <label for="set-key">API key</label>
+        <input id="set-key" type="password" autocomplete="off" spellcheck="false" placeholder="Not needed for most local servers">
+      </div>
+      <p id="set-endpoint-label" class="muted small"></p>
+      <p id="set-key-status" class="small"></p>
+      <ul id="set-overrides" class="note-list small" hidden></ul>
+      <div class="actions">
+        <button id="settings-save" type="button" class="primary">Save</button>
+        <button id="settings-clear-key" type="button">Clear key</button>
+        <span id="settings-status" class="muted small"></span>
+      </div>
+      <p class="hint">ARRI keeps the API key in the secret store of the operating system (the Keychain on macOS), not in a file. LLM_API_KEY in the environment comes first. The endpoint URL and the model name go into llm.json in the ARRI state folder.</p>
+    </section>
 
     <!-- Screen 1: start. Who is signed in, and the Sign in button. -->
     <section id="start" class="card" hidden>
@@ -110,14 +137,46 @@
             <h2 id="detail-name"></h2>
             <p id="detail-meta" class="muted small"></p>
           </div>
-          <button id="detail-close" type="button">Close</button>
+          <div class="actions">
+            <button id="explain" type="button" class="primary">Explain</button>
+            <button id="detail-close" type="button">Close</button>
+          </div>
         </div>
-        <table class="data">
-          <thead>
-            <tr><th>Severity</th><th class="num">Score</th><th>Role</th><th>Class</th><th>Action that decided the class</th><th>Scope</th><th>Subscription</th><th>Microsoft Learn source</th></tr>
-          </thead>
-          <tbody id="detail-body"></tbody>
-        </table>
+
+        <!-- The confirm step of Explain. It is part of the page, not a browser dialog. -->
+        <div id="confirm" class="confirm" hidden>
+          <h3>Send this principal to the AI model?</h3>
+          <p id="confirm-endpoint" class="mono confirm-line"></p>
+          <p id="confirm-leaves" class="confirm-line"></p>
+          <p id="confirm-size" class="muted small"></p>
+          <p class="muted small">ARRI asks once for each endpoint in this window. Later Explain calls to the same endpoint run at once.</p>
+          <div class="actions">
+            <button id="confirm-send" type="button" class="primary">Send</button>
+            <button id="confirm-cancel" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="table-fit">
+          <table class="data detail-table">
+            <colgroup>
+              <col class="col-sev"><col class="col-score"><col class="col-role"><col class="col-class"><col class="col-action"><col class="col-scope"><col class="col-sub"><col class="col-source">
+            </colgroup>
+            <thead>
+              <tr><th>Severity</th><th class="num">Score</th><th>Role</th><th>Class</th><th>Action that decided the class</th><th>Scope</th><th>Subscription</th><th>Source</th></tr>
+            </thead>
+            <tbody id="detail-body"></tbody>
+          </table>
+        </div>
+
+        <!-- The AI result of Explain. All text goes in with textContent. -->
+        <div id="ai-section" class="ai-section" hidden>
+          <h3>AI explanation</h3>
+          <p id="ai-label" class="ai-label"></p>
+          <div id="ai-summary" class="ai-summary"></div>
+          <h3>Remediation actions (read only)</h3>
+          <p class="muted small">ARRI does not run these actions. Do them yourself after you check them.</p>
+          <ol id="ai-actions" class="ai-actions"></ol>
+        </div>
       </section>
     </section>
   </main>

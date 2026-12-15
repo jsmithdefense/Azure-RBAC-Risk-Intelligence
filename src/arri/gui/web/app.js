@@ -8,7 +8,12 @@
  * - All data from the API (names, roles, scopes, errors) goes into the page
  *   with textContent. Never as HTML.
  * - The page makes no link and no navigation. A Microsoft Learn source
- *   shows as text.
+ *   shows as a "Microsoft Learn" button. The button calls open_source(),
+ *   and Python opens the page in the system browser.
+ * - The API key goes only to save_api_key(). The page does not keep it in a
+ *   variable and clears the field after the call. No value from the API
+ *   holds the key.
+ * - The confirm step of Explain is a part of the page (no browser dialog).
  */
 (function () {
   "use strict";
@@ -24,6 +29,10 @@
   var jobKind = null;
   var subNames = {};
   var selectedRow = null;
+  // The principal that the detail panel shows.
+  var detailId = null;
+  // The principal of the confirm step that waits for Send or Cancel.
+  var pendingExplainId = null;
 
   function $(id) {
     return document.getElementById(id);
@@ -113,6 +122,8 @@
       boxes[i].disabled = busy;
     }
     $("check-all").disabled = busy;
+    $("explain").disabled = busy;
+    $("confirm-send").disabled = busy;
   }
 
   // -------------------------------------------------------------------
@@ -254,7 +265,7 @@
     jobKind = kind;
     polling = true;
     setBusy(true);
-    $("progress-title").textContent = kind === "signin" ? "Sign-in" : "Scan";
+    $("progress-title").textContent = kind === "signin" ? "Sign-in" : kind === "explain" ? "Explain" : "Scan";
     $("progress-bar").value = 0;
     $("progress-message").textContent = "";
     show("progress", true);
@@ -271,7 +282,7 @@
       var fraction = typeof p.fraction === "number" && isFinite(p.fraction) ? p.fraction : 0;
       $("progress-bar").value = Math.min(Math.max(fraction, 0), 1);
       $("progress-message").textContent = p.message || "";
-      if (p.state === "signing_in" || p.state === "scanning") {
+      if (p.state === "signing_in" || p.state === "scanning" || p.state === "explaining") {
         setTimeout(poll, POLL_MS);
         return;
       }
@@ -291,6 +302,8 @@
               loadSubscriptions();
             }
           });
+        } else if (kind === "explain") {
+          afterExplain();
         } else {
           loadResults();
         }
@@ -349,6 +362,10 @@
         if (p.principal_type === "Group" && typeof p.group_member_count === "number" && p.group_member_count > 0) {
           nameCell.appendChild(textEl("span", " (" + p.group_member_count + " members)", "muted"));
         }
+        if (p.explained === true) {
+          nameCell.appendChild(textEl("span", "AI", "ai-badge"));
+        }
+        row.dataset.principalId = p.principal_id;
         row.appendChild(nameCell);
         cell(row, p.principal_type);
         var sevCell = document.createElement("td");
@@ -380,7 +397,7 @@
   // Screen 5: the detail of one principal
   // -------------------------------------------------------------------
 
-  function openPrincipal(principalId, row) {
+  function openPrincipal(principalId, row, scroll) {
     hideError();
     call(api.principal(principalId)).then(function (res) {
       if (!res.ok) {
@@ -390,8 +407,10 @@
       if (selectedRow) {
         selectedRow.classList.remove("selected");
       }
-      selectedRow = row;
-      row.classList.add("selected");
+      selectedRow = row || null;
+      if (selectedRow) {
+        selectedRow.classList.add("selected");
+      }
 
       var p = res.principal || {};
       $("detail-name").textContent = p.display_name || "";
@@ -424,16 +443,296 @@
         subCell.appendChild(textEl("span", subNames[a.subscription_id] || a.subscription_id));
         subCell.title = a.subscription_id || "";
         tr.appendChild(subCell);
-        // The source is text, not a link: a link would leave the page.
-        cell(tr, a.source || "No Microsoft source for this class", a.source ? "mono source" : "muted");
+        tr.appendChild(sourceCell(a));
         body.appendChild(tr);
       });
+      detailId = p.principal_id || principalId;
+      renderAi(res.ai);
+      hideConfirm();
       show("detail", true);
-      $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
+      if (scroll !== false) {
+        $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  }
+
+  // Tell if a source is a Microsoft Learn page. open_source() in Python
+  // does the real check; this check only selects the control to show.
+  function isLearnUrl(value) {
+    if (typeof value !== "string") {
+      return false;
+    }
+    try {
+      var parsed = new URL(value);
+      return parsed.protocol === "https:" && parsed.hostname === "learn.microsoft.com";
+    } catch (err) {
+      return false;
+    }
+  }
+
+  // The Microsoft Learn source of one assignment. It is a short button, not
+  // a link: a link would leave the page. Python opens the page in the system
+  // browser. The full URL shows on hover.
+  function sourceCell(a) {
+    var td = document.createElement("td");
+    var url = isLearnUrl(a.source) ? a.source : isLearnUrl(a.classification_source) ? a.classification_source : null;
+    if (!url) {
+      td.appendChild(textEl("span", a.source ? String(a.source) : "No Microsoft source", "muted small"));
+      return td;
+    }
+    var button = textEl("button", "Microsoft Learn", "link-button source-link");
+    button.type = "button";
+    button.title = url;
+    button.addEventListener("click", function (event) {
+      event.stopPropagation();
+      hideError();
+      call(api.open_source(url)).then(function (res) {
+        if (!res.ok) {
+          showError(res.error);
+        }
+      });
+    });
+    td.appendChild(button);
+    return td;
+  }
+
+  // -------------------------------------------------------------------
+  // Explain: the AI result of one principal
+  // -------------------------------------------------------------------
+
+  function renderAi(ai) {
+    var actions = $("ai-actions");
+    clear(actions);
+    if (!ai || typeof ai !== "object") {
+      $("ai-label").textContent = "";
+      $("ai-summary").textContent = "";
+      show("ai-section", false);
+      $("explain").textContent = "Explain";
+      return;
+    }
+    $("ai-label").textContent = "AI output from " + (ai.model || "an unknown model") + ". Check it before you act.";
+    $("ai-summary").textContent = ai.summary || "";
+    (Array.isArray(ai.actions) ? ai.actions : []).forEach(function (action) {
+      actions.appendChild(actionItem(action));
+    });
+    if (!actions.firstChild) {
+      actions.appendChild(textEl("li", "The model gave no remediation action.", "muted"));
+    }
+    $("explain").textContent = "Explain again";
+    show("ai-section", true);
+  }
+
+  function actionItem(action) {
+    var li = document.createElement("li");
+    var head = [action.priority, action.effort ? "Effort: " + action.effort : ""].filter(Boolean).join(" | ");
+    li.appendChild(textEl("span", action.title || action.action_type || "Action", "ai-action-title"));
+    if (head) {
+      li.appendChild(textEl("span", " [" + head + "]", "muted small"));
+    }
+    if (action.action_type) {
+      li.appendChild(textEl("span", action.action_type, "mono block small"));
+    }
+    if (action.description) {
+      li.appendChild(textEl("span", action.description, "block small"));
+    }
+    var params = action.parameters && typeof action.parameters === "object" ? action.parameters : null;
+    if (params) {
+      var target = [params.role_name, params.scope].filter(Boolean).join(" at ");
+      if (target) {
+        li.appendChild(textEl("span", target, "mono block small"));
+      }
+    }
+    if (action.requires) {
+      li.appendChild(textEl("span", "Requires: " + action.requires, "block small"));
+    }
+    var check = action.validation && typeof action.validation === "object" ? action.validation.description : action.validation;
+    if (check) {
+      li.appendChild(textEl("span", "Check: " + check, "muted block small"));
+    }
+    return li;
+  }
+
+  function onExplain() {
+    hideError();
+    var principalId = detailId;
+    if (!principalId) {
+      return;
+    }
+    call(api.explain_plan(principalId)).then(function (plan) {
+      if (!plan.ok) {
+        showError(plan.error);
+        return;
+      }
+      if (plan.needs_confirm === true) {
+        openConfirm(principalId, plan);
+        return;
+      }
+      startExplain(principalId, false);
+    });
+  }
+
+  function openConfirm(principalId, plan) {
+    pendingExplainId = principalId;
+    $("confirm-endpoint").textContent = plan.endpoint || "";
+    $("confirm-leaves").textContent = plan.data_leaves_machine
+      ? "The data of this principal leaves this machine. ARRI knows only the address; the endpoint can send the data on."
+      : "The endpoint is on this machine. ARRI knows only the address; the server can send the data on.";
+    var cost =
+      typeof plan.estimated_cost_usd === "number" && isFinite(plan.estimated_cost_usd)
+        ? "about $" + plan.estimated_cost_usd.toFixed(4)
+        : "no price known";
+    $("confirm-size").textContent =
+      "Estimated tokens: " + formatNumber(plan.input_tokens) + " in, " + formatNumber(plan.output_tokens) +
+      " out. Estimated cost: " + cost + ".";
+    show("confirm", true);
+    $("confirm").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function hideConfirm() {
+    pendingExplainId = null;
+    show("confirm", false);
+  }
+
+  function onConfirmSend() {
+    var principalId = pendingExplainId;
+    hideConfirm();
+    if (principalId) {
+      startExplain(principalId, true);
+    }
+  }
+
+  function startExplain(principalId, confirmed) {
+    call(api.explain(principalId, confirmed === true)).then(function (res) {
+      if (!res.ok) {
+        showError(res.error);
+        return;
+      }
+      startPolling("explain");
+    });
+  }
+
+  function afterExplain() {
+    var principalId = detailId;
+    if (!principalId) {
+      return;
+    }
+    if (selectedRow && !selectedRow.querySelector(".ai-badge")) {
+      selectedRow.firstChild.appendChild(textEl("span", "AI", "ai-badge"));
+    }
+    openPrincipal(principalId, selectedRow, false);
+  }
+
+  // -------------------------------------------------------------------
+  // The AI model settings
+  // -------------------------------------------------------------------
+
+  var KEY_TEXT = {
+    store: "A key is saved",
+    environment: "Key from the environment",
+    none: "No key"
+  };
+
+  var OVERRIDE_TEXT = {
+    LLM_BASE_URL: "LLM_BASE_URL in the environment replaces the saved endpoint URL.",
+    LLM_MODEL: "LLM_MODEL in the environment replaces the saved model name.",
+    LLM_API_KEY: "LLM_API_KEY in the environment replaces the saved key.",
+    ARRI_LLM_CONFIG: "ARRI_LLM_CONFIG names a settings file. That file replaces the saved endpoint URL and model name."
+  };
+
+  function renderSettings(st) {
+    $("set-url").value = st.base_url || "";
+    $("set-model").value = st.model || "";
+    $("set-key").value = "";
+    $("set-endpoint-label").textContent = st.endpoint_label
+      ? "The endpoint has a " + (st.endpoint_label === "remote" ? "remote address." : "local address.")
+      : "No endpoint is set.";
+    var source = st.key_source === "store" || st.key_source === "environment" ? st.key_source : "none";
+    $("set-key-status").textContent = KEY_TEXT[source] + ".";
+    var list = $("set-overrides");
+    clear(list);
+    (Array.isArray(st.overridden_by) ? st.overridden_by : []).forEach(function (name) {
+      list.appendChild(textEl("li", OVERRIDE_TEXT[name] || String(name) + " in the environment replaces a saved value."));
+    });
+    show("set-overrides", !!list.firstChild);
+  }
+
+  function openSettings() {
+    hideError();
+    $("settings-status").textContent = "";
+    call(api.model_settings()).then(function (st) {
+      if (!st.ok) {
+        showError(st.error);
+        return;
+      }
+      renderSettings(st);
+      show("settings", true);
+      $("settings").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  function closeSettings() {
+    $("set-key").value = "";
+    show("settings", false);
+  }
+
+  function onSaveSettings() {
+    hideError();
+    var url = $("set-url").value;
+    var model = $("set-model").value;
+    var status = $("settings-status");
+    status.textContent = "";
+    var steps = Promise.resolve({ ok: true });
+    if (url.trim() || model.trim()) {
+      steps = call(api.save_model_settings(url, model));
+    }
+    steps
+      .then(function (res) {
+        if (!res.ok) {
+          return res;
+        }
+        if (!$("set-key").value) {
+          return res;
+        }
+        // Read the field in the call. Then clear the field at once.
+        var saving = call(api.save_api_key($("set-key").value));
+        $("set-key").value = "";
+        return saving;
+      })
+      .then(function (res) {
+        $("set-key").value = "";
+        if (!res.ok) {
+          showError(res.error);
+          return;
+        }
+        status.textContent = "Saved.";
+        return call(api.model_settings()).then(function (st) {
+          if (st.ok) {
+            renderSettings(st);
+          }
+        });
+      });
+  }
+
+  function onClearKey() {
+    hideError();
+    $("set-key").value = "";
+    call(api.clear_api_key()).then(function (res) {
+      if (!res.ok) {
+        showError(res.error);
+        return;
+      }
+      $("settings-status").textContent = "The saved key is deleted.";
+      call(api.model_settings()).then(function (st) {
+        if (st.ok) {
+          renderSettings(st);
+        }
+      });
     });
   }
 
   function closeDetail() {
+    hideConfirm();
+    detailId = null;
     show("detail", false);
     if (selectedRow) {
       selectedRow.classList.remove("selected");
@@ -487,6 +786,13 @@
     });
     $("export").addEventListener("click", onExport);
     $("detail-close").addEventListener("click", closeDetail);
+    $("explain").addEventListener("click", onExplain);
+    $("confirm-send").addEventListener("click", onConfirmSend);
+    $("confirm-cancel").addEventListener("click", hideConfirm);
+    $("open-settings").addEventListener("click", openSettings);
+    $("settings-close").addEventListener("click", closeSettings);
+    $("settings-save").addEventListener("click", onSaveSettings);
+    $("settings-clear-key").addEventListener("click", onClearKey);
 
     refreshStatus().then(function (st) {
       if (!st.ok) {
@@ -499,6 +805,9 @@
       call(api.progress()).then(function (p) {
         if (p.ok && (p.state === "signing_in" || p.state === "scanning")) {
           startPolling(p.state === "signing_in" ? "signin" : "scan");
+        } else if (p.ok && p.state === "explaining") {
+          // The detail panel is not open after a reload. Show the results.
+          startPolling("scan");
         }
       });
     });

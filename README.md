@@ -71,14 +71,14 @@ arri gui --demo   # open the window on the demo tenant (no sign-in, no Azure cal
 
 The window has these steps:
 
-1. Click **Sign in**. The window shows the user name and the sign-in time. It does not show the tenant ID. Demo mode shows the banner "Demo tenant, no Azure call" and has no sign-in.
+1. Click **Sign in**. The window shows the user name and the sign-in time. It does not show the tenant ID. Demo mode shows the banner "Demo tenant, no Azure call" and has no sign-in. The optional field **Tenant (ID or domain)** limits the sign-in to one tenant. Leave it empty to let Microsoft pick the tenant. If ARRI finds no subscriptions, type the tenant ID or the domain of the subscription and click **Sign in** again. ARRI does not keep the typed tenant.
 2. Select the subscriptions (all are selected first). Click **Scan**. A progress bar shows the current step.
 3. Read the tenant summary, the subscription ranking and the top 10 principals. The order is severity first, then score.
 4. Click a principal to see its assignments: severity, score, role, class, the action that decided the class, scope, subscription and the Microsoft Learn source.
 5. Optional: click **Explain** in the principal detail. See [Explain](#explain) below.
 6. Click **Export PDF** and select a file in the save dialog.
 
-The GUI does not run remediation, and it has no sign-out and no weights editor. To sign out, use `arri logout`.
+**Sign out** in the window also signs out the arri CLI and the MCP server on this computer, because they use the same saved sign-in (it does the same as `arri logout`). It clears the results in the window. The GUI does not run remediation, and it has no weights editor.
 
 Limits:
 
@@ -93,13 +93,13 @@ Limits:
 
 **Explain** sends the data of one principal to your AI model. This is the same data as the AI step of the CLI. The panel then shows what the principal can do and the recommended actions with their steps and a check. The remediation actions show as a read-only list. ARRI does not run them. The AI text has the label "AI output from <model>. Check it before you act." Explain does not tell why a principal matters to your business. Business context is not in this version.
 
-- **Confirm step:** the first Explain to an endpoint in a window shows the endpoint, whether the data leaves this machine, the estimated tokens and the estimated cost (or "no price known"). Click **Send** to send the data, or **Cancel**. Later Explain calls to the same endpoint run at once until you close the window.
-- **AI model settings:** click **AI model settings** in the header. Type the endpoint URL and the model name, and an API key if the endpoint needs one. Click **Save**. **Clear key** deletes the saved key. The screen shows "A key is saved", "Key from the environment" or "No key". It never shows the key.
-- **The key:** the GUI keeps the key in the secret store of the operating system: the Keychain on macOS, DPAPI on Windows, libsecret on Linux. A non-empty `LLM_API_KEY` in the environment comes first. The CLI and the MCP server read the key only from `LLM_API_KEY`, never from the secret store.
+- **Confirm step:** the first Explain to an endpoint in a window shows the endpoint, whether the data leaves this machine, where the API key goes (or that no key is sent), the estimated tokens and the estimated cost (or "no price known"). Click **Send** to send the data, or **Cancel**. Later Explain calls to the same endpoint run at once until you close the window.
+- **AI model settings:** click **AI model settings** in the header. Choose a provider: **Ollama (local)** uses the URL of the packaged Ollama preset, or **Custom endpoint** takes the URL of any OpenAI-compatible endpoint that you type. Other providers are not tested in this release; a later release may or may not add them. Type the model name, or click **Load models** to get the model names from the endpoint (this request sends no RBAC data). Add an API key if the endpoint needs one. Click **Save**. **Clear key** deletes the saved key. Each field shows its value in use or "Not set". The key line says "A key is saved for <endpoint>", that the saved key is for a different endpoint, "Key from the environment" or "No key". It never shows the key.
+- **The key:** the GUI keeps the key in the secret store of the operating system: the Keychain on macOS, DPAPI on Windows, libsecret on Linux. The saved key is used only for the endpoint it was saved for: ARRI saves the key with the origin (scheme, host and port) of the endpoint, and sends it only to that origin. After you change the endpoint, save the key again. A non-empty `LLM_API_KEY` in the environment comes first and goes to any endpoint. The CLI and the MCP server read the key only from `LLM_API_KEY`, never from the secret store.
 - **The settings file:** the GUI writes the endpoint URL and the model name to `llm.json` in the ARRI state folder (`~/.arri/llm.json`, or `$ARRI_STATE_DIR/llm.json`). The file never holds a key. The order: if `ARRI_LLM_CONFIG` is set, that file replaces all files. Else ARRI reads the packaged settings, and the keys of `~/.arri/llm.json` replace them. `LLM_BASE_URL` and `LLM_MODEL` in the environment replace both. The screen names each variable that replaces a saved value.
 - **The CLI and the MCP server also read this file.** For the MCP server and the model run tool, an endpoint in this file counts as set by the operator.
 - **The PDF:** each principal that you explained shows in Section 5, with the model name and the line "This section is AI output. Check it before you act."
-- **Demo:** Explain works on the demo tenant too, but it still needs a model endpoint. For example, start a local Ollama server, then set `http://localhost:11434/v1` and a model name in the AI model settings.
+- **Demo:** Explain works on the demo tenant too, but it still needs a model endpoint. For example, start a local Ollama server, then choose **Ollama (local)** and a model name in the AI model settings.
 
 ## What ARRI needs access to
 

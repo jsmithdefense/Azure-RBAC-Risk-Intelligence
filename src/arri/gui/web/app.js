@@ -19,33 +19,71 @@
  * - The page calls list_models() only when the user clicks Load models
  *   (CR-14 K2f). The model field stays free text.
  * - The page never fills the tenant field (CR-14 K5d).
+ * - The page shows one step at a time (CR-16 W1, W2): 1 Sign in,
+ *   2 Subscriptions, 3 AI model (optional), 4 Scan, 5 Insight, 6 Report.
+ *   The run of the ticked principals is a loop of explain() calls in the
+ *   page, one principal at a time (CR-16 W9). It uses no other API method.
  */
 (function () {
   "use strict";
 
   var POLL_MS = 300;
   var SEVERITIES = ["critical", "high", "medium", "low"];
+  var STEP_COUNT = 6;
+  // The number of principals that are ticked after a scan (CR-16 W7).
+  var FIRST_TICKS = 3;
 
   var api = null;
   var started = false;
   var polling = false;
   // True while sign_out() runs (CR-14 K11). The job buttons stay disabled.
   var signingOut = false;
+  // True from the click on a job button until the API answers. Thus the
+  // navigation is disabled also before the job starts (CR-16 W12).
+  var starting = false;
+  // True while the page gets the plans of the ticked principals (CR-16 W8).
+  var planning = false;
   var demo = false;
   var signedIn = false;
   var jobKind = null;
+  // The function that gets the last progress() value of the job.
+  var jobEnd = null;
   var subNames = {};
   var selectedRow = null;
   // The principal that the detail panel shows.
   var detailId = null;
   // The principal of the confirm step that waits for Send or Cancel.
   var pendingExplainId = null;
+  // The ticked principals of the confirm step of a run (CR-16 W8).
+  var pendingBatch = null;
+  // The step of a step back that waits for Continue or Cancel (CR-16 W11).
+  var pendingLeave = null;
   // The endpoint URL, the model name and the provider that the settings
   // screen loaded. The page saves the URL and the model only when a field is
   // different (lead ruling E16).
   var loadedSettings = null;
   // The provider list of the last model_settings() value (CR-14 K1c).
   var providers = [];
+
+  // The steps (CR-16). step is the current step. maxStep is the highest
+  // step since the last scan or sign-out.
+  var step = 0;
+  var maxStep = 0;
+  var hasResults = false;
+  var exported = false;
+  // True when the header button opened the AI model settings outside step 3.
+  var settingsOpen = false;
+  // null: not known yet. false: no usable AI model endpoint (CR-16 W5).
+  var aiUsable = null;
+  // The principals of the results in ARRI order: [{id, name}].
+  var rowOrder = [];
+  var principalNames = {};
+  // principal id -> true for each ticked principal (CR-16 W7).
+  var ticked = {};
+  // principal id -> {name, error} for each principal that failed (CR-16 W9).
+  var failures = {};
+  // The run of the ticked principals: {ids, k, stop}, or null.
+  var run = null;
 
   function $(id) {
     return document.getElementById(id);
@@ -125,12 +163,26 @@
     );
   }
 
-  function setBusy(busy) {
-    busy = busy || signingOut;
+  // Add or remove one class. The page does not use classList.toggle with a
+  // second argument.
+  function setClass(el, name, on) {
+    if (on) {
+      el.classList.add(name);
+    } else {
+      el.classList.remove(name);
+    }
+  }
+
+  function isBusy() {
+    return polling || signingOut || starting || planning || run !== null;
+  }
+
+  // Set the disabled state of each control from the state of the page.
+  function refreshControls() {
+    var busy = isBusy();
     $("sign-in").disabled = busy || demo;
     $("tenant").disabled = busy || demo;
     $("sign-out").disabled = busy;
-    $("scan").disabled = busy;
     $("refresh-subs").disabled = busy;
     $("export").disabled = busy;
     var boxes = document.querySelectorAll("#sub-list input[type=checkbox]");
@@ -138,12 +190,193 @@
       boxes[i].disabled = busy;
     }
     $("check-all").disabled = busy;
+    var ticks = document.querySelectorAll("#principal-body input[type=checkbox]");
+    for (var j = 0; j < ticks.length; j += 1) {
+      ticks[j].disabled = busy;
+    }
     $("explain").disabled = busy;
     $("confirm-send").disabled = busy;
+    $("skip-ai").disabled = busy;
+    $("ai-setup").disabled = busy;
+    $("go-report").disabled = busy;
+    $("leave-continue").disabled = busy;
+    updateSubCount();
+    updateExplainTicked();
+    renderSteps();
   }
 
   // -------------------------------------------------------------------
-  // Screen 1: the sign-in status
+  // The steps (CR-16 W1, W2, W11)
+  // -------------------------------------------------------------------
+
+  function stepDone(n) {
+    if (n === 1) {
+      return !demo && signedIn;
+    }
+    if (n === 4) {
+      return hasResults;
+    }
+    if (n === 6) {
+      return exported;
+    }
+    return maxStep > n;
+  }
+
+  // Tell if the user can go to step n now (with the step bar or Back).
+  function stepOpen(n) {
+    if (n === 1) {
+      return !demo;
+    }
+    if (!demo && !signedIn) {
+      return false;
+    }
+    if (n >= 5 && !hasResults) {
+      return false;
+    }
+    return n <= maxStep;
+  }
+
+  function checkedSubCount() {
+    var boxes = document.querySelectorAll("#sub-list input[type=checkbox]");
+    var checked = 0;
+    for (var i = 0; i < boxes.length; i += 1) {
+      if (boxes[i].checked) {
+        checked += 1;
+      }
+    }
+    return checked;
+  }
+
+  function nextOpen() {
+    if (step === 1) {
+      return !demo && signedIn;
+    }
+    if (step === 2) {
+      return checkedSubCount() > 0;
+    }
+    if (step === 3) {
+      return true;
+    }
+    if (step === 4 || step === 5) {
+      return hasResults;
+    }
+    return false;
+  }
+
+  // Show the step bar, Back and Next for the current step.
+  function renderSteps() {
+    var busy = isBusy();
+    for (var n = 1; n <= STEP_COUNT; n += 1) {
+      var item = $("step-item-" + n);
+      var button = $("step-go-" + n);
+      var current = n === step;
+      var notNeeded = n === 1 && demo;
+      var done = !notNeeded && stepDone(n);
+      setClass(item, "step-current", current);
+      setClass(item, "step-done", done);
+      setClass(item, "step-not-needed", notNeeded);
+      if (current) {
+        button.setAttribute("aria-current", "step");
+      } else {
+        button.removeAttribute("aria-current");
+      }
+      $("step-mark-" + n).textContent = notNeeded ? "(not needed)" : done ? "✓" : "";
+      button.disabled = busy || current || !stepOpen(n);
+    }
+    var back = $("step-back");
+    back.hidden = step <= 1 || (step === 2 && demo);
+    back.disabled = busy;
+    var next = $("step-next");
+    next.hidden = step >= STEP_COUNT || step < 1;
+    next.disabled = busy || !nextOpen();
+  }
+
+  // Show the sections of the current step only.
+  function showStep() {
+    show("start", step === 1);
+    show("subs", step === 2);
+    show("settings", step === 3 || settingsOpen);
+    // In step 3 the settings are the step. Thus they have no Close button.
+    show("settings-close", step !== 3);
+    show("step-ai", step === 3);
+    show("step-scan", step === 4);
+    show("results", step === 5 && hasResults);
+    show("report", step === 6);
+  }
+
+  // Go to step n. A step back from Insight or Report to Scan or an earlier
+  // step asks first when results exist (CR-16 W11).
+  function navigate(n) {
+    if (isBusy() || n < 1 || n > STEP_COUNT || n === step) {
+      return;
+    }
+    if (hasResults && step >= 5 && n <= 4) {
+      hideConfirm();
+      pendingLeave = n;
+      show("leave", true);
+      $("leave").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    goTo(n);
+  }
+
+  function hideLeave() {
+    pendingLeave = null;
+    show("leave", false);
+  }
+
+  function onLeaveContinue() {
+    var n = pendingLeave;
+    hideLeave();
+    if (n !== null && !isBusy()) {
+      goTo(n);
+    }
+  }
+
+  function goTo(n) {
+    hideLeave();
+    hideConfirm();
+    hideError();
+    settingsOpen = false;
+    step = n;
+    maxStep = Math.max(maxStep, n);
+    showStep();
+    refreshControls();
+    if (n === 3) {
+      loadSettings();
+    } else if (n === 4) {
+      renderScanText();
+    } else if (n === 5) {
+      refreshAiState();
+    } else if (n === 6) {
+      renderReport();
+    }
+  }
+
+  function onBack() {
+    if (step === 2 && demo) {
+      return;
+    }
+    navigate(step - 1);
+  }
+
+  function onNext() {
+    if (!nextOpen() || isBusy()) {
+      return;
+    }
+    goTo(step + 1);
+  }
+
+  function onStepClick(n) {
+    return function () {
+      if (stepOpen(n)) {
+        navigate(n);
+      }
+    };
+  }
+
+  // -------------------------------------------------------------------
+  // Step 1: the sign-in status
   // -------------------------------------------------------------------
 
   function refreshStatus() {
@@ -152,7 +385,7 @@
         showError(st.error);
         $("who").textContent = "Sign-in status unknown";
         show("sign-out-box", false);
-        show("start", true);
+        refreshControls();
         return st;
       }
       demo = st.demo === true;
@@ -160,56 +393,74 @@
       show("demo-banner", demo);
       if (demo) {
         $("who").textContent = "Demo mode";
-        show("start", false);
       } else if (signedIn) {
         var when = formatTime(st.signed_in_at);
         $("who").textContent = "Signed in as " + (st.username || "unknown user") + (when ? " since " + when : "");
-        $("start-text").textContent = "Signed in as " + (st.username || "unknown user") + ".";
+        $("start-text").textContent = "Signed in as " + (st.username || "unknown user") + ". Click Next, or sign in again with an other tenant.";
         $("sign-in").textContent = "Sign in again";
-        show("start", true);
       } else {
         $("who").textContent = "Not signed in";
         $("start-text").textContent = "ARRI reads the role assignments with your Azure sign-in. Click Sign in to start.";
         $("sign-in").textContent = "Sign in";
-        show("start", true);
       }
       // Sign out shows only for a real sign-in (CR-14 K4e).
       show("sign-out-box", signedIn && !demo);
-      $("sign-in").disabled = demo;
-      $("tenant").disabled = demo;
+      refreshControls();
       return st;
     });
   }
 
   function onSignIn() {
+    if (isBusy()) {
+      return;
+    }
     hideError();
     // The tenant field is optional (CR-14 K5d). An empty field gives no tenant.
     var tenant = $("tenant").value.trim();
+    starting = true;
+    refreshControls();
     call(tenant ? api.sign_in(tenant) : api.sign_in()).then(function (res) {
+      starting = false;
       if (!res.ok) {
+        refreshControls();
         showError(res.error);
         return;
       }
-      startPolling("signin");
+      startPolling("signin", onSignInEnd);
     });
   }
 
-  // Sign out (CR-14 K4). The API clears the results. The page then shows the
-  // start screen of a user who is not signed in.
+  function onSignInEnd(p) {
+    if (p.state === "error") {
+      showError(p.error || "The sign-in did not complete.");
+      refreshStatus();
+      return;
+    }
+    // ARRI does not keep the typed tenant for the next sign-in (K5e).
+    $("tenant").value = "";
+    refreshStatus().then(function (st) {
+      if (st.ok && (st.signed_in || st.demo)) {
+        loadSubscriptions();
+      }
+    });
+  }
+
+  // Sign out (CR-14 K4, CR-16 W12). The API clears the results. The page
+  // then shows step 1 for a user who is not signed in.
   function onSignOut() {
-    if (signingOut) {
+    if (signingOut || isBusy()) {
       return;
     }
     hideError();
     // Disable the job buttons and Sign out until the call returns (K11).
     signingOut = true;
-    setBusy(true);
+    refreshControls();
     call(api.sign_out()).then(function (res) {
       signingOut = false;
-      setBusy(polling);
-      updateSubCount();
       if (res.ok) {
+        signedIn = false;
         clearScanScreens();
+        goTo(1);
         refreshStatus();
         return;
       }
@@ -219,40 +470,41 @@
         if (!r.ok) {
           clearScanScreens();
         }
-        refreshStatus();
+        refreshStatus().then(function () {
+          if (!hasResults) {
+            goTo(1);
+            showError(res.error);
+          }
+        });
       });
     });
   }
 
   // Remove the subscriptions, the results and the detail from the page.
   function clearScanScreens() {
-    closeDetail();
+    clearResults();
     clear($("sub-list"));
-    clear($("ranking-body"));
-    clear($("principal-body"));
     subNames = {};
     show("sub-empty", false);
-    show("subs", false);
-    show("export-status", false);
-    show("results", false);
+    maxStep = Math.min(maxStep, 1);
   }
 
   // -------------------------------------------------------------------
-  // Screen 2: the subscriptions
+  // Step 2: the subscriptions
   // -------------------------------------------------------------------
 
   function updateSubCount() {
     var boxes = document.querySelectorAll("#sub-list input[type=checkbox]");
-    var checked = 0;
-    for (var i = 0; i < boxes.length; i += 1) {
-      if (boxes[i].checked) {
-        checked += 1;
-      }
-    }
+    var checked = checkedSubCount();
     $("sub-count").textContent = checked + " of " + boxes.length + " selected";
     $("check-all").checked = boxes.length > 0 && checked === boxes.length;
     $("check-all").indeterminate = checked > 0 && checked < boxes.length;
-    $("scan").disabled = polling || signingOut || checked === 0;
+    $("scan").disabled = isBusy() || checked === 0;
+  }
+
+  function onSubChange() {
+    updateSubCount();
+    renderSteps();
   }
 
   function loadSubscriptions() {
@@ -260,8 +512,8 @@
       var list = $("sub-list");
       clear(list);
       if (!res.ok) {
-        show("subs", false);
         showError(res.error);
+        refreshControls();
         return;
       }
       var subs = Array.isArray(res.subscriptions) ? res.subscriptions : [];
@@ -274,7 +526,7 @@
         box.type = "checkbox";
         box.checked = true;
         box.value = sub.id;
-        box.addEventListener("change", updateSubCount);
+        box.addEventListener("change", onSubChange);
         label.appendChild(box);
         label.appendChild(textEl("span", sub.name, "sub-name"));
         label.appendChild(textEl("span", sub.id, "sub-id"));
@@ -285,8 +537,7 @@
         list.appendChild(li);
       });
       show("sub-empty", subs.length === 0);
-      show("subs", true);
-      updateSubCount();
+      refreshControls();
     });
   }
 
@@ -296,10 +547,24 @@
     for (var i = 0; i < boxes.length; i += 1) {
       boxes[i].checked = all;
     }
-    updateSubCount();
+    onSubChange();
+  }
+
+  // -------------------------------------------------------------------
+  // Step 4: the scan
+  // -------------------------------------------------------------------
+
+  function renderScanText() {
+    var count = checkedSubCount();
+    $("scan-text").textContent = hasResults
+      ? "A scan is done. Click Next to see the results, or click Scan to make a new report of the " + count + " selected subscriptions."
+      : "Click Scan to read the role assignments of the " + count + " selected subscriptions.";
   }
 
   function onScan() {
+    if (isBusy()) {
+      return;
+    }
     hideError();
     var ids = [];
     var boxes = document.querySelectorAll("#sub-list input[type=checkbox]");
@@ -312,24 +577,45 @@
       showError("Select at least one subscription.");
       return;
     }
+    starting = true;
+    refreshControls();
     call(api.start_scan(ids)).then(function (res) {
+      starting = false;
       if (!res.ok) {
+        refreshControls();
         showError(res.error);
         return;
       }
-      show("results", false);
-      startPolling("scan");
+      // A new scan makes a new report. Remove the old results and insight
+      // from the page (CR-16 W11).
+      clearResults();
+      showStep();
+      startPolling("scan", onScanEnd);
+    });
+  }
+
+  function onScanEnd(p) {
+    if (p.state === "error") {
+      showError(p.error || "The scan did not complete.");
+      return;
+    }
+    loadResults(true).then(function (res) {
+      if (res && res.ok) {
+        goTo(5);
+      }
     });
   }
 
   // -------------------------------------------------------------------
-  // Screen 3: the progress
+  // The progress of a job
   // -------------------------------------------------------------------
 
-  function startPolling(kind) {
+  // Poll progress() until the job ends. Then give the last value to onEnd.
+  function startPolling(kind, onEnd) {
     jobKind = kind;
+    jobEnd = onEnd || null;
     polling = true;
-    setBusy(true);
+    refreshControls();
     $("progress-title").textContent = kind === "signin" ? "Sign-in" : kind === "explain" ? "Explain" : "Scan";
     $("progress-bar").value = 0;
     $("progress-message").textContent = "";
@@ -340,8 +626,12 @@
   function poll() {
     call(api.progress()).then(function (p) {
       if (!p.ok) {
+        var failed = jobEnd;
         stopPolling();
         showError(p.error);
+        if (failed) {
+          failed({ ok: true, state: "error", error: p.error });
+        }
         return;
       }
       var fraction = typeof p.fraction === "number" && isFinite(p.fraction) ? p.fraction : 0;
@@ -351,29 +641,12 @@
         setTimeout(poll, POLL_MS);
         return;
       }
-      var kind = jobKind;
+      var onEnd = jobEnd;
       stopPolling();
-      if (p.state === "error") {
+      if (onEnd) {
+        onEnd(p);
+      } else if (p.state === "error") {
         showError(p.error || "The job did not complete.");
-        if (kind === "signin") {
-          refreshStatus();
-        }
-        return;
-      }
-      if (p.state === "done") {
-        if (kind === "signin") {
-          // ARRI does not keep the typed tenant for the next sign-in (K5e).
-          $("tenant").value = "";
-          refreshStatus().then(function (st) {
-            if (st.ok && (st.signed_in || st.demo)) {
-              loadSubscriptions();
-            }
-          });
-        } else if (kind === "explain") {
-          afterExplain();
-        } else {
-          loadResults();
-        }
       }
     });
   }
@@ -381,20 +654,46 @@
   function stopPolling() {
     polling = false;
     jobKind = null;
+    jobEnd = null;
     show("progress", false);
-    setBusy(false);
-    updateSubCount();
+    refreshControls();
   }
 
   // -------------------------------------------------------------------
-  // Screen 4: the results
+  // Step 5: the results and the tick boxes
   // -------------------------------------------------------------------
 
-  function loadResults() {
+  // Remove the results, the ticks, the insight and the report lists from
+  // the page.
+  function clearResults() {
+    closeDetail();
+    hideConfirm();
+    hideLeave();
+    clear($("ranking-body"));
+    clear($("principal-body"));
+    clear($("report-done"));
+    clear($("report-failed"));
+    show("report-failed-box", false);
+    show("export-status", false);
+    $("export-status").textContent = "";
+    rowOrder = [];
+    principalNames = {};
+    ticked = {};
+    failures = {};
+    hasResults = false;
+    exported = false;
+    aiUsable = null;
+    maxStep = Math.min(maxStep, 4);
+    show("results", false);
+  }
+
+  // Read the results and show them. fresh is true after a new scan: then
+  // the first principals are ticked. Else the ticks stay.
+  function loadResults(fresh) {
     return call(api.results()).then(function (res) {
       if (!res.ok) {
         showError(res.error);
-        return;
+        return res;
       }
       var s = res.summary || {};
       $("sum-subs").textContent = formatNumber(s.subscriptions_analyzed);
@@ -417,51 +716,125 @@
         ranking.appendChild(row);
       });
 
+      var principals = Array.isArray(res.principals) ? res.principals : [];
+      if (fresh) {
+        ticked = {};
+        principals.slice(0, FIRST_TICKS).forEach(function (p) {
+          ticked[p.principal_id] = true;
+        });
+      }
+      rowOrder = [];
+      principalNames = {};
       var body = $("principal-body");
       clear(body);
       selectedRow = null;
-      (res.principals || []).forEach(function (p) {
-        var row = document.createElement("tr");
-        row.className = "clickable";
-        row.tabIndex = 0;
-        var nameCell = document.createElement("td");
-        nameCell.appendChild(textEl("span", p.display_name, "principal-name"));
-        if (p.principal_type === "Group" && typeof p.group_member_count === "number" && p.group_member_count > 0) {
-          nameCell.appendChild(textEl("span", " (" + p.group_member_count + " members)", "muted"));
-        }
-        if (p.explained === true) {
-          nameCell.appendChild(textEl("span", "AI", "ai-badge"));
-        }
-        row.dataset.principalId = p.principal_id;
-        row.appendChild(nameCell);
-        cell(row, p.principal_type);
-        var sevCell = document.createElement("td");
-        sevCell.appendChild(severityLabel(p.severity));
-        row.appendChild(sevCell);
-        cell(row, formatNumber(p.cumulative_score), "num");
-        cell(row, formatNumber(p.assignment_count), "num");
-        cell(row, p.riskiest_role);
-        var open = function () {
-          openPrincipal(p.principal_id, row);
-        };
-        row.addEventListener("click", open);
-        row.addEventListener("keydown", function (event) {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            open();
-          }
-        });
-        body.appendChild(row);
+      principals.forEach(function (p) {
+        rowOrder.push({ id: p.principal_id, name: p.display_name });
+        principalNames[p.principal_id] = p.display_name;
+        body.appendChild(principalRow(p));
       });
+      hasResults = true;
+      closeDetail();
+      showStep();
+      refreshControls();
+      return res;
+    });
+  }
 
-      show("export-status", false);
-      show("detail", false);
-      show("results", true);
+  function principalRow(p) {
+    var row = document.createElement("tr");
+    row.className = "clickable";
+    row.tabIndex = 0;
+    row.dataset.principalId = p.principal_id;
+
+    // The tick box (CR-16 W7). A click on the box does not open the detail.
+    var tickCell = document.createElement("td");
+    tickCell.className = "tick-col";
+    var box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = ticked[p.principal_id] === true;
+    box.setAttribute("aria-label", "Tick " + String(p.display_name || ""));
+    box.addEventListener("click", function (event) {
+      event.stopPropagation();
+    });
+    box.addEventListener("keydown", function (event) {
+      event.stopPropagation();
+    });
+    box.addEventListener("change", function () {
+      if (box.checked) {
+        ticked[p.principal_id] = true;
+      } else {
+        delete ticked[p.principal_id];
+      }
+      updateExplainTicked();
+    });
+    tickCell.appendChild(box);
+    row.appendChild(tickCell);
+
+    var nameCell = document.createElement("td");
+    nameCell.appendChild(textEl("span", p.display_name, "principal-name"));
+    if (p.principal_type === "Group" && typeof p.group_member_count === "number" && p.group_member_count > 0) {
+      nameCell.appendChild(textEl("span", " (" + p.group_member_count + " members)", "muted"));
+    }
+    if (p.explained === true) {
+      nameCell.appendChild(textEl("span", "AI", "ai-badge"));
+    }
+    row.appendChild(nameCell);
+    cell(row, p.principal_type);
+    var sevCell = document.createElement("td");
+    sevCell.appendChild(severityLabel(p.severity));
+    row.appendChild(sevCell);
+    cell(row, formatNumber(p.cumulative_score), "num");
+    cell(row, formatNumber(p.assignment_count), "num");
+    cell(row, p.riskiest_role);
+    row.addEventListener("click", function (event) {
+      if (event && event.target === box) {
+        return;
+      }
+      openPrincipal(p.principal_id, row);
+    });
+    row.addEventListener("keydown", function (event) {
+      if (event.target === box) {
+        return;
+      }
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openPrincipal(p.principal_id, row);
+      }
+    });
+    return row;
+  }
+
+  function tickedIds() {
+    return rowOrder
+      .filter(function (r) {
+        return ticked[r.id] === true;
+      })
+      .map(function (r) {
+        return r.id;
+      });
+  }
+
+  function updateExplainTicked() {
+    var count = tickedIds().length;
+    var button = $("explain-ticked");
+    button.textContent = "Explain the ticked principals (" + count + ")";
+    button.hidden = aiUsable === false;
+    button.disabled = isBusy() || count === 0 || aiUsable === false;
+  }
+
+  // Tell if an AI model endpoint and a model are set. With no usable
+  // endpoint, step 5 says "AI is off" (CR-16 W5).
+  function refreshAiState() {
+    return call(api.model_settings()).then(function (st) {
+      aiUsable = !!(st.ok && st.base_url && st.model);
+      show("ai-off", aiUsable === false);
+      updateExplainTicked();
     });
   }
 
   // -------------------------------------------------------------------
-  // Screen 5: the detail of one principal
+  // The detail of one principal
   // -------------------------------------------------------------------
 
   function openPrincipal(principalId, row, scroll) {
@@ -515,7 +888,10 @@
       });
       detailId = p.principal_id || principalId;
       renderAi(res.ai);
-      hideConfirm();
+      // A confirm step of one principal shows an other principal now.
+      if (pendingExplainId) {
+        hideConfirm();
+      }
       show("detail", true);
       if (scroll !== false) {
         $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -627,7 +1003,14 @@
     show("ai-section", true);
   }
 
+  // -------------------------------------------------------------------
+  // Explain one principal (the detail) and the confirm step
+  // -------------------------------------------------------------------
+
   function onExplain() {
+    if (isBusy()) {
+      return;
+    }
     hideError();
     var principalId = detailId;
     if (!principalId) {
@@ -646,60 +1029,252 @@
     });
   }
 
-  function openConfirm(principalId, plan) {
-    pendingExplainId = principalId;
-    $("confirm-endpoint").textContent = plan.endpoint || "";
-    $("confirm-leaves").textContent = plan.data_leaves_machine
-      ? "The data of this principal leaves this machine. ARRI knows only the address; the endpoint can send the data on."
+  // Fill the confirm step. sum has the keys of one plan, with the summed
+  // tokens and cost of all the principals.
+  function fillConfirm(sum, count, batch) {
+    $("confirm-title").textContent = batch
+      ? "Send " + count + (count === 1 ? " principal" : " principals") + " to the AI model?"
+      : "Send this principal to the AI model?";
+    $("confirm-endpoint").textContent = sum.endpoint || "";
+    $("confirm-where").textContent = sum.is_local
+      ? "The endpoint has a local address."
+      : "The endpoint is remote.";
+    $("confirm-leaves").textContent = sum.data_leaves_machine
+      ? "The data of " + (count === 1 ? "this principal" : "these principals") + " leaves this machine. ARRI knows only the address; the endpoint can send the data on."
       : "The endpoint is on this machine. ARRI knows only the address; the server can send the data on.";
     // Tell where the API key goes (CR-14 K3f).
     $("confirm-key").textContent =
-      plan.sends_key === true
-        ? "ARRI sends the API key to " + (plan.key_endpoint || "this endpoint") + "."
+      sum.sends_key === true
+        ? "ARRI sends the API key to " + (sum.key_endpoint || "this endpoint") + "."
         : "ARRI sends no API key to this endpoint.";
+    $("confirm-count").textContent = "Principals to explain: " + count + ".";
     var cost =
-      typeof plan.estimated_cost_usd === "number" && isFinite(plan.estimated_cost_usd)
-        ? "about $" + plan.estimated_cost_usd.toFixed(4)
-        : "no price known";
+      typeof sum.estimated_cost_usd === "number" && isFinite(sum.estimated_cost_usd)
+        ? "about $" + sum.estimated_cost_usd.toFixed(4)
+        : "no cost estimate";
     $("confirm-size").textContent =
-      "Estimated tokens: " + formatNumber(plan.input_tokens) + " in, " + formatNumber(plan.output_tokens) +
+      "Estimated tokens: " + formatNumber(sum.input_tokens) + " in, " + formatNumber(sum.output_tokens) +
       " out. Estimated cost: " + cost + ".";
+    $("confirm-note").textContent = batch
+      ? "ARRI shows this step before each run. The run explains one principal at a time."
+      : "ARRI asks once for each endpoint in this window. Later Explain calls to the same endpoint run at once.";
     show("confirm", true);
     $("confirm").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
+  function openConfirm(principalId, plan) {
+    pendingBatch = null;
+    pendingExplainId = principalId;
+    fillConfirm(plan, 1, false);
+  }
+
   function hideConfirm() {
     pendingExplainId = null;
+    pendingBatch = null;
     show("confirm", false);
   }
 
   function onConfirmSend() {
     var principalId = pendingExplainId;
+    var batch = pendingBatch;
     hideConfirm();
-    if (principalId) {
+    if (isBusy()) {
+      return;
+    }
+    if (batch) {
+      startRun(batch.ids);
+    } else if (principalId) {
       startExplain(principalId, true);
     }
   }
 
   function startExplain(principalId, confirmed) {
+    starting = true;
+    refreshControls();
     call(api.explain(principalId, confirmed === true)).then(function (res) {
+      starting = false;
       if (!res.ok) {
+        refreshControls();
         showError(res.error);
         return;
       }
-      startPolling("explain");
+      startPolling("explain", function (p) {
+        if (p.state === "error") {
+          showError(p.error || "Explain did not complete.");
+          return;
+        }
+        delete failures[principalId];
+        afterExplain(principalId);
+      });
     });
   }
 
-  function afterExplain() {
-    var principalId = detailId;
-    if (!principalId) {
+  function afterExplain(principalId) {
+    if (selectedRow && selectedRow.dataset.principalId === principalId && !selectedRow.querySelector(".ai-badge")) {
+      selectedRow.children[1].appendChild(textEl("span", "AI", "ai-badge"));
+    }
+    if (detailId === principalId) {
+      openPrincipal(principalId, selectedRow, false);
+    }
+  }
+
+  // -------------------------------------------------------------------
+  // Explain the ticked principals (CR-16 W8, W9)
+  // -------------------------------------------------------------------
+
+  // The error of lead ruling E15 (the endpoint changed after the confirm
+  // step) stops the run. Other errors stop only one principal.
+  function stopsTheRun(message) {
+    return /endpoint changed|settings changed/i.test(String(message || ""));
+  }
+
+  // Get the plan of each ticked principal, one after the other. Then show
+  // the confirm step with the sums. The step shows also for an endpoint
+  // that is already confirmed (W8).
+  function onExplainTicked() {
+    if (isBusy()) {
       return;
     }
-    if (selectedRow && !selectedRow.querySelector(".ai-badge")) {
-      selectedRow.firstChild.appendChild(textEl("span", "AI", "ai-badge"));
+    hideError();
+    hideConfirm();
+    var ids = tickedIds();
+    if (ids.length === 0) {
+      return;
     }
-    openPrincipal(principalId, selectedRow, false);
+    planning = true;
+    refreshControls();
+    var plans = [];
+    var chain = Promise.resolve(true);
+    ids.forEach(function (id) {
+      chain = chain.then(function (ok) {
+        if (!ok) {
+          return false;
+        }
+        return call(api.explain_plan(id)).then(function (plan) {
+          if (!plan.ok) {
+            showError((principalNames[id] || id) + ": " + plan.error);
+            return false;
+          }
+          plans.push(plan);
+          return true;
+        });
+      });
+    });
+    chain.then(function (ok) {
+      planning = false;
+      refreshControls();
+      if (!ok || plans.length !== ids.length) {
+        return;
+      }
+      var first = plans[0];
+      var sum = {
+        endpoint: first.endpoint,
+        is_local: first.is_local === true,
+        data_leaves_machine: first.data_leaves_machine === true,
+        sends_key: first.sends_key === true,
+        key_endpoint: first.key_endpoint,
+        input_tokens: 0,
+        output_tokens: 0,
+        estimated_cost_usd: 0
+      };
+      for (var i = 0; i < plans.length; i += 1) {
+        var plan = plans[i];
+        if (plan.endpoint !== first.endpoint || plan.sends_key !== first.sends_key) {
+          showError("The AI model settings changed while ARRI made the plan. Click Explain the ticked principals again. ARRI sent nothing.");
+          return;
+        }
+        sum.input_tokens += typeof plan.input_tokens === "number" ? plan.input_tokens : 0;
+        sum.output_tokens += typeof plan.output_tokens === "number" ? plan.output_tokens : 0;
+        if (typeof plan.estimated_cost_usd === "number" && isFinite(plan.estimated_cost_usd) && sum.estimated_cost_usd !== null) {
+          sum.estimated_cost_usd += plan.estimated_cost_usd;
+        } else {
+          sum.estimated_cost_usd = null;
+        }
+      }
+      pendingExplainId = null;
+      pendingBatch = { ids: ids };
+      fillConfirm(sum, ids.length, true);
+    });
+  }
+
+  function startRun(ids) {
+    run = { ids: ids, k: 0, stop: false };
+    $("run-stop").textContent = "Stop after this principal";
+    $("run-stop").disabled = false;
+    $("run-line").textContent = "";
+    show("run-box", true);
+    refreshControls();
+    runNext();
+  }
+
+  // Explain the next principal of the run. Wait for the end of its job
+  // before the next one starts.
+  function runNext() {
+    if (!run) {
+      return;
+    }
+    if (run.stop || run.k >= run.ids.length) {
+      endRun(true);
+      return;
+    }
+    var id = run.ids[run.k];
+    run.k += 1;
+    var name = principalNames[id] || id;
+    $("run-line").textContent = "Explaining " + run.k + " of " + run.ids.length + ": " + name;
+    // The confirm step of this run confirmed the endpoint. Thus each call
+    // gives confirm true.
+    call(api.explain(id, true)).then(function (res) {
+      if (!res.ok) {
+        if (stopsTheRun(res.error)) {
+          endRun(false);
+          showError(res.error);
+          return;
+        }
+        failures[id] = { name: name, error: String(res.error || "Explain did not start.") };
+        runNext();
+        return;
+      }
+      startPolling("explain", function (p) {
+        if (p.state === "done") {
+          delete failures[id];
+          if (detailId === id) {
+            openPrincipal(id, selectedRow, false);
+          }
+          runNext();
+          return;
+        }
+        failures[id] = { name: name, error: String(p.error || "Explain did not complete.") };
+        if (stopsTheRun(p.error)) {
+          endRun(false);
+          showError(p.error);
+          return;
+        }
+        runNext();
+      });
+    });
+  }
+
+  function onRunStop() {
+    if (!run) {
+      return;
+    }
+    run.stop = true;
+    $("run-stop").disabled = true;
+    $("run-stop").textContent = "Stops after this principal";
+  }
+
+  // End the run. Show the new AI marks. Then go to step 6 when the run
+  // ended as planned or with Stop.
+  function endRun(toReport) {
+    run = null;
+    show("run-box", false);
+    $("run-line").textContent = "";
+    refreshControls();
+    return loadResults(false).then(function (res) {
+      if (toReport && res && res.ok) {
+        goTo(6);
+      }
+    });
   }
 
   // -------------------------------------------------------------------
@@ -861,27 +1436,43 @@
     show("set-overrides", !!list.firstChild);
   }
 
+
+  // Read the settings and show them in the settings screen. Step 3 and the
+  // header button use this function.
+  function loadSettings() {
+    $("settings-status").textContent = "";
+    clearModelList();
+    return call(api.model_settings()).then(function (st) {
+      if (!st.ok) {
+        showError(st.error);
+        return st;
+      }
+      renderSettings(st);
+      return st;
+    });
+  }
+
+  // The header button opens the settings in each step (CR-16 W2). Step 3
+  // shows them as the step.
   function openSettings() {
     hideError();
     // The settings can change the endpoint. Thus a confirm step that is
     // open now can show an old endpoint. Close it (lead ruling E15).
     hideConfirm();
-    $("settings-status").textContent = "";
-    clearModelList();
-    call(api.model_settings()).then(function (st) {
+    loadSettings().then(function (st) {
       if (!st.ok) {
-        showError(st.error);
         return;
       }
-      renderSettings(st);
-      show("settings", true);
+      settingsOpen = step !== 3;
+      showStep();
       $("settings").scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
 
   function closeSettings() {
     $("set-key").value = "";
-    show("settings", false);
+    settingsOpen = false;
+    showStep();
   }
 
   function settingsChanged(url, model) {
@@ -929,6 +1520,10 @@
         return call(api.model_settings()).then(function (st) {
           if (st.ok) {
             renderSettings(st);
+            // The save can turn the AI on or off for step 5 (CR-16 W5).
+            aiUsable = !!(st.base_url && st.model);
+            show("ai-off", aiUsable === false);
+            updateExplainTicked();
           }
         });
       });
@@ -951,8 +1546,11 @@
     });
   }
 
+
   function closeDetail() {
-    hideConfirm();
+    if (pendingExplainId) {
+      hideConfirm();
+    }
     detailId = null;
     show("detail", false);
     if (selectedRow) {
@@ -962,8 +1560,43 @@
   }
 
   // -------------------------------------------------------------------
-  // Screen 6: the PDF export
+  // Step 6: the report and the PDF export (CR-16 W10)
   // -------------------------------------------------------------------
+
+  // List the principals with insight in this report (also the principals
+  // of a click on Explain in the detail), and the principals that failed.
+  function renderReport() {
+    return call(api.results()).then(function (res) {
+      var done = $("report-done");
+      var failed = $("report-failed");
+      clear(done);
+      clear(failed);
+      if (!res.ok) {
+        showError(res.error);
+        return;
+      }
+      var explained = {};
+      (Array.isArray(res.principals) ? res.principals : []).forEach(function (p) {
+        if (p.explained === true) {
+          explained[p.principal_id] = true;
+          done.appendChild(textEl("li", p.display_name));
+        }
+      });
+      if (!done.firstChild) {
+        done.appendChild(textEl("li", "No principal has insight yet. The PDF has the scan results only.", "muted"));
+      }
+      rowOrder.forEach(function (r) {
+        var f = failures[r.id];
+        if (f && !explained[r.id]) {
+          var li = document.createElement("li");
+          li.appendChild(textEl("span", f.name, "report-name"));
+          li.appendChild(textEl("span", f.error, "muted block small"));
+          failed.appendChild(li);
+        }
+      });
+      show("report-failed-box", !!failed.firstChild);
+    });
+  }
 
   function onExport() {
     hideError();
@@ -972,9 +1605,11 @@
     status.textContent = "Choose where to save the PDF.";
     show("export-status", true);
     call(api.export_pdf()).then(function (res) {
-      $("export").disabled = polling;
+      $("export").disabled = isBusy();
       if (res.ok) {
         status.textContent = "PDF saved to " + res.path;
+        exported = true;
+        renderSteps();
         return;
       }
       if (res.error === "cancelled") {
@@ -1018,9 +1653,32 @@
     $("load-models").addEventListener("click", onLoadModels);
     $("set-model-list").addEventListener("change", onModelChosen);
     $("sign-out").addEventListener("click", onSignOut);
+    // CR-16: the steps, the run of the ticked principals and the question
+    // before a step back.
+    $("step-back").addEventListener("click", onBack);
+    $("step-next").addEventListener("click", onNext);
+    for (var n = 1; n <= STEP_COUNT; n += 1) {
+      $("step-go-" + n).addEventListener("click", onStepClick(n));
+    }
+    $("skip-ai").addEventListener("click", function () {
+      goTo(4);
+    });
+    $("ai-setup").addEventListener("click", function () {
+      navigate(3);
+    });
+    $("go-report").addEventListener("click", function () {
+      goTo(6);
+    });
+    $("explain-ticked").addEventListener("click", onExplainTicked);
+    $("run-stop").addEventListener("click", onRunStop);
+    $("leave-continue").addEventListener("click", onLeaveContinue);
+    $("leave-cancel").addEventListener("click", hideLeave);
 
     refreshStatus().then(function (st) {
+      // Demo mode starts at step 2; step 1 is not needed (CR-16 W1).
+      goTo(st.ok && st.demo === true ? 2 : 1);
       if (!st.ok) {
+        showError(st.error);
         return;
       }
       if (st.demo || st.signed_in) {
@@ -1028,11 +1686,13 @@
       }
       // A job can already run, for example after a reload of the page.
       call(api.progress()).then(function (p) {
-        if (p.ok && (p.state === "signing_in" || p.state === "scanning")) {
-          startPolling(p.state === "signing_in" ? "signin" : "scan");
-        } else if (p.ok && p.state === "explaining") {
+        if (p.ok && p.state === "signing_in") {
+          startPolling("signin", onSignInEnd);
+        } else if (p.ok && (p.state === "scanning" || p.state === "explaining")) {
           // The detail panel is not open after a reload. Show the results.
-          startPolling("scan");
+          maxStep = Math.max(maxStep, 4);
+          goTo(4);
+          startPolling("scan", onScanEnd);
         }
       });
     });

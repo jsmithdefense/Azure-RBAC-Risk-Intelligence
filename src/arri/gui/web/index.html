@@ -29,16 +29,79 @@
     </div>
   </header>
 
+  <!--
+    The step bar (CR-16 W1). The page shows one step at a time. app.js marks
+    the current step, the steps that are done, and step 1 in demo mode.
+  -->
+  <nav id="step-bar" class="step-bar" aria-label="Steps">
+    <ol class="steps">
+      <li id="step-item-1" class="step"><button id="step-go-1" type="button" class="step-button"><span class="step-no">1</span> <span class="step-name">Sign in</span> <span id="step-mark-1" class="step-mark"></span></button></li>
+      <li id="step-item-2" class="step"><button id="step-go-2" type="button" class="step-button"><span class="step-no">2</span> <span class="step-name">Subscriptions</span> <span id="step-mark-2" class="step-mark"></span></button></li>
+      <li id="step-item-3" class="step"><button id="step-go-3" type="button" class="step-button"><span class="step-no">3</span> <span class="step-name">AI model</span> <span class="step-optional">(optional)</span> <span id="step-mark-3" class="step-mark"></span></button></li>
+      <li id="step-item-4" class="step"><button id="step-go-4" type="button" class="step-button"><span class="step-no">4</span> <span class="step-name">Scan</span> <span id="step-mark-4" class="step-mark"></span></button></li>
+      <li id="step-item-5" class="step"><button id="step-go-5" type="button" class="step-button"><span class="step-no">5</span> <span class="step-name">Insight</span> <span id="step-mark-5" class="step-mark"></span></button></li>
+      <li id="step-item-6" class="step"><button id="step-go-6" type="button" class="step-button"><span class="step-no">6</span> <span class="step-name">Report</span> <span id="step-mark-6" class="step-mark"></span></button></li>
+    </ol>
+  </nav>
+
   <main class="app-main">
+    <!-- Sign out shows in each step after a sign-in (CR-16 W12, CR-14 K4e). -->
+    <div id="sign-out-box" class="sign-out-box" hidden>
+      <button id="sign-out" type="button">Sign out</button>
+      <span class="muted small">This also signs out the arri CLI and the MCP server on this computer.</span>
+    </div>
+
     <div id="error" class="alert" role="alert" hidden>
       <span id="error-text" class="alert-text"></span>
       <button id="error-close" type="button" class="link-button">Close</button>
     </div>
 
     <!--
-      The AI model settings (CR-13, CR-14). The key field is never filled from
-      saved data. The provider list comes from model_settings(); the page has
-      no copy of a preset URL.
+      The question before a step back to Scan or an earlier step, when
+      results exist (CR-16 W11). It is part of the page, not a browser dialog.
+    -->
+    <section id="leave" class="card confirm" hidden>
+      <p class="confirm-line">A new scan makes a new report. Export the PDF first if you want to keep this insight.</p>
+      <div class="actions">
+        <button id="leave-continue" type="button" class="primary">Continue</button>
+        <button id="leave-cancel" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <!--
+      The confirm step of Explain (CR-13) and of the run of the ticked
+      principals (CR-16 W8). It is part of the page, not a browser dialog.
+    -->
+    <section id="confirm" class="card confirm" hidden>
+      <h3 id="confirm-title">Send this principal to the AI model?</h3>
+      <p id="confirm-endpoint" class="mono confirm-line"></p>
+      <p id="confirm-where" class="confirm-line"></p>
+      <p id="confirm-leaves" class="confirm-line"></p>
+      <p id="confirm-key" class="confirm-line"></p>
+      <p id="confirm-count" class="confirm-line"></p>
+      <p id="confirm-size" class="muted small"></p>
+      <p id="confirm-time" class="muted small">A local model can take a minute or more for each principal.</p>
+      <p id="confirm-note" class="muted small"></p>
+      <div class="actions">
+        <button id="confirm-send" type="button" class="primary">Send</button>
+        <button id="confirm-cancel" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <!-- Step 3: Skip AI, and the AI model settings below. -->
+    <section id="step-ai" class="card" hidden>
+      <h2>AI model (optional)</h2>
+      <p class="muted">The Insight step can send the data of the principals that you tick to this AI model. It tells what each principal can do, and how an attacker who controls it could use its access. Save the settings below, or skip this step. The scan does not need an AI model.</p>
+      <div class="actions">
+        <button id="skip-ai" type="button">Skip AI</button>
+      </div>
+    </section>
+
+    <!--
+      The AI model settings (CR-13, CR-14). Step 3 shows them. The header
+      button also opens them in each other step. The key field is never
+      filled from saved data. The provider list comes from model_settings();
+      the page has no copy of a preset URL.
     -->
     <section id="settings" class="card" hidden>
       <div class="card-head">
@@ -74,7 +137,7 @@
       <p class="hint">ARRI keeps the API key in the secret store of the operating system (the Keychain on macOS), not in a file. ARRI sends the saved key only to the endpoint that was set when you saved it. Load models asks the endpoint for its model names; it sends no RBAC data. LLM_API_KEY in the environment comes first and goes to any endpoint. The endpoint URL and the model name go into llm.json in the ARRI state folder.</p>
     </section>
 
-    <!-- Screen 1: start. Who is signed in, and the Sign in button. -->
+    <!-- Step 1: who is signed in, the tenant field and the Sign in button. -->
     <section id="start" class="card" hidden>
       <h2>Sign-in</h2>
       <p id="start-text" class="muted">ARRI reads the role assignments with your Azure sign-in.</p>
@@ -85,15 +148,11 @@
       </div>
       <div class="actions">
         <button id="sign-in" type="button" class="primary">Sign in</button>
-        <span id="sign-out-box" class="sign-out-box" hidden>
-          <button id="sign-out" type="button">Sign out</button>
-          <span class="muted small">This also signs out the arri CLI and the MCP server on this computer.</span>
-        </span>
       </div>
       <p class="hint">Sign in opens your browser. If you close the browser without a sign-in, ARRI waits up to 300 s and then shows an error.</p>
     </section>
 
-    <!-- Screen 2: the subscriptions, with check boxes, and the Scan button. -->
+    <!-- Step 2: the subscriptions, with check boxes. -->
     <section id="subs" class="card" hidden>
       <div class="card-head">
         <h2>Subscriptions</h2>
@@ -102,20 +161,28 @@
       <ul id="sub-list" class="sub-list"></ul>
       <p id="sub-empty" class="muted" hidden>No subscriptions are visible to this sign-in.</p>
       <div class="actions">
-        <button id="scan" type="button" class="primary">Scan</button>
         <button id="refresh-subs" type="button">Reload list</button>
         <span id="sub-count" class="muted"></span>
       </div>
     </section>
 
-    <!-- Screen 3: the progress of the sign-in or the scan. -->
+    <!-- Step 4: the scan. -->
+    <section id="step-scan" class="card" hidden>
+      <h2>Scan</h2>
+      <p id="scan-text" class="muted"></p>
+      <div class="actions">
+        <button id="scan" type="button" class="primary">Scan</button>
+      </div>
+    </section>
+
+    <!-- The progress of the sign-in, the scan or Explain. -->
     <section id="progress" class="card" hidden>
       <h2 id="progress-title">Scan</h2>
       <progress id="progress-bar" class="progress-bar" max="1" value="0"></progress>
       <p id="progress-message" class="muted"></p>
     </section>
 
-    <!-- Screen 4: the results. -->
+    <!-- Step 5: the results, the tick boxes and the insight. -->
     <section id="results" hidden>
       <div class="tiles">
         <div class="tile"><span id="sum-subs" class="tile-value">0</span><span class="tile-label">Subscriptions</span></div>
@@ -135,24 +202,37 @@
         </table>
       </div>
 
+      <!-- AI is off: no usable AI model endpoint (CR-16 W5). -->
+      <div id="ai-off" class="card notice" hidden>
+        <h2>AI is off</h2>
+        <p class="muted">No AI model endpoint is set. Thus ARRI cannot explain the principals. The scan results and the PDF do not need an AI model.</p>
+        <div class="actions">
+          <button id="ai-setup" type="button" class="primary">Set up the AI model</button>
+          <button id="go-report" type="button">Go to the report</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <h2>Top 10 principals</h2>
           <div class="actions">
-            <button id="export" type="button">Export PDF</button>
+            <button id="explain-ticked" type="button" class="primary">Explain the ticked principals (0)</button>
           </div>
         </div>
-        <p class="muted small">ARRI order: severity first, then score. Select a principal to see its assignments.</p>
+        <p class="muted small">ARRI order: severity first, then score. Tick the principals to explain. Select a principal to see its assignments and its insight.</p>
+        <div id="run-box" class="run-box" hidden>
+          <p id="run-line" class="run-line"></p>
+          <button id="run-stop" type="button">Stop after this principal</button>
+        </div>
         <table class="data">
           <thead>
-            <tr><th>Name</th><th>Type</th><th>Severity</th><th class="num">Score</th><th class="num">Assignments</th><th>Riskiest role</th></tr>
+            <tr><th class="tick-col"><span class="sr-only">Tick</span></th><th>Name</th><th>Type</th><th>Severity</th><th class="num">Score</th><th class="num">Assignments</th><th>Riskiest role</th></tr>
           </thead>
           <tbody id="principal-body"></tbody>
         </table>
-        <p id="export-status" class="muted small" hidden></p>
       </div>
 
-      <!-- Screen 5: the detail of one principal. -->
+      <!-- The detail of one principal. -->
       <section id="detail" class="card detail" hidden>
         <div class="card-head">
           <div>
@@ -162,20 +242,6 @@
           <div class="actions">
             <button id="explain" type="button" class="primary">Explain</button>
             <button id="detail-close" type="button">Close</button>
-          </div>
-        </div>
-
-        <!-- The confirm step of Explain. It is part of the page, not a browser dialog. -->
-        <div id="confirm" class="confirm" hidden>
-          <h3>Send this principal to the AI model?</h3>
-          <p id="confirm-endpoint" class="mono confirm-line"></p>
-          <p id="confirm-leaves" class="confirm-line"></p>
-          <p id="confirm-key" class="confirm-line"></p>
-          <p id="confirm-size" class="muted small"></p>
-          <p class="muted small">ARRI asks once for each endpoint in this window. Later Explain calls to the same endpoint run at once.</p>
-          <div class="actions">
-            <button id="confirm-send" type="button" class="primary">Send</button>
-            <button id="confirm-cancel" type="button">Cancel</button>
           </div>
         </div>
 
@@ -202,6 +268,28 @@
         </div>
       </section>
     </section>
+
+    <!-- Step 6: the report and the PDF export. -->
+    <section id="report" class="card" hidden>
+      <h2>Report</h2>
+      <p class="muted small">The PDF holds the scan results and each principal with insight in this report.</p>
+      <h3>Principals with insight</h3>
+      <ul id="report-done" class="report-list"></ul>
+      <div id="report-failed-box" hidden>
+        <h3>Principals that failed</h3>
+        <ul id="report-failed" class="report-list"></ul>
+      </div>
+      <div class="actions">
+        <button id="export" type="button" class="primary">Export PDF</button>
+      </div>
+      <p id="export-status" class="muted small" hidden></p>
+    </section>
+
+    <!-- Back and Next (CR-16 W2). -->
+    <div id="step-nav" class="step-nav">
+      <button id="step-back" type="button">Back</button>
+      <button id="step-next" type="button" class="primary">Next</button>
+    </div>
   </main>
 </body>
 </html>

@@ -680,3 +680,134 @@ table.detail-table .sev {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* The step bar, Back and Next (CR-16) */
+
+.step-bar {
+  position: sticky;
+  top: 57px;
+  z-index: 9;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 24px;
+}
+
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+
+.step-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+}
+
+.step-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--border);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.step-optional,
+.step-mark {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.step-current .step-button {
+  border-color: var(--accent);
+  background: var(--row-selected);
+  font-weight: 600;
+}
+
+.step-current .step-no {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.step-done .step-mark {
+  color: var(--sev-low-text);
+  font-weight: 600;
+}
+
+.step-not-needed .step-name {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.step-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.step-nav #step-next {
+  margin-left: auto;
+}
+
+/* Step 5: the tick boxes and the run of the ticked principals */
+
+.tick-col {
+  width: 28px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.run-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--row-selected);
+}
+
+.run-line {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  border-color: var(--demo-text);
+  background: var(--demo-bg);
+}
+
+/* Step 6: the report */
+
+.report-list {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.report-list li {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+.report-name {
+  font-weight: 600;
+}

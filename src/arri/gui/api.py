@@ -2,9 +2,9 @@
 The API that the GUI page calls through the pywebview bridge.
 
 pywebview gives each public method of the js_api object to the page.
-GuiApi is the js_api object. It has only the 15 methods of the contract
-(the eight of CR-12 and the seven of CR-13) and no state. _GuiCore holds
-the state and does the work (see GuiApi for the reason).
+GuiApi is the js_api object. It has only the 17 methods of the contract
+(the eight of CR-12, the seven of CR-13 and the two of CR-14) and no state.
+_GuiCore holds the state and does the work (see GuiApi for the reason).
 
 These are the design rules:
 
@@ -16,8 +16,9 @@ These are the design rules:
    worker thread. One lock makes sure that only one job runs at a time. The
    page polls progress() to see the state of the job.
 4. The API calls ARRI through module attributes (signin.status,
-   signin.login, analysis_api.run_analysis, pdf_report.generate_pdf_report,
-   engine.enrichment_plan, engine.enrich_report, keystore, webbrowser.open).
+   signin.login, signin.logout, analysis_api.run_analysis,
+   pdf_report.generate_pdf_report, engine.enrichment_plan,
+   engine.enrich_report, llm_client.list_models, keystore, webbrowser.open).
    This is the code that the CLI and the MCP server also use. Thus the GUI
    has no scan logic and no model logic of its own, and a test can replace
    each part.
@@ -26,13 +27,17 @@ These are the design rules:
    methods take a URL (CR-13 Z3h): save_model_settings() takes the model
    endpoint and only saves it; open_source() takes a Microsoft Learn URL
    that must be in the results, and opens it in the system browser. ARRI
-   never loads either URL in the window.
+   never loads either URL in the window. The two methods of CR-14
+   (list_models and sign_out) take no URL and no path.
 6. No value holds the tenant ID. The data goes through fixed lists of keys,
    and each string of results(), principal(), progress() and the error
    texts is cleaned of the known tenant ID.
 7. No value, error text or log holds the API key. The page sends the key
    only to save_api_key(), and no method gives it back. The explain job
    removes the key from each error text.
+8. The stored key is bound to the origin of the endpoint that was set when
+   the user saved it (CR-14 K3). Explain and list_models() send the stored
+   key only to that origin. A key in LLM_API_KEY is not bound.
 """
 
 from __future__ import annotations
@@ -105,6 +110,25 @@ _LEARN_PREFIX = "https://learn.microsoft.com/"
 # The keys of one AI result in principal() (Z4d).
 _AI_KEYS = ("summary", "actions", "model")
 
+# CR-14: the provider list, the model list, the tenant field and Sign out.
+# The GUI shows only these packaged presets in its provider list (K1c).
+_GUI_PRESETS = (("ollama", "Ollama (local)"),)
+_CUSTOM_PROVIDER = {"id": "custom", "name": "Custom endpoint", "base_url": None, "needs_api_key": None}
+_NO_ENDPOINT_FOR_KEY_TEXT = "Set the endpoint first. ARRI saves the key for that endpoint only."
+_TENANT_TEXT = (
+    "The tenant is not usable. Type a tenant ID (a GUID) or a domain name, for "
+    "example contoso.onmicrosoft.com, or leave the field empty. ARRI did not start the sign-in."
+)
+_GUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_DOMAIN_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+# The GUI text for the shared no-subscription error (K6a).
+_GUI_NO_SUBS_TEXT = (
+    "No enabled Azure subscriptions are visible to this sign-in. If the "
+    "subscription is in a different tenant, type its tenant ID or domain in "
+    "the Tenant field and click Sign in again. The account needs Reader at "
+    "subscription scope."
+)
+
 # azure-identity waits 300 s for the browser sign-in. The page shows this
 # text while the sign-in runs.
 _SIGN_IN_TEXT = (
@@ -162,6 +186,68 @@ def _scrub_value(value: Any, secrets: list[str]) -> Any:
 def _env_value(name: str) -> str:
     """Give the value of an environment variable without white space, or ""."""
     return str(os.environ.get(name) or "").strip()
+
+
+def _usable_tenant(value: str) -> bool:
+    """
+    Tell if a typed tenant is a GUID or a domain name (K5a).
+
+    A domain name has 1 to 253 characters and at least one dot. Each label
+    has letters, digits and hyphens, and does not start or end with a hyphen.
+    """
+    if _GUID.fullmatch(value):
+        return True
+    if not 1 <= len(value) <= 253 or "." not in value:
+        return False
+    return all(_DOMAIN_LABEL.fullmatch(label) for label in value.split("."))
+
+
+def _without_text(text: str, value: Optional[str]) -> str:
+    """Remove a value (for example a typed tenant) from a text. Case is not important."""
+    if value:
+        text = re.sub(re.escape(value), "(tenant)", text, flags=re.IGNORECASE)
+    return text
+
+
+def _gui_providers() -> list[dict[str, Any]]:
+    """
+    Make the provider list of the settings screen (K1c): the GUI presets
+    from the packaged config/llm.json, then the custom endpoint.
+    """
+    presets = config_loader.packaged_llm_presets()
+    found = []
+    for preset_id, name in _GUI_PRESETS:
+        preset = presets.get(preset_id) or {}
+        url = preset.get("base_url")
+        if not isinstance(url, str) or not url.strip():
+            continue
+        needs_key = preset.get("needs_api_key")
+        found.append(
+            {
+                "id": preset_id,
+                "name": name,
+                "base_url": url.strip(),
+                "needs_api_key": needs_key if isinstance(needs_key, bool) else None,
+            }
+        )
+    found.append(dict(_CUSTOM_PROVIDER))
+    return found
+
+
+def _provider_of(base_url: str, providers: list[dict[str, Any]]) -> Optional[str]:
+    """
+    Give the provider id of an endpoint (K1c): the id of the preset with the
+    same base_url (as text, without a trailing slash), else "custom", or None
+    with no endpoint.
+    """
+    if not base_url:
+        return None
+    url = base_url.rstrip("/")
+    for item in providers:
+        preset_url = item.get("base_url")
+        if isinstance(preset_url, str) and preset_url.rstrip("/") == url:
+            return str(item["id"])
+    return "custom"
 
 
 class _GuiCore:
@@ -223,14 +309,27 @@ class _GuiCore:
         except Exception as exc:  # noqa: BLE001  (the page must get an error value)
             return _error(self._clean(f"ARRI cannot read the sign-in: {_text(exc)}"))
 
-    def sign_in(self) -> dict[str, Any]:
-        """Start the browser sign-in on the worker thread. Return at once."""
+    def sign_in(self, tenant: Any = None) -> dict[str, Any]:
+        """
+        Start the browser sign-in on the worker thread. Return at once.
+
+        tenant is optional: a tenant ID (GUID) or a domain name. Empty text
+        counts as no tenant. ARRI does not keep the tenant after the job.
+        """
+        typed: Optional[str] = None
         try:
             if self._demo:
                 return _error("Sign-in is not available in demo mode.")
-            return self._start_job("signing_in", _SIGN_IN_TEXT, self._sign_in_job, ())
+            if tenant is not None:
+                if not isinstance(tenant, str):
+                    return _error(_TENANT_TEXT)
+                typed = tenant.strip() or None
+                if typed is not None and not _usable_tenant(typed):
+                    # The text does not repeat the typed value (K5c).
+                    return _error(_TENANT_TEXT)
+            return self._start_job("signing_in", _SIGN_IN_TEXT, self._sign_in_job, (typed,))
         except Exception as exc:  # noqa: BLE001
-            return _error(self._clean(_text(exc)))
+            return _error(self._clean(_without_text(_text(exc), typed)))
 
     def list_subscriptions(self) -> dict[str, Any]:
         """Give the id, name and state of each visible subscription."""
@@ -261,6 +360,9 @@ class _GuiCore:
         except signin.SignInError as exc:
             return _error(self._clean(f"{_text(exc)} In this window, click Sign in."))
         except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, RuntimeError) and str(exc) == analysis_api.NO_SUBSCRIPTIONS_TEXT:
+                # The shared text names CLI commands. Name GUI actions (K6a).
+                return _error(_GUI_NO_SUBS_TEXT)
             return _error(self._clean(f"ARRI cannot list the subscriptions: {_text(exc)}"))
 
     def start_scan(self, ids: Any) -> dict[str, Any]:
@@ -460,8 +562,16 @@ class _GuiCore:
                 return _error("The API key has a space or a control character. ARRI saved nothing.")
             if len(key) > _MAX_KEY_LENGTH:
                 return _error(f"The API key has more than {_MAX_KEY_LENGTH} characters. ARRI saved nothing.")
+            # Bind the key to the origin of the effective endpoint (K3a).
             try:
-                keystore.save_api_key(key)
+                base_url = llm_client.usable_base_url(config_loader.load_llm_defaults(), dict(os.environ))
+            except llm_client.LLMError as exc:
+                return _error(f"{_NO_ENDPOINT_FOR_KEY_TEXT} The endpoint URL is not usable. {_text(exc)}")
+            origin = llm_client.endpoint_origin(base_url) if base_url else ""
+            if not origin:
+                return _error(_NO_ENDPOINT_FOR_KEY_TEXT)
+            try:
+                keystore.save_api_key(key, origin)
             except keystore.KeyStoreError as exc:
                 return _error(self._clean(_scrub(_text(exc), [key])))
             return {"ok": True, "has_key": True}
@@ -492,20 +602,27 @@ class _GuiCore:
                 return prepared
             plan = prepared["plan"]
             cost = plan.get("estimated_cost_usd")
+            # Tell where the key goes (K3f). The key itself stays here.
+            try:
+                sends_key = self._key_for(prepared["base_url"]) is not None
+            except keystore.KeyStoreError as exc:
+                return _error(self._clean(_text(exc)))
             with self._lock:
                 self._planned[principal_id] = prepared["base_url"]
-            return self._clean_value(
-                {
-                    "ok": True,
-                    "endpoint": str(plan["endpoint"]),
-                    "is_local": bool(plan["is_local"]),
-                    "data_leaves_machine": bool(plan["data_leaves_machine"]),
-                    "input_tokens": int(sum(p["input_tokens"] for p in plan["principals"])),
-                    "output_tokens": int(sum(p["output_tokens"] for p in plan["principals"])),
-                    "estimated_cost_usd": None if cost is None else float(cost),
-                    "needs_confirm": prepared["needs_confirm"],
-                }
-            )
+            value: dict[str, Any] = {
+                "ok": True,
+                "endpoint": str(plan["endpoint"]),
+                "is_local": bool(plan["is_local"]),
+                "data_leaves_machine": bool(plan["data_leaves_machine"]),
+                "input_tokens": int(sum(p["input_tokens"] for p in plan["principals"])),
+                "output_tokens": int(sum(p["output_tokens"] for p in plan["principals"])),
+                "estimated_cost_usd": None if cost is None else float(cost),
+                "needs_confirm": prepared["needs_confirm"],
+                "sends_key": sends_key,
+            }
+            if sends_key:
+                value["key_endpoint"] = llm_client.endpoint_origin(prepared["base_url"])
+            return self._clean_value(value)
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(f"ARRI cannot make the Explain plan: {_text(exc)}"))
 
@@ -568,6 +685,71 @@ class _GuiCore:
             return _error(self._clean(f"ARRI cannot open the source: {_text(exc)}"))
 
     # -----------------------------------------------------------------
+    # The two methods of CR-14: the model list and Sign out
+    # -----------------------------------------------------------------
+
+    def list_models(self, provider_id: Any) -> dict[str, Any]:
+        """
+        Get the model names of one endpoint (GET /models). provider_id is
+        "ollama" (the packaged preset) or "saved" (the effective endpoint).
+        The request has no RBAC data. It can run while a job runs.
+        """
+        secrets: list[str] = []
+        try:
+            if provider_id == "ollama":
+                found = [p for p in _gui_providers() if p["id"] == "ollama"]
+                if not found:
+                    return _error("The packaged Ollama preset has no endpoint URL. ARRI sent nothing.")
+                base_url = str(found[0]["base_url"])
+            elif provider_id == "saved":
+                try:
+                    base_url = llm_client.usable_base_url(config_loader.load_llm_defaults(), dict(os.environ))
+                except llm_client.LLMError as exc:
+                    return _error(f"The endpoint URL is not usable. {_text(exc)} ARRI sent nothing.")
+                except (OSError, ValueError) as exc:
+                    return _error(self._clean(f"ARRI cannot read the AI model settings: {_text(exc)}"))
+                if not base_url:
+                    return _error(f"{_NO_ENDPOINT_TEXT} ARRI sent nothing.")
+            else:
+                return _error("Unknown provider. Choose Ollama (local) or save a custom endpoint. ARRI sent nothing.")
+            key = self._key_for(base_url)
+            if key:
+                secrets.append(key)
+            models = llm_client.list_models(base_url, key)
+            return {"ok": True, "models": [str(m) for m in models], "provider": provider_id}
+        except (llm_client.LLMError, keystore.KeyStoreError) as exc:
+            return _error(self._clean(_scrub(_text(exc), secrets)))
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(_scrub(f"ARRI cannot get the model list: {_text(exc)}", secrets)))
+
+    def sign_out(self) -> dict[str, Any]:
+        """
+        Sign out: the same function as `arri logout`. Clear the results, the
+        subscription list and the Explain plans of this window.
+        """
+        try:
+            if self._demo:
+                return _error("Sign-out is not available in demo mode.")
+            with self._lock:
+                if self._job["state"] in _BUSY_STATES:
+                    return _error(_BUSY_TEXT)
+            try:
+                signin.logout()
+                failure: Optional[BaseException] = None
+            except Exception as exc:  # noqa: BLE001  (clear the results also after a failure)
+                failure = exc
+            with self._lock:
+                self._result = None
+                self._sub_ids = None
+                self._planned = {}
+                self._job = {"state": "idle", "fraction": 0.0, "message": "", "error": None}
+            if failure is not None:
+                return _error(self._clean(f"ARRI cannot sign out completely: {_text(failure)}"))
+            return {"ok": True, "signed_in": False}
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(f"ARRI cannot sign out: {_text(exc)}"))
+
+    # -----------------------------------------------------------------
     # The AI model settings and the Explain checks
     # -----------------------------------------------------------------
 
@@ -585,6 +767,27 @@ class _GuiCore:
             return None
         return "store" if stored else None
 
+    def _key_for(self, base_url: str) -> Optional[str]:
+        """
+        Give the key that ARRI may send to this endpoint, or None (K3b, K3g).
+
+        A non-empty LLM_API_KEY goes to each endpoint. The stored key goes
+        only to the origin that it is bound to. A stored key with no origin
+        (the CR-13 format) goes nowhere. A store failure raises KeyStoreError.
+        """
+        key = _env_value("LLM_API_KEY")
+        if key:
+            return key
+        entry = keystore.load_api_key_entry()
+        if not entry:
+            return None
+        stored, origin = entry
+        target = llm_client.endpoint_origin(base_url) if base_url else ""
+        if not origin or not target or origin != target:
+            return None
+        stored = (stored or "").strip()
+        return stored or None
+
     def _settings_value(self) -> dict[str, Any]:
         """Make the model_settings() value. The values are the effective ones."""
         file_defaults = config_loader.load_llm_defaults()
@@ -601,6 +804,13 @@ class _GuiCore:
         model = env.get("LLM_MODEL") or file_defaults.get("model") or ""
         model = model.strip() if isinstance(model, str) else ""
         source = self._key_source()
+        try:
+            entry = keystore.load_api_key_entry()
+        except keystore.KeyStoreError:
+            entry = None
+        key_endpoint = entry[1] if entry else None
+        target = llm_client.endpoint_origin(base_url) if base_url else ""
+        providers = _gui_providers()
         return self._clean_value(
             {
                 "ok": True,
@@ -610,6 +820,10 @@ class _GuiCore:
                 "has_key": source is not None,
                 "key_source": source,
                 "overridden_by": [name for name in _OVERRIDE_NAMES if _env_value(name)],
+                "providers": providers,
+                "provider": _provider_of(base_url, providers),
+                "key_endpoint": key_endpoint,
+                "key_matches": bool(entry and key_endpoint and target and key_endpoint == target),
             }
         )
 
@@ -734,7 +948,7 @@ class _GuiCore:
             return f"{text}{cause} {_STORE_TEXT}"
         if state == "signing_in":
             if isinstance(exc, signin.SignInError):
-                return f"{_text(exc)} You can also sign in with `arri login` in a terminal."
+                return _text(exc)
             return f"The sign-in did not complete: {_text(exc)}"
         if state == "explaining":
             if isinstance(exc, (keystore.KeyStoreError, llm_client.LLMError)):
@@ -744,12 +958,25 @@ class _GuiCore:
             return f"{_text(exc)} In this window, click Sign in."
         return f"The scan did not complete: {_text(exc)}"
 
-    def _sign_in_job(self) -> None:
-        """Do one browser sign-in. This runs on the worker thread."""
-        state = signin.login()
+    def _sign_in_job(self, tenant: Optional[str]) -> None:
+        """
+        Do one browser sign-in. This runs on the worker thread.
+
+        tenant is the typed tenant, or None. No text for the page holds it
+        (K5c), and ARRI does not keep it after the job (K5e).
+        """
+        try:
+            state = signin.login(tenant) if tenant else signin.login()
+        except BaseException as exc:  # noqa: BLE001  (the job must always end)
+            message = _without_text(self._job_error_text(exc), tenant)
+            with self._lock:
+                self._job = {"state": "error", "fraction": 0.0, "message": "", "error": self._clean(message)}
+            return
         self._remember_tenant(state)
         username = state.get("username") if isinstance(state, dict) else None
         message = f"Signed in as {username}." if username else "Signed in."
+        if _without_text(message, tenant) != message:
+            message = "Signed in."
         with self._lock:
             self._job = {"state": "done", "fraction": 1.0, "message": message, "error": None}
 
@@ -804,15 +1031,14 @@ class _GuiCore:
         Run Explain for one principal. This runs on the worker thread.
 
         The key order is the GUI order (Z2d): a non-empty LLM_API_KEY, then
-        the stored key, then no key. The job removes the key from each error
+        the stored key when it is bound to this endpoint (K3b), then no key. The job removes the key from each error
         text, because an endpoint can repeat the key in its answer.
         """
         secrets: list[str] = []
         try:
             env = dict(env)
-            key = _env_value("LLM_API_KEY")
-            if not key:
-                key = (keystore.load_api_key() or "").strip()
+            # The stored key goes only to its own endpoint (K3b).
+            key = self._key_for(base_url)
             if key:
                 env["LLM_API_KEY"] = key
                 secrets.append(key)
@@ -964,30 +1190,34 @@ _PUBLIC = frozenset(
         "explain_plan",
         "explain",
         "open_source",
+        # CR-14 (K10a).
+        "list_models",
+        "sign_out",
     )
 )
 
 
 class GuiApi:
     """
-    The js_api object of the ARRI window (contract Y2, Z3 and review fix G6).
+    The js_api object of the ARRI window (contract Y2, Z3, K10 and review
+    fix G6).
 
     pywebview 6.2.1 gives the page only the public methods (names without
     "_"). But its call path, get_nested_attribute(window._js_api, name) in
     webview/util.py, does getattr for each part of any dotted name that the
     page sends. It does not check for "_". Thus the page could call, for
     example, "_lock.acquire" or "_result.__setitem__" on an object that has
-    state, and go around the checks of the 15 methods.
+    state, and go around the checks of the 17 methods.
 
     Thus this object has no state:
     - __slots__ = (): no instance attribute and no __dict__.
-    - The 15 methods are closures over a _GuiCore object. __new__ makes
+    - The 17 methods are closures over a _GuiCore object. __new__ makes
       them and puts them on a new subclass for this object only. No
       attribute holds the _GuiCore object.
-    - __getattribute__ gives only the 15 methods. Each other name
+    - __getattribute__ gives only the 17 methods. Each other name
       (for example __class__, __init__ or __setattr__) gives AttributeError.
       Thus get_nested_attribute finds None.
-    - __dir__ gives only the 15 names.
+    - __dir__ gives only the 17 names.
 
     The limit of G6 (lead ruling): G6 covers only names on this object. A
     path through the function object of a method (for example
@@ -1015,8 +1245,8 @@ class GuiApi:
         def status(self) -> dict[str, Any]:
             return core.status()
 
-        def sign_in(self) -> dict[str, Any]:
-            return core.sign_in()
+        def sign_in(self, tenant: Any = None) -> dict[str, Any]:
+            return core.sign_in(tenant)
 
         def list_subscriptions(self) -> dict[str, Any]:
             return core.list_subscriptions()
@@ -1057,6 +1287,12 @@ class GuiApi:
         def open_source(self, url: Any) -> dict[str, Any]:
             return core.open_source(url)
 
+        def list_models(self, provider_id: Any) -> dict[str, Any]:
+            return core.list_models(provider_id)
+
+        def sign_out(self) -> dict[str, Any]:
+            return core.sign_out()
+
         methods = {
             "status": status,
             "sign_in": sign_in,
@@ -1073,6 +1309,8 @@ class GuiApi:
             "explain_plan": explain_plan,
             "explain": explain,
             "open_source": open_source,
+            "list_models": list_models,
+            "sign_out": sign_out,
         }
         for name, func in methods.items():
             func.__doc__ = getattr(cls, name).__doc__
@@ -1085,7 +1323,7 @@ class GuiApi:
         return object.__new__(window_class)
 
     def __getattribute__(self, name: str) -> Any:
-        """Give only the 15 methods. Each other name is not found."""
+        """Give only the 17 methods. Each other name is not found."""
         if name in _PUBLIC:
             return object.__getattribute__(self, name)
         raise AttributeError(name)
@@ -1101,8 +1339,13 @@ class GuiApi:
         """Tell who is signed in: user name and sign-in time. Never the tenant ID."""
         raise NotImplementedError
 
-    def sign_in(self) -> dict[str, Any]:
-        """Start the browser sign-in on the worker thread. Return at once."""
+    def sign_in(self, tenant: Any = None) -> dict[str, Any]:
+        """
+        Start the browser sign-in on the worker thread. Return at once.
+
+        tenant is optional: a tenant ID (GUID) or a domain name. Empty text
+        counts as no tenant. ARRI does not keep the tenant after the job.
+        """
         raise NotImplementedError
 
     def list_subscriptions(self) -> dict[str, Any]:
@@ -1186,5 +1429,20 @@ class GuiApi:
         """
         Open one Microsoft Learn source of the results in the system browser.
         The URL must be exactly a source of the current results.
+        """
+        raise NotImplementedError
+
+    def list_models(self, provider_id: Any) -> dict[str, Any]:
+        """
+        Get the model names of one endpoint (GET /models). provider_id is
+        "ollama" (the packaged preset) or "saved" (the effective endpoint).
+        The request has no RBAC data. It can run while a job runs.
+        """
+        raise NotImplementedError
+
+    def sign_out(self) -> dict[str, Any]:
+        """
+        Sign out: the same function as `arri logout`. Clear the results, the
+        subscription list and the Explain plans of this window.
         """
         raise NotImplementedError

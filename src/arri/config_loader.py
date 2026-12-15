@@ -215,6 +215,25 @@ def load_llm_defaults(project_root: Path | None = None) -> Dict[str, Any]:
     return settings
 
 
+def packaged_llm_presets() -> Dict[str, Dict[str, Any]]:
+    """
+    Give the "presets" block of the packaged config/llm.json.
+
+    The block is a list of example endpoints. load_llm_defaults() does not
+    read it, and it sets no endpoint. The GUI uses it only to show the
+    entries of its provider list (CR-14 K1). A missing or bad block gives {}.
+    """
+    path = PACKAGE_DIR / "config" / "llm.json"
+    try:
+        raw = _load_json(path)
+    except (OSError, ValueError):
+        return {}
+    presets = raw.get("presets") if isinstance(raw, dict) else None
+    if not isinstance(presets, dict):
+        return {}
+    return {str(k): dict(v) for k, v in presets.items() if isinstance(v, dict)}
+
+
 def _without_comments(data: Dict[str, Any]) -> Dict[str, Any]:
     """Remove each key that starts with an underscore. Such a key is a comment."""
     return {key: value for key, value in data.items() if not str(key).startswith("_")}

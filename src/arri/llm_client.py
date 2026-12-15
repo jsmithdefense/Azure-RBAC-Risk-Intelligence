@@ -39,6 +39,8 @@ import http.client
 import ipaddress
 import json
 import math
+import threading
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -322,6 +324,12 @@ def endpoint_origin(url: str) -> str:
 # The limits of the model list request (CR-14 K2).
 MODELS_TIMEOUT_SECONDS = 10
 MODELS_MAX_BYTES = 1024 * 1024
+# The total time for the whole request and reply of the model list (K13).
+# list_models() reads this value at each call.
+_LIST_MODELS_DEADLINE = 15.0
+# A model id with a character of these Unicode categories is dropped (K14):
+# control, format (for example U+202E, U+200B), line and paragraph separator.
+_BAD_ID_CATEGORIES = frozenset(("Cc", "Cf", "Zl", "Zp"))
 _MAX_MODELS = 500
 _MAX_MODEL_ID_LENGTH = 200
 
@@ -332,19 +340,65 @@ def _models_url(base_url: str) -> str:
     return urllib.parse.urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/models", fragment=""))
 
 
+def _fetch_models(request: urllib.request.Request, local: bool, deadline: float) -> bytes:
+    """
+    Send the model list request and read the reply, in at most deadline
+    seconds in all (K13). Give the reply bytes, at most MODELS_MAX_BYTES + 1.
+
+    The socket time-out applies to each read only. A server that sends one
+    byte at a time can make the headers or the body slow without a time-out.
+    Thus a worker thread does the request, and this function waits for it
+    only until the deadline. At the deadline it raises TimeoutError. The
+    worker also stops between two reads of the body after the deadline. The
+    worker is a daemon thread, and it holds no key in a value that comes back.
+    """
+    end = time.monotonic() + deadline
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            timeout = max(0.1, min(MODELS_TIMEOUT_SECONDS, deadline))
+            chunks: list[bytes] = []
+            total = 0
+            with _open_no_redirect(request, timeout, local) as response:
+                while total <= MODELS_MAX_BYTES:
+                    if time.monotonic() > end:
+                        raise TimeoutError("the deadline of the model list passed")
+                    chunk = response.read(min(65536, MODELS_MAX_BYTES + 1 - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+            box["raw"] = b"".join(chunks)
+        except BaseException as exc:  # noqa: BLE001  (the caller raises it)
+            box["error"] = exc
+
+    worker = threading.Thread(target=work, name="arri-list-models", daemon=True)
+    worker.start()
+    worker.join(max(0.0, end - time.monotonic()))
+    if worker.is_alive():
+        raise TimeoutError("the deadline of the model list passed")
+    if "error" in box:
+        raise box["error"]
+    return box.get("raw", b"")
+
+
 def list_models(base_url: str, api_key: Optional[str] = None) -> list[str]:
     """
     Get the model names of an OpenAI-compatible endpoint (GET /models).
 
     base_url must be a usable endpoint URL (see usable_base_url). The
     function sends one GET request through _open_no_redirect, with a time-out
-    of MODELS_TIMEOUT_SECONDS. A redirect is an error and is not followed.
+    of MODELS_TIMEOUT_SECONDS for each read and a total deadline of
+    _LIST_MODELS_DEADLINE for the request and the reply (K13). A redirect is
+    an error and is not followed.
     It reads at most MODELS_MAX_BYTES of the reply. It sends the
     Authorization header only when api_key is given. It sends no RBAC data.
 
     The result is the sorted list of the model ids, with no duplicates and
     at most _MAX_MODELS items. An id is kept only when it is text of 1 to
-    _MAX_MODEL_ID_LENGTH characters with no control character.
+    _MAX_MODEL_ID_LENGTH characters with no character of the categories in
+    _BAD_ID_CATEGORIES (K14).
 
     A failure raises LLMError. The message shows the endpoint only in the
     form of endpoint_for_message. It does not show the body of the reply,
@@ -356,9 +410,9 @@ def list_models(base_url: str, api_key: Optional[str] = None) -> list[str]:
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(_models_url(base_url), headers=headers, method="GET")
     local = LLMConfig(base_url=base_url, model="").is_local
+    deadline = float(_LIST_MODELS_DEADLINE)
     try:
-        with _open_no_redirect(request, MODELS_TIMEOUT_SECONDS, local) as response:
-            raw = response.read(MODELS_MAX_BYTES + 1)
+        raw = _fetch_models(request, local, deadline)
     except urllib.error.HTTPError as exc:
         code = exc.code
         try:
@@ -379,7 +433,7 @@ def list_models(base_url: str, api_key: Optional[str] = None) -> list[str]:
             f"ARRI cannot connect to {shown} ({reason}). Make sure that the server operates and that the port is correct."
         ) from None
     except TimeoutError:
-        raise LLMError(f"{shown} did not answer in {MODELS_TIMEOUT_SECONDS} seconds.") from None
+        raise LLMError(f"{shown} did not send the model list in {deadline:g} seconds.") from None
     except (http.client.HTTPException, OSError) as exc:
         raise LLMError(f"The connection to {shown} failed ({type(exc).__name__}).") from None
 

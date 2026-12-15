@@ -672,8 +672,11 @@ def complete_json_with_usage(
         body["reasoning_effort"] = "none"
 
     reply = _post_chat(cfg, body)
-    data = _parse_json_reply(_extract_message_text(reply, cfg))
-    # _extract_message_text accepts only a JSON object. Thus reply is a dict.
+    text = _extract_message_text(reply, cfg)
+    # _extract_message_text accepts only a JSON object with a list of choices
+    # that starts with an object. Thus these lookups are safe.
+    finish = reply["choices"][0].get("finish_reason")
+    data = _parse_json_reply(text, finish, cfg.max_tokens)
     usage = reply.get("usage")
     return data, usage if isinstance(usage, dict) else None
 
@@ -924,7 +927,11 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
     return text
 
 
-def _parse_json_reply(text: str) -> dict[str, Any]:
+def _parse_json_reply(
+    text: str,
+    finish_reason: Any = None,
+    max_tokens: Optional[int] = None,
+) -> dict[str, Any]:
     """
     Find a JSON object in the answer and return it.
 
@@ -932,6 +939,11 @@ def _parse_json_reply(text: str) -> dict[str, Any]:
     reads the content of a ```json block. Then it reads the text between the
     first brace and the last brace. Small models frequently add a sentence or a
     block, and that must not stop the analysis.
+
+    If no attempt gives an object, the error gives finish_reason, the first
+    300 characters and the last 200 characters of the answer. When
+    finish_reason is "length", the answer stopped at max_tokens, and the error
+    says that the JSON is not complete.
     """
     candidates = [text]
 
@@ -959,11 +971,29 @@ def _parse_json_reply(text: str) -> dict[str, Any]:
         if isinstance(parsed, dict):
             return parsed
 
+    if len(text) <= 300:
+        shown = f"This is the answer:\n{text}\n"
+    else:
+        shown = (
+            f"These are the first 300 characters of the answer:\n{text[:300]}\n"
+            f"These are the last 200 characters of the answer:\n{text[-200:]}\n"
+        )
+    if finish_reason == "length":
+        limit = f" ({max_tokens} tokens)" if max_tokens is not None else ""
+        advice = (
+            f"The answer stopped at the token limit, max_tokens{limit}. Thus the "
+            "JSON is not complete. Increase max_tokens in the file that "
+            "ARRI_LLM_CONFIG names. If the model is a thinking model, turn off "
+            "thinking for the model."
+        )
+    else:
+        advice = (
+            "Small models sometimes do not obey the JSON instruction. Use a larger "
+            "model, or use an endpoint that can make only correct JSON."
+        )
     raise LLMError(
-        "The model did not send correct JSON. These are the first 300 characters "
-        f"of the answer:\n{text[:300]}\n"
-        "Small models sometimes do not obey the JSON instruction. Use a larger "
-        "model, or use an endpoint that can make only correct JSON."
+        f"The model did not send correct JSON (finish_reason={finish_reason!r}). "
+        f"{shown}{advice}"
     )
 
 

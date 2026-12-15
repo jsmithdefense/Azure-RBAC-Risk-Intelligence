@@ -116,7 +116,8 @@ mcp = FastMCP(
     instructions=(
         "Azure RBAC risk analysis. Enumerates role assignments, classifies "
         "roles by what their permissions actually allow, and scores principals "
-        "by cumulative privilege across subscriptions. "
+        "by cumulative privilege across subscriptions. It ranks principals by "
+        "severity first (Critical, High, Medium, Low), then by cumulative score. "
         "Use azure_rbac_get_high_risk for 'who is riskiest', azure_rbac_analyze "
         "for a full tenant picture (it saves a local report and returns its "
         "report_id), and azure_rbac_explain_role to understand a single role. "
@@ -232,7 +233,7 @@ async def azure_rbac_analyze(
     ] = None,
     top_n: Annotated[
         int,
-        Field(ge=1, le=100, description="How many principals to return, ranked by cumulative risk."),
+        Field(ge=1, le=100, description="How many principals to return, ranked by severity first, then by cumulative score."),
     ] = 10,
     resolve_names: Annotated[
         bool,
@@ -263,8 +264,9 @@ async def azure_rbac_analyze(
     name="azure_rbac_get_high_risk",
     annotations=_READ_ONLY_TOOL,
     description=(
-        "Return the riskiest principals ranked by cumulative privilege across "
-        "all accessible subscriptions. Use this to answer 'who has too much "
+        "Return the riskiest principals across all accessible subscriptions. "
+        "The rank is by severity first (Critical, High, Medium, Low), then by "
+        "cumulative score. Use this to answer 'who has too much "
         "access'. Each returned assignment carries a classification. Read-only. "
         + _VOCABULARY_NOTE
     ),

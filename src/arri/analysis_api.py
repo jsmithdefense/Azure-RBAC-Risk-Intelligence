@@ -237,7 +237,8 @@ def run_analysis(
 
     Args:
         subscription_ids: Subscription ids to analyze. None means all visible.
-        top_n: How many principals to return, ranked by cumulative score.
+        top_n: How many principals to return, ranked by severity first, then by
+            cumulative score.
         resolve_names: Resolve principal ids to display names via Graph.
         progress: Optional callback(current, total, message) for long runs.
         save_report: Write a report file with the top_n principals. The
@@ -384,7 +385,8 @@ def get_high_risk_principals(
     progress: Optional[Callable[[float, float, str], None]] = None,
 ) -> list[dict[str, Any]]:
     """
-    Return the top `limit` riskiest principals, highest cumulative score first.
+    Return the top `limit` riskiest principals. The rank is by severity first
+    (Critical, High, Medium, Low), then by cumulative score.
 
     Thin projection over run_analysis() so both tools always agree on scoring.
     """

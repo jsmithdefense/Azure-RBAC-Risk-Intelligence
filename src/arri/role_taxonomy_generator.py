@@ -646,6 +646,32 @@ def _permissions(role: Any) -> Any:
     return getattr(role, "permissions", None)
 
 
+def permission_lists(role: Any) -> Dict[str, List[str]]:
+    """
+    Give the four permission lists of one role definition.
+
+    The role can be a dict in the shape of the Azure export, or an Azure SDK
+    RoleDefinition object. A permission block can also have each of the two
+    shapes. Each list holds the entries of all blocks, in the order of the
+    blocks. The function does not change the text of an entry. Thus the
+    result is for display, and permission_blocks is for classification.
+
+    Returns:
+        {"actions", "not_actions", "data_actions", "not_data_actions"}
+    """
+    names = (
+        ("actions", "actions"),
+        ("notActions", "not_actions"),
+        ("dataActions", "data_actions"),
+        ("notDataActions", "not_data_actions"),
+    )
+    out: Dict[str, List[str]] = {sdk_key: [] for _, sdk_key in names}
+    for perm in _permissions(role) or []:
+        for export_key, sdk_key in names:
+            out[sdk_key].extend(_value(perm, export_key, sdk_key) or [])
+    return out
+
+
 def explain_role_basis(role: Any) -> Dict[str, Any]:
     """
     Classify one role definition and tell where the bucket comes from.

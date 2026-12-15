@@ -2,9 +2,9 @@
 This is the MCP server. It gives Azure RBAC risk analysis as five tools, one
 resource and one prompt. No tool changes Azure.
 
-The server uses fastmcp 4.0.5. It does not use the official `mcp` SDK 2.2.0
+The server uses the fastmcp library. It does not use the official `mcp` SDK
 directly. There are three reasons:
-1. fastmcp 4.0.5 needs mcp 2.2.0. Thus fastmcp is a layer above the official
+1. fastmcp installs the `mcp` SDK. Thus fastmcp is a layer above the official
    SDK. It is not a different product, and the protocol is the same.
 2. `Context.report_progress(progress, total, message)` is available. The
    analysis tool needs it, because the analysis can take 120 seconds. A tool
@@ -53,7 +53,7 @@ from fastmcp.exceptions import PromptError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import engine
+from . import __version__, engine
 from .analysis_api import explain_role as _explain_role
 from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
@@ -108,8 +108,11 @@ _EXPORT_TOOL = ToolAnnotations(
 # call. Not set means no limit.
 MAX_PRINCIPALS_ENV = "ARRI_MCP_MAX_PRINCIPALS"
 
+# The version is given here. If it is not given, the handshake shows the
+# version of the MCP library as the version of the server.
 mcp = FastMCP(
     name="arri",
+    version=__version__,
     instructions=(
         "Azure RBAC risk analysis. Enumerates role assignments, classifies "
         "roles by what their permissions actually allow, and scores principals "
@@ -548,7 +551,12 @@ def main() -> None:
         ),
     )
     parser.parse_args()
-    mcp.run(transport="stdio")
+    # show_banner=False stops the banner of the MCP library on stderr. The
+    # banner code also asks a package index on the internet for the newest
+    # version of the library. With no banner, that request is not made. The
+    # value is given here, in the call. Thus a setting of the library in the
+    # environment does not change it.
+    mcp.run(transport="stdio", show_banner=False)
 
 
 if __name__ == "__main__":

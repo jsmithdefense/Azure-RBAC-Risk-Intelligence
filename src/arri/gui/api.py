@@ -28,8 +28,8 @@ These are the design rules:
    that must be in the results, and opens it in the system browser. ARRI
    never loads either URL in the window.
 6. No value holds the tenant ID. The data goes through fixed lists of keys,
-   and each string of results(), principal() and the error texts is cleaned
-   of the known tenant ID.
+   and each string of results(), principal(), progress() and the error
+   texts is cleaned of the known tenant ID.
 7. No value, error text or log holds the API key. The page sends the key
    only to save_api_key(), and no method gives it back. The explain job
    removes the key from each error text.
@@ -194,6 +194,10 @@ class _GuiCore:
         # The endpoints (base_url) that the user confirmed in this window
         # session. A new GuiApi object starts with none (Z3f).
         self._confirmed: set[str] = set()
+        # The endpoint (base_url) of the last explain_plan() for each
+        # principal id. A confirm is good only for the endpoint that the
+        # confirm step showed (lead ruling E15).
+        self._planned: dict[str, str] = {}
 
     # -----------------------------------------------------------------
     # The eight methods of CR-12 (GuiApi calls them)
@@ -486,6 +490,8 @@ class _GuiCore:
                 return prepared
             plan = prepared["plan"]
             cost = plan.get("estimated_cost_usd")
+            with self._lock:
+                self._planned[principal_id] = prepared["base_url"]
             return self._clean_value(
                 {
                     "ok": True,
@@ -506,7 +512,9 @@ class _GuiCore:
         Start Explain for one principal on the worker thread. Return at once.
 
         For an endpoint that is not confirmed in this window session, confirm
-        must be exactly true. Else nothing starts.
+        must be exactly true, and the endpoint must be the endpoint of the
+        last explain_plan() for this principal. Else nothing starts. For a
+        confirmed endpoint, the call runs with no plan (lead ruling E20).
         """
         try:
             with self._lock:
@@ -515,11 +523,21 @@ class _GuiCore:
             prepared = self._prepare_explain(principal_id)
             if "error" in prepared:
                 return prepared
-            if prepared["needs_confirm"] and confirm is not True:
-                return _error(
-                    "Confirm the endpoint first: read where the data goes, then click Send. ARRI sent nothing."
-                )
             base_url = prepared["base_url"]
+            if prepared["needs_confirm"]:
+                if confirm is not True:
+                    return _error(
+                        "Confirm the endpoint first: read where the data goes, then click Send. ARRI sent nothing."
+                    )
+                with self._lock:
+                    planned = self._planned.get(principal_id)
+                if planned != base_url:
+                    # The confirm step showed an other endpoint, or no
+                    # endpoint (lead ruling E15).
+                    return _error(
+                        "The AI model endpoint changed after the confirm step. Click Explain again "
+                        "to see where the data goes. ARRI sent nothing."
+                    )
             args = (principal_id, prepared["report_path"], prepared["file_defaults"], prepared["env"], base_url)
             started = self._start_job("explaining", "Starting Explain", self._explain_job, args)
             if started.get("ok") is True and confirm is True:
@@ -1154,7 +1172,8 @@ class GuiApi:
         Start Explain for one principal on the worker thread. Return at once.
 
         For an endpoint that is not confirmed in this window session, confirm
-        must be exactly true. Else nothing starts.
+        must be exactly true, and the endpoint must be the endpoint of the
+        last explain_plan() for this principal. Else nothing starts.
         """
         raise NotImplementedError
 

@@ -7,6 +7,8 @@ from typing import Any
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
+from .engine import reports_dir
+
 REMOVE_ACTION = "remove_role_assignment"
 
 # The reason for a remove action when the user did not give the flag.
@@ -24,12 +26,13 @@ def _resolve_report_path(report_path: str) -> Path:
 
 
 def _audit_path() -> Path:
-    # The audit file goes in the working directory's reports/ folder, next to
-    # the report.
-    reports_dir = Path.cwd() / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
+    # The audit file goes in the reports folder, next to the report:
+    # ARRI_REPORTS_DIR, else reports/ in the working directory. Make the
+    # folder if it does not exist.
+    folder = reports_dir()
+    folder.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return reports_dir / f"remediation_audit_{ts}.json"
+    return folder / f"remediation_audit_{ts}.json"
 
 
 def _read_audit(path: Path) -> list[dict[str, Any]]:

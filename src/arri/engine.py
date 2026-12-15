@@ -510,6 +510,22 @@ def enrichment_plan(
     }
 
 
+def _remove_key(value: Any, key: str) -> Any:
+    """
+    Replace the API key with "(key)" in each string of a value. Go into
+    each dict, list and tuple. The other values do not change.
+    """
+    if isinstance(value, str):
+        return value.replace(key, "(key)")
+    if isinstance(value, dict):
+        return {name: _remove_key(item, key) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_remove_key(item, key) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_remove_key(item, key) for item in value)
+    return value
+
+
 def enrich_principal_detail(
     report_principal: dict[str, Any],
     sub_id_to_name: dict[str, str],
@@ -548,6 +564,15 @@ def enrich_principal_detail(
     # action at position n comes from the dict item at position n.
     raw_dicts = [a for a in raw_actions if isinstance(a, dict)]
     changed = sum(1 for before, after in zip(raw_dicts, actions) if before != after)
+
+    # An endpoint can repeat the API key in its reply. Remove the key from
+    # the summary and from each string of the actions here, where the model
+    # result is made. Thus no caller (GUI, CLI or MCP) can save it in the
+    # report or show it (lead rulings E17 and E21).
+    key = cfg.api_key if isinstance(cfg.api_key, str) else ""
+    if key.strip():
+        summary_text = _remove_key(summary_text, key)
+        actions = _remove_key(actions, key)
 
     return {
         "summary": summary_text,

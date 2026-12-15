@@ -1658,6 +1658,251 @@ def test_g3_fake_api_uses_the_same_keys() -> None:
 
 
 # ===========================================================================
+# Review fix G5: no string in results() or principal() holds the tenant ID
+# ===========================================================================
+
+ROOT_MG_SCOPE = f"/providers/Microsoft.Management/managementGroups/{TENANT}"
+
+
+def _root_mg_result(report_path: Path | None, signed_in_as: bool) -> dict:
+    """
+    A run_analysis result with an assignment at the root management group.
+    The name of the root management group is the tenant ID. Other string
+    fields also hold the tenant ID.
+    """
+    result = _fake_result(report_path)
+    if signed_in_as:
+        result["summary"]["signed_in_as"] = {"username": "judge-user@example.test", "tenant_id": TENANT}
+    alpha = next(p for p in result["principals"] if p["principal_id"] == P_A)
+    alpha["display_name"] = f"judge-alpha ({TENANT})"
+    alpha["riskiest_role"] = f"Judge Root Role {TENANT}"
+    root = alpha["assignments"][0]
+    root.update(
+        {
+            "role_name": f"Judge Root Role {TENANT}",
+            "classification": f"class-{TENANT}",
+            "triggering_action": f"Judge.Action/{TENANT}/write",
+            "basis": f"basis-{TENANT}",
+            "source": f"https://learn.microsoft.com/judge/{TENANT}",
+            "classification_source": f"source-{TENANT}",
+            "scope": ROOT_MG_SCOPE,
+            "scope_type": "management_group",
+            "scope_display_name": TENANT,
+            "subscription_id": TENANT,
+        }
+    )
+    for item in result["subscription_risk_ranking"]:
+        item["name"] = f"{item['name']} {TENANT}"
+    return result
+
+
+@pytest.mark.parametrize("route", ["signed_in_as", "status_first"])
+def test_g5_root_management_group_scope_has_no_tenant_id(ctx, route) -> None:
+    """
+    signed_in_as: the result of run_analysis tells the tenant (as the real
+    function does outside demo mode). status_first: the page first calls
+    status(), and only the sign-in state tells the tenant.
+    """
+    ctx.use_status(FakeStatus(signed_in=True))
+    api = ctx.api()
+    if route == "status_first":
+        _assert_ok(api.status(), "status()")
+    fake = FakeRun(_root_mg_result(ctx.report_file(), signed_in_as=(route == "signed_in_as")))
+    assert _scan_with(ctx, api, fake)["state"] == "done"
+    for label, value in (("results()", api.results()), ("principal(P_A)", api.principal(P_A))):
+        _assert_ok(value, label)
+        text = _dump(value)
+        assert TENANT not in text, f"{label} holds the tenant ID: {value!r}"
+    detail = api.principal(P_A)
+    scopes = [a.get("scope") for a in detail.get("assignments", []) if isinstance(a, dict)]
+    assert any(isinstance(s, str) and "managementGroups" in s for s in scopes), (
+        f"the root management group scope is gone, not cleaned: {scopes}"
+    )
+
+
+# ===========================================================================
+# Review fix G6: the js_api object has no reachable state
+# ===========================================================================
+
+
+def _load_get_nested_attribute():
+    """
+    Give get_nested_attribute of pywebview 6.2.1 (webview/util.py, in
+    js_bridge_call). The test reads the installed source and does not import
+    pywebview. With no pywebview (CI), use the same code, copied here.
+    """
+    import importlib.machinery
+
+    spec = importlib.machinery.PathFinder.find_spec("webview")
+    if spec is not None and spec.submodule_search_locations:
+        util = Path(list(spec.submodule_search_locations)[0]) / "util.py"
+        if util.is_file():
+            tree = ast.parse(util.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == "get_nested_attribute":
+                    namespace: dict = {}
+                    exec(compile(ast.Module(body=[node], type_ignores=[]), str(util), "exec"), namespace)
+                    return namespace["get_nested_attribute"]
+
+    def get_nested_attribute(obj: object, attr_str: str):
+        attributes = attr_str.split(".")
+        for attr in attributes:
+            obj = getattr(obj, attr, None)
+            if obj is None:
+                return None
+        return obj
+
+    return get_nested_attribute
+
+
+_SUFFIXES = (
+    "__setitem__", "__delitem__", "__setattr__", "__init__", "__call__", "acquire", "release",
+    "clear", "update", "append", "add", "pop", "set", "start", "join", "run",
+)
+
+
+def _instance_names(obj) -> set[str]:
+    names: set[str] = set()
+    try:
+        names |= set(object.__getattribute__(obj, "__dict__"))
+    except Exception:
+        pass
+    for klass in type(obj).__mro__:
+        names |= set(getattr(klass, "__slots__", ()) or ())
+    return names
+
+
+def _g6_names(obj) -> list[str]:
+    GuiApi = _gui_api_module().GuiApi
+    bases = {"_result", "_lock", "_scan_job", "__init__", "__class__", "__dict__"}
+    bases |= {"__setattr__", "__delattr__", "__getattribute__", "__reduce__", "__reduce_ex__", "__init_subclass__"}
+    bases |= _instance_names(obj)
+    bases |= {n for n in dir(GuiApi) if n.startswith("_") and not n.startswith("__")}
+    bases |= {n for n in dir(type(obj)) if n.startswith("_") and not n.startswith("__")}
+    bases -= API_METHODS
+    names = set(bases)
+    names |= {f"{b}.{s}" for b in bases for s in _SUFFIXES}
+    names |= {"__class__.__init__", "__class__.__new__", "__dict__.update", "__dict__.__setitem__"}
+    # A bound method points back to its object.
+    for method in sorted(API_METHODS):
+        names.add(f"{method}.__self__")
+        names |= {f"{method}.__self__.{b}" for b in bases}
+        names |= {f"{method}.__self__.{b}.{s}" for b in bases for s in _SUFFIXES}
+    return sorted(names)
+
+
+def _g6_reachable(lookup, obj) -> list[str]:
+    found = []
+    for name in _g6_names(obj):
+        try:
+            value = lookup(obj, name)
+        except Exception:
+            # The bridge call fails. It reaches no Python state.
+            continue
+        if value is not None and callable(value):
+            found.append(name)
+    return found
+
+
+def test_g6_js_api_has_no_reachable_state(ctx, fake_webview) -> None:
+    lookup = _load_get_nested_attribute()
+    target = ctx.tmp / "export" / "g6.pdf"
+    target.parent.mkdir()
+    fake_webview.dialog_result = str(target)
+    _launch(demo=True)
+    js_api = fake_webview.windows[0].kwargs.get("js_api")
+    ctx.apis.append(js_api)
+
+    before = _g6_reachable(lookup, js_api)
+
+    # The eight methods still work through the same lookup.
+    call = lambda name, *params: lookup(js_api, name)(*params)  # noqa: E731
+    status = call("status")
+    assert isinstance(status, dict) and status.get("demo") is True, status
+    _assert_error(call("sign_in"), "sign_in() in demo through the bridge lookup")
+    subs = _sub_list(call("list_subscriptions"))
+    _assert_ok(call("start_scan", [s["id"] for s in subs]), "start_scan() through the bridge lookup")
+    deadline = time.monotonic() + JOB_TIMEOUT
+    while time.monotonic() < deadline and call("progress").get("state") not in ("done", "error"):
+        time.sleep(0.02)
+    assert call("progress").get("state") == "done"
+    _assert_ok(call("results"), "results() through the bridge lookup")
+    _assert_ok(call("principal", DEMO_OWNER), "principal() through the bridge lookup")
+    exported = call("export_pdf")
+    _assert_ok(exported, "export_pdf() through the bridge lookup")
+    assert target.read_bytes()[:5] == b"%PDF-"
+    _assert_error(call("start_scan", "not-a-list"), "start_scan() validation through the bridge lookup")
+
+    after = _g6_reachable(lookup, js_api)
+    assert _exposed_functions(js_api) == API_METHODS, sorted(_exposed_functions(js_api))
+    assert not before and not after, (
+        "the pywebview 6.2.1 call path finds callables beyond the eight methods: "
+        f"before the scan {before[:15]}, after the scan {after[:15]}"
+    )
+
+
+# ===========================================================================
+# Review fix G7: no overwrite of an existing file when ARRI adds .pdf
+# ===========================================================================
+
+
+def test_g7_export_pdf_does_not_overwrite_when_it_adds_suffix(ctx) -> None:
+    folder = ctx.tmp / "export"
+    folder.mkdir()
+    holder: dict = {}
+    api = ctx.api(demo=True, save_dialog=lambda name: holder["path"])
+    _demo_scan(api)
+
+    # A name that ends in .pdf: the native panel asked about the overwrite.
+    with_suffix = folder / "chosen.pdf"
+    with_suffix.write_bytes(b"old file with suffix")
+    holder["path"] = str(with_suffix)
+    _assert_ok(api.export_pdf(), "export_pdf() to an existing .pdf name")
+    assert with_suffix.read_bytes()[:5] == b"%PDF-", "the existing .pdf file was not written"
+
+    # A name without .pdf, and no file name.pdf: ARRI writes name.pdf.
+    holder["path"] = str(folder / "fresh")
+    result = api.export_pdf()
+    _assert_ok(result, "export_pdf() to a new name without .pdf")
+    assert (folder / "fresh.pdf").read_bytes()[:5] == b"%PDF-"
+
+    # A name without .pdf, and name.pdf exists: error, the file stays.
+    existing = folder / "report.pdf"
+    existing.write_bytes(b"old file, keep it")
+    holder["path"] = str(folder / "report")
+    result = api.export_pdf()
+    _assert_error(result, "export_pdf() when the added .pdf name exists")
+    assert re.search(r"(?i)exist", result["error"]), f"the error does not say that the file exists: {result!r}"
+    assert existing.read_bytes() == b"old file, keep it", "ARRI overwrote the existing file"
+    assert not (folder / "report").exists()
+
+
+# ===========================================================================
+# Review fix G8: the store error names the cause once
+# ===========================================================================
+
+
+def test_g8_store_error_names_cause_once(ctx) -> None:
+    status = FakeStatus(signed_in=False)
+    ctx.use_status(status)
+    reason = "judge-keyring-cause-4711"
+    # The same message form as signin._saved_sign_in.
+    exc = signin.EncryptedStorageError(
+        f"{signin._NO_ENCRYPTION} Thus ARRI cannot save a sign-in here. A scan "
+        f"with `arri` asks for one browser sign-in for that run. "
+        f"The cause: {reason}",
+        reason,
+    )
+    ctx.use_login(FakeLogin(status, exc=exc))
+    api = ctx.api()
+    _assert_ok(api.sign_in(), "sign_in()")
+    end = _wait(api)
+    assert end["state"] == "error", end
+    text = str(end.get("error"))
+    assert text.count(reason) == 1, f"the cause is in the error {text.count(reason)} times: {text!r}"
+
+
+# ===========================================================================
 # Y3. Threads
 # ===========================================================================
 

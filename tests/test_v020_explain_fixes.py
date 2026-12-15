@@ -34,9 +34,13 @@ How the judge reads the rulings (assumptions where a ruling is silent):
   LLM_BASE_URL in the environment.
 - E15: a plan for one principal does not confirm an Explain of an other
   principal ("per principal").
-- E15: the tests do not check explain(id, True) for an endpoint that is
-  already confirmed and has no plan for that id. The ruling does not make
-  this case clear (see the report of the judge).
+- E20 (lead ruling): E15 applies only to an endpoint that is not
+  confirmed. For an endpoint that is confirmed in this GuiApi object,
+  explain(id, True) runs with no plan for that id, as explain(id, False).
+- E21 (lead ruling): the key replacement of E17 is in
+  engine.enrich_principal_detail. Thus the tests also check its result,
+  the returned summaries of enrich_report, and the CLI path
+  (ai_enrichment.run_ai_enrichment with fake question functions).
 - E16: a save that changes the endpoint or the model still calls
   save_model_settings with the two field values.
 - E17: the replacement text is the builder's choice. The test checks that
@@ -61,7 +65,9 @@ from pathlib import Path
 
 import pytest
 
-from arri import analysis_api, config_loader, engine, llm_client, pdf_report
+from types import SimpleNamespace
+
+from arri import ai_enrichment, analysis_api, config_loader, engine, llm_client, pdf_report
 
 _ROOT = Path(__file__).resolve().parent.parent
 _WEB = _ROOT / "src" / "arri" / "gui" / "web"
@@ -198,6 +204,22 @@ def test_e15_only_the_last_plan_of_the_principal_counts(ex) -> None:
     _assert_error(refused, "explain(id, True) after the last plan showed an other endpoint")
     time.sleep(0.2)
     assert _progress(api)["state"] == "done" and not ex.model.calls
+
+
+def test_e20_confirmed_endpoint_runs_with_confirm_true_and_no_plan(ex) -> None:
+    ex.use_env_endpoint()
+    api = _demo_api(ex)
+    # Confirm the endpoint: the plan, then Send.
+    _assert_ok(api.explain_plan(DEMO_OWNER), "explain_plan()")
+    assert _explain(api, DEMO_OWNER, True)["state"] == "done"
+    assert api.explain_plan(DEMO_STACKER)["needs_confirm"] is False, "judge: the endpoint is not confirmed"
+    # DEMO_CI has no plan. The endpoint is confirmed, so explain(id, True)
+    # runs, the same as explain(id, False) (E20).
+    started = api.explain(base.DEMO_CI, True)
+    assert started == {"ok": True}, f"explain(id, True) to a confirmed endpoint with no plan: {started!r}"
+    end = _wait(api)
+    assert end["state"] == "done", end
+    assert len(ex.model.calls) == 2, f"model calls: {len(ex.model.calls)}"
 
 
 # E15 on the page: a static check (no Node.js) ---------------------------------
@@ -846,6 +868,76 @@ def test_e17_gui_explain_leaves_no_key_in_the_report_or_the_pdf(ex, monkeypatch,
     exported = api.export_pdf()
     assert exported.get("ok") is True, f"export_pdf(): {exported!r}"
     _assert_no_key_in_pdf(captured, target.read_bytes(), f"GUI export, key from the {route}")
+
+
+
+# ===========================================================================
+# E21. The key replacement is where the model result is made
+# ===========================================================================
+
+
+def _key_cfg(monkeypatch):
+    """Give a config with the fake key from LLM_API_KEY, and install the key echo model."""
+    monkeypatch.setenv("LLM_API_KEY", E17_KEY)
+    monkeypatch.setenv("LLM_BASE_URL", LOCAL_URL)
+    monkeypatch.setenv("LLM_MODEL", MODEL)
+    cfg = llm_client.resolve_config(config_loader.load_llm_defaults(), dict(os.environ))
+    assert cfg.api_key == E17_KEY, "judge: the config has no key"
+    model = KeyEchoModel()
+    monkeypatch.setattr(engine, "complete_json_with_usage", model)
+    monkeypatch.setattr(llm_client, "complete_json_with_usage", model)
+    return cfg, model
+
+
+def test_e21_enrich_principal_detail_gives_text_without_the_key(ex, monkeypatch) -> None:
+    report_path = base._demo_report(ex)
+    cfg, model = _key_cfg(monkeypatch)
+    report = engine.load_report(report_path)
+    owner = next(p for p in report["principals"] if p["id"] == DEMO_OWNER)
+    detail = engine.enrich_principal_detail(owner, engine.subscription_names(report), cfg)
+    assert model.calls, "judge: enrich_principal_detail did not call the fake model"
+    text = json.dumps({"summary": detail["summary"], "actions": detail["actions"]})
+    assert E17_KEY not in text, "the result of enrich_principal_detail holds the API key"
+    assert E17_MARKER in detail["summary"], f"the summary lost the other model text: {detail['summary']!r}"
+    assert len(detail["actions"]) == 3 and E17_MARKER in json.dumps(detail["actions"]), detail["actions"]
+
+
+def test_e21_enrich_report_returned_summaries_hold_no_key(ex, monkeypatch) -> None:
+    report_path = base._demo_report(ex)
+    cfg, _model = _key_cfg(monkeypatch)
+    out = engine.enrich_report(report_path, [DEMO_OWNER], cfg)
+    assert out["enriched"] == [DEMO_OWNER] and not out["errors"], out
+    assert E17_MARKER in out["summaries"][DEMO_OWNER], f"judge: no summary returned: {out!r}"
+    assert E17_KEY not in json.dumps(out), "the return value of enrich_report holds the API key"
+
+
+def test_e21_cli_path_leaves_no_key_in_the_report_output_or_pdf(ex, monkeypatch, capsys) -> None:
+    report_path = base._demo_report(ex)
+    monkeypatch.setenv("LLM_API_KEY", E17_KEY)
+    ex.use_llm_config({"base_url": LOCAL_URL, "model": "judge-model-cli", "max_tokens": 4000})
+    model = KeyEchoModel()
+    monkeypatch.setattr(engine, "complete_json_with_usage", model)
+    monkeypatch.setattr(llm_client, "complete_json_with_usage", model)
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    top = [SimpleNamespace(principal_id=DEMO_OWNER, principal_type="User",
+                           cumulative_severity="Critical", cumulative_score=200)]
+    # The judge selects and confirms through the two question functions.
+    # No test answers a real question (the ex fixture also makes input() raise).
+    monkeypatch.setattr(ai_enrichment, "_select_principals", lambda tops, names: list(tops))
+    monkeypatch.setattr(ai_enrichment, "_confirm_endpoint", lambda plan: True)
+    capsys.readouterr()
+
+    ai_enrichment.run_ai_enrichment(
+        str(report_path), top, {}, data["metadata"]["subscriptions_analyzed"], quiet=False
+    )
+    printed = capsys.readouterr()
+    assert model.calls and model.calls[-1]["cfg"].api_key == E17_KEY, "judge: the CLI path did not use the key"
+    _assert_no_key_in_report(report_path, DEMO_OWNER, "CLI")
+    assert E17_MARKER in printed.out, f"judge: the CLI did not print the summary: {printed.out[-1500:]!r}"
+    assert E17_KEY not in printed.out and E17_KEY not in printed.err, "the CLI output holds the API key"
+
+    texts, pdf = base._pdf_texts(monkeypatch, report_path)
+    _assert_no_key_in_pdf(texts, pdf.read_bytes(), "CLI")
 
 
 # ===========================================================================

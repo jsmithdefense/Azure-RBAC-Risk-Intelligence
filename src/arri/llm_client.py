@@ -474,11 +474,69 @@ def complete_json(
     return complete_json_with_usage(cfg, system_prompt, user_content)[0]
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """
+    Refuse each redirect of the AI endpoint.
+
+    The standard handler makes a second request to the new address. For a
+    POST that gets 301, 302 or 303, it sends a GET with the same headers.
+    Thus the API key would go to an address that the user did not
+    configure. This handler makes no second request. urllib then raises
+    HTTPError with the status code of the redirect.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _open_no_redirect(request: urllib.request.Request, timeout: float) -> Any:
+    """
+    Open the request with an opener that follows no redirect.
+
+    The opener is a new object for each request. It is not installed as
+    the global opener. Thus urllib.request.urlopen in other modules does
+    not change. The opener has the standard handlers of urllib, also the
+    proxy handler, with one change: _NoRedirectHandler replaces the
+    redirect handler.
+    """
+    return urllib.request.build_opener(_NoRedirectHandler()).open(request, timeout=timeout)
+
+
+def _redirect_error(url: str, exc: urllib.error.HTTPError) -> LLMError:
+    """
+    Make the error for a 3xx answer of the endpoint.
+
+    The text does not show the body of the answer, because the body can
+    repeat the new address with a password or a key in it. The new address
+    is shown only in the form of endpoint_for_message.
+    """
+    fix = (
+        "Set the final URL of the endpoint: LLM_BASE_URL, or base_url in the "
+        "file that ARRI_LLM_CONFIG names."
+    )
+    if exc.code not in (301, 302, 303, 307, 308):
+        return LLMError(
+            f"{url} gave the answer HTTP {exc.code}. ARRI cannot use this answer, "
+            f"and it makes no second request. {fix}"
+        )
+    try:
+        location = exc.headers.get("Location") or ""
+    except AttributeError:
+        location = ""
+    shown = endpoint_for_message(location)
+    target = f" to {shown}" if shown else ""
+    return LLMError(
+        f"{url} answered with a redirect (HTTP {exc.code}){target}. ARRI does not "
+        f"follow redirects, and it sent nothing to the new address. {fix}"
+    )
+
+
 def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
     """
     Send the request to /chat/completions. Return the decoded JSON reply.
 
-    The reply is not examined here. _extract_message_text does that.
+    The reply is not examined here. _extract_message_text does that. A
+    redirect answer is an error. ARRI makes no request to the new address.
     """
     url = f"{cfg.base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
@@ -493,9 +551,13 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=cfg.timeout_seconds) as response:
+        with _open_no_redirect(request, cfg.timeout_seconds) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            error = _redirect_error(url, exc)
+            exc.close()
+            raise error from exc
         detail = _read_error_body(exc)
         if exc.code in (401, 403):
             raise LLMError(

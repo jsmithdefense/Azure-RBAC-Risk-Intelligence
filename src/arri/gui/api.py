@@ -973,8 +973,8 @@ class _GuiCore:
         """
         Do one browser sign-in. This runs on the worker thread.
 
-        tenant is the typed tenant, or None. No text for the page holds it
-        (K5c), and ARRI does not keep it after the job (K5e).
+        tenant is the typed tenant, or None. ARRI removes it from the error
+        text (K5c), and does not keep it after the job (K5e).
         """
         try:
             state = signin.login(tenant) if tenant else signin.login()
@@ -985,9 +985,9 @@ class _GuiCore:
             return
         self._remember_tenant(state)
         username = state.get("username") if isinstance(state, dict) else None
+        # The user name is the user's own name. It can hold the typed
+        # domain, and it can reach the page (K15).
         message = f"Signed in as {username}." if username else "Signed in."
-        if _without_text(message, tenant) != message:
-            message = "Signed in."
         with self._lock:
             self._job = {"state": "done", "fraction": 1.0, "message": message, "error": None}
 

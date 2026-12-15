@@ -694,10 +694,14 @@ class _GuiCore:
         """
         Get the model names of one endpoint (GET /models). provider_id is
         "ollama" (the packaged preset) or "saved" (the effective endpoint).
-        The request has no RBAC data. It can run while a job runs.
+        The request has no RBAC data. It can run while a job runs. The
+        request to the Ollama preset has no key (K12).
         """
         secrets: list[str] = []
         try:
+            # The Ollama preset needs no key. Thus send no key to it, also
+            # not LLM_API_KEY (K12).
+            send_key = provider_id != "ollama"
             if provider_id == "ollama":
                 found = [p for p in _gui_providers() if p["id"] == "ollama"]
                 if not found:
@@ -714,7 +718,7 @@ class _GuiCore:
                     return _error(f"{_NO_ENDPOINT_TEXT} ARRI sent nothing.")
             else:
                 return _error("Unknown provider. Choose Ollama (local) or save a custom endpoint. ARRI sent nothing.")
-            key = self._key_for(base_url)
+            key = self._key_for(base_url) if send_key else None
             if key:
                 secrets.append(key)
             models = llm_client.list_models(base_url, key)

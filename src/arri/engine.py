@@ -20,9 +20,10 @@ Read these rules before you change this module:
    each analysis, and the data is easy to read.
 
 3. **The text keeps the previous layout exactly.** `pdf_report` divides the text
-   at the headings "Capability Summary:" and "Recommended Actions:". The report
-   file keeps the text in the field `capability_summary`. Do not change the
-   layout. If you change it, you must change those two users also.
+   at the headings "Capability Summary:", "If Compromised:" (the insight mode
+   of the GUI, CR-15) and "Recommended Actions:". The report file keeps the
+   text in the field `capability_summary`. Do not change the layout. If you
+   change it, you must change those two users also.
 
 4. **A report id opens one file only.** `report_path_for` accepts only the
    exact report id form. It never opens a path that a caller gives.
@@ -30,6 +31,7 @@ Read these rules before you change this module:
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -235,6 +237,51 @@ Rules:
 # full JSON plan is larger than the previous text.
 OUTPUT_TOKENS_PER_PRINCIPAL = 900
 
+# The prompt of the insight mode (CR-15). The GUI uses it. The CLI and the
+# MCP server use SYSTEM_PROMPT. The model gives only what the principal can
+# do and what an attacker can do with it. It gives no action.
+INSIGHT_PROMPT = """You are a cloud security analyst specializing in Azure RBAC risk interpretation.
+
+You receive JSON describing one Azure principal and its role assignments. Return ONLY a JSON object with exactly these two keys:
+
+{
+  "capability_summary": [
+    "3 to 5 plain English sentences describing what this principal can actually do across the environment. Do not just restate role names."
+  ],
+  "if_compromised": [
+    "2 to 4 items. Each item names one role_name and one scope from the input, and says what an attacker who controls this principal could do with that assignment."
+  ]
+}
+
+Rules:
+- Use only the input. Do not add facts that are not in the input.
+- Give no recommendations, no remediation, no steps and no commands. Describe what is possible, not what to change.
+- Do not add recommended_actions, remediation_actions or action_type keys.
+- Make no claim about business impact. You have no business data.
+- Copy role names, scope paths, subscription names and the principal name EXACTLY from the input. Never invent or abbreviate an identifier.
+- Return only the JSON object. No prose, no markdown fence, no commentary."""
+
+# The plan uses this number as the estimated output size of one principal in
+# the insight mode. The insight reply is smaller than the full reply.
+OUTPUT_TOKENS_PER_INSIGHT = 400
+
+# The modes of the AI step. "full" is the mode of the CLI and the MCP server.
+# "insight" is the mode of the GUI (CR-15).
+_MODES = ("full", "insight")
+# The mode of the model call that runs now. enrich_report sets it for each
+# call, and enrich_principal_detail reads it. A context variable has one
+# value for each thread. Thus a GUI job on its worker thread does not change
+# the mode of an other thread. The default is the full mode of the CLI.
+_MODE: contextvars.ContextVar[str] = contextvars.ContextVar("arri_enrich_mode", default="full")
+_NO_IF_COMPROMISED = "No if-compromised analysis was returned."
+
+
+def _check_mode(mode: Any) -> None:
+    """Raise ValueError when mode is not a known mode."""
+    if mode not in _MODES:
+        raise ValueError(f"mode {mode!r} is not valid. Use 'full' or 'insight'.")
+
+
 # This is the sort order. The prompt tells the model to set a priority, but the
 # tool does not obey the model's sequence. Python sorts the actions. Thus a small
 # model has one less opportunity to make an error.
@@ -333,6 +380,58 @@ def sanitize_remediation_actions(actions: list, principal_type: str) -> list[dic
     return out
 
 
+def _text_items(value: Any) -> list[str]:
+    """
+    Give the non-empty text items of a model value. A string is one item.
+    None or a value that is not a list gives no item.
+    """
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if item is not None and str(item).strip()]
+
+
+def _capability_lines(data: dict[str, Any]) -> list[str]:
+    """
+    Make the "Capability Summary:" part of the report text. Each bullet has
+    an empty line after it. The full mode and the insight mode use this part.
+    """
+    lines: list[str] = ["Capability Summary:"]
+    # This is the code of the full mode before CR-15. Do not change it: the
+    # CLI text must stay the same (I7).
+    bullets = data.get("capability_summary") or []
+    if isinstance(bullets, str):
+        bullets = [bullets]
+    rendered_bullets = [str(b).strip() for b in bullets if str(b).strip()]
+    if not rendered_bullets:
+        rendered_bullets = ["No capability summary was returned."]
+    for bullet in rendered_bullets:
+        lines.append(f"- {bullet}")
+        lines.append("")
+    return lines
+
+
+def _render_insight_text(data: dict[str, Any]) -> str:
+    """
+    Make the report text of the insight mode (CR-15, I3).
+
+    The text is the "Capability Summary:" part of the full mode, then
+    "If Compromised:" with one "- " line for each item. The layout of the
+    two parts is the same. The function ignores the action keys of the
+    reply. `pdf_report._split_ai_sections` knows the two headings.
+    """
+    lines = _capability_lines(data)
+    items = _text_items(data.get("if_compromised"))
+    if not items:
+        items = [_NO_IF_COMPROMISED]
+    lines.append("If Compromised:")
+    for item in items:
+        lines.append(f"- {item}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
 def _render_summary_text(data: dict[str, Any]) -> str:
     """
     Make the report text from the JSON that the model sends.
@@ -343,18 +442,7 @@ def _render_summary_text(data: dict[str, Any]) -> str:
     Thus the result is the same after each analysis, and it does not depend on
     the model.
     """
-    lines: list[str] = ["Capability Summary:"]
-
-    bullets = data.get("capability_summary") or []
-    if isinstance(bullets, str):
-        bullets = [bullets]
-    rendered_bullets = [str(b).strip() for b in bullets if str(b).strip()]
-    if not rendered_bullets:
-        rendered_bullets = ["No capability summary was returned."]
-
-    for bullet in rendered_bullets:
-        lines.append(f"- {bullet}")
-        lines.append("")
+    lines = _capability_lines(data)
 
     actions = [
         normalized
@@ -467,6 +555,7 @@ def enrichment_plan(
     report: dict[str, Any],
     principal_ids: Optional[list[str]],
     cfg: LLMConfig,
+    mode: str = "full",
 ) -> dict[str, Any]:
     """
     Tell what the AI step will send, and where. Do not call the model.
@@ -475,7 +564,14 @@ def enrichment_plan(
     (is_local), whether the data goes out of this machine
     (data_leaves_machine), the estimated size of each request and the
     estimated cost. Show it to the user before any data goes to the model.
+
+    mode "full" uses SYSTEM_PROMPT and OUTPUT_TOKENS_PER_PRINCIPAL. mode
+    "insight" uses INSIGHT_PROMPT and OUTPUT_TOKENS_PER_INSIGHT (CR-15, I2).
+    An other mode raises ValueError.
     """
+    _check_mode(mode)
+    prompt = INSIGHT_PROMPT if mode == "insight" else SYSTEM_PROMPT
+    output_per_principal = OUTPUT_TOKENS_PER_INSIGHT if mode == "insight" else OUTPUT_TOKENS_PER_PRINCIPAL
     sub_id_to_name = subscription_names(report)
     planned = []
     total_input = 0
@@ -483,8 +579,8 @@ def enrichment_plan(
 
     for p in select_principals(report, principal_ids):
         payload_text = json.dumps(build_principal_payload(p, sub_id_to_name), ensure_ascii=True)
-        input_tokens = estimate_tokens(SYSTEM_PROMPT) + estimate_tokens(payload_text)
-        output_tokens = OUTPUT_TOKENS_PER_PRINCIPAL
+        input_tokens = estimate_tokens(prompt) + estimate_tokens(payload_text)
+        output_tokens = output_per_principal
         total_input += input_tokens
         total_output += output_tokens
         planned.append(
@@ -537,6 +633,13 @@ def enrich_principal_detail(
     This is the only function in the package that calls the model. The
     function does not change the report file. A model error raises LLMError.
 
+    The mode comes from _MODE (see enrich_report). The parameters of this
+    function do not change, because the CLI and the tests use them. Mode
+    "full" sends SYSTEM_PROMPT and keeps the remediation actions. Mode
+    "insight" sends INSIGHT_PROMPT (CR-15, I3). Then the summary is the
+    insight text, the actions are an empty list, and the function ignores
+    the action keys of the reply.
+
     The result has these keys:
     - summary: the summary text.
     - actions: the remediation actions after the sanitizer.
@@ -548,16 +651,23 @@ def enrich_principal_detail(
     - usage: the usage object of the reply, or None.
     - seconds: the time of the model call.
     """
+    insight = _MODE.get() == "insight"
     payload = build_principal_payload(report_principal, sub_id_to_name)
     payload_text = json.dumps(payload, ensure_ascii=True, indent=2)
 
     started = time.perf_counter()
-    data, usage = complete_json_with_usage(cfg, SYSTEM_PROMPT, payload_text)
+    data, usage = complete_json_with_usage(cfg, INSIGHT_PROMPT if insight else SYSTEM_PROMPT, payload_text)
     seconds = time.perf_counter() - started
 
-    summary_text = _render_summary_text(data)
-    raw_actions = data.get("remediation_actions")
-    raw_actions = raw_actions if isinstance(raw_actions, list) else []
+    if insight:
+        # The insight mode keeps no action. It ignores recommended_actions
+        # and remediation_actions in the reply (I3).
+        summary_text = _render_insight_text(data)
+        raw_actions: list = []
+    else:
+        summary_text = _render_summary_text(data)
+        raw_actions = data.get("remediation_actions")
+        raw_actions = raw_actions if isinstance(raw_actions, list) else []
     actions = sanitize_remediation_actions(raw_actions, report_principal.get("type", ""))
 
     # The sanitizer keeps each dict item, in the same order. Thus the kept
@@ -604,6 +714,7 @@ def enrich_report(
     report_path: str | Path,
     principal_ids: Optional[list[str]],
     cfg: LLMConfig,
+    mode: str = "full",
 ) -> dict[str, Any]:
     """
     Do the AI step for the principals of one report file. Write the result.
@@ -613,7 +724,13 @@ def enrich_report(
     raises because of one principal. It writes each result into the file
     before the next model call starts. A principal without a result does not
     change the file. Each result also stores cfg.model as ai_model.
+
+    mode "full" is the mode of the CLI and the MCP server. mode "insight" is
+    the mode of the GUI (CR-15, I3): the text is the insight text, and
+    remediation_actions is an empty list. An other mode raises ValueError
+    before the first model call.
     """
+    _check_mode(mode)
     report = load_report(report_path)
     sub_id_to_name = subscription_names(report)
     selected = select_principals(report, principal_ids)
@@ -626,7 +743,13 @@ def enrich_report(
         # continues. An LLMError message is for the user, so keep it as it
         # is. For other errors, add the error type.
         try:
-            result = enrich_principal(p, sub_id_to_name, cfg)
+            # Set the mode only for this call. Thus the mode does not stay
+            # for a later call on this thread.
+            token = _MODE.set(mode)
+            try:
+                result = enrich_principal(p, sub_id_to_name, cfg)
+            finally:
+                _MODE.reset(token)
         except LLMError as exc:
             errors[pid] = str(exc) or type(exc).__name__
             continue

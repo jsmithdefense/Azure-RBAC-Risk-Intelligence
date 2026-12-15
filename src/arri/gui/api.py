@@ -109,8 +109,12 @@ _MAX_MODEL_LENGTH = 200
 _MAX_KEY_LENGTH = 4096
 # open_source() opens only a Microsoft Learn page.
 _LEARN_PREFIX = "https://learn.microsoft.com/"
-# The keys of one AI result in principal() (Z4d).
-_AI_KEYS = ("summary", "actions", "model")
+# The keys of one AI result in principal() (Z4d). CR-15 (I4) removes the
+# key "actions": the GUI gives the insight only.
+_AI_KEYS = ("summary", "model")
+# The GUI uses the insight mode of the engine (CR-15, I4). The CLI and the
+# MCP server use the full mode.
+_EXPLAIN_MODE = "insight"
 
 # CR-14: the provider list, the model list, the tenant field and Sign out.
 # The GUI shows only these packaged presets in its provider list (K1c).
@@ -896,7 +900,7 @@ class _GuiCore:
             return _error(self._clean(f"{_text(exc)} {_SETTINGS_TEXT}"))
 
         report = engine.load_report(report_path)
-        plan = engine.enrichment_plan(report, [principal_id], cfg)
+        plan = engine.enrichment_plan(report, [principal_id], cfg, mode=_EXPLAIN_MODE)
         with self._lock:
             needs_confirm = cfg.base_url not in self._confirmed
         return {
@@ -1071,7 +1075,7 @@ class _GuiCore:
                     "error": None,
                 }
 
-            out = engine.enrich_report(report_path, [principal_id], cfg)
+            out = engine.enrich_report(report_path, [principal_id], cfg, mode=_EXPLAIN_MODE)
             errors = out.get("errors") or {}
             if errors:
                 raise llm_client.LLMError(str(errors.get(principal_id) or next(iter(errors.values()))))
@@ -1083,10 +1087,9 @@ class _GuiCore:
                     break
             if saved is None:
                 raise llm_client.LLMError("The report file has no result for this principal.")
-            actions = saved.get("remediation_actions")
+            # The AI result has the insight and the model name only (I4).
             ai = {
                 "summary": str(saved.get("capability_summary") or ""),
-                "actions": [a for a in actions if isinstance(a, dict)] if isinstance(actions, list) else [],
                 "model": str(saved.get("ai_model") or cfg.model),
             }
             with self._lock:

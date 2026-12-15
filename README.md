@@ -41,7 +41,7 @@ arri logout     # remove the saved sign-in
 - `arri login --tenant TENANT` signs in to one tenant. `TENANT` is the tenant ID or the domain name that the Azure portal shows. Use it for a personal Microsoft account, or when your account is in more than one tenant. Without it, Microsoft selects the tenant, and the sign-in can go to a tenant that has no subscriptions.
 - ARRI does not use `az login` and does not use `DefaultAzureCredential`.
 
-Reports go to `reports/` in the working directory, or to the folder that `ARRI_REPORTS_DIR` names. `--quiet` hides the role table and the list of principals. In the AI step it hides the heading, the text of each summary and the line with the number of actions. The progress lines stay.
+Reports go to `reports/` in the working directory, or to the folder that `ARRI_REPORTS_DIR` names. `--quiet` hides the role table and the list of principals. In the AI step it hides the summary heading (`AI ENRICHMENT SUMMARY`), the text of each summary and the line with the number of actions. The headings of the selection and of the endpoint block, and the progress lines, stay.
 
 ## What a scan prints
 
@@ -145,7 +145,7 @@ ARRI reads no `.env` file. Set the variables in the environment of the command.
 
 **The note.** Each scan prints one `Note:` line on stderr when a setting is missing or the configuration is not usable. It names the settings that are missing. It never stops the scan.
 
-**Local and remote.** ARRI calls an endpoint local when the host in its URL is one of these: this machine (`localhost`, `0.0.0.0`, `host.docker.internal`, or a loopback address in `127.0.0.0/8` or `::1`), a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or an IPv6 unique local address in `fc00::/7`), or a link-local address (`169.254.0.0/16`, `fe80::/10`). Each other IP address and each other host name is remote. ARRI makes no DNS lookup for this.
+**Local and remote.** ARRI calls an endpoint local when the host in its URL is one of these: this machine (`localhost`, `0.0.0.0`, `host.docker.internal`, or a loopback address in `127.0.0.0/8` or `::1`), a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or an IPv6 unique local address in `fc00::/7`), or a link-local address (`169.254.0.0/16`, `fe80::/10`). Each other IP address and each other host name is remote. An IPv4-mapped IPv6 address is judged by its IPv4 address. ARRI makes no DNS lookup for this.
 
 ARRI judges only the address. It cannot know who operates the server. Thus a gateway or a proxy on a local address that sends the request on to a cloud provider still shows as local. A server of your own that you reach by a host name, or by an address outside these ranges (for example a `100.64.0.0/10` address of a VPN), shows as remote. Then ARRI labels the endpoint as remote, and with no `LLM_API_KEY` it prints the note and asks the question about the key. A remote endpoint is not blocked.
 
@@ -157,7 +157,7 @@ ARRI judges only the address. It cannot know who operates the server. Thus a gat
 
 **What is sent.** For each principal that you select: its ID, name and type, its severity and score, and for each assignment the role name, the class, the action that decided the class, the scope path, the scope type, the display name of the scope, and the subscription ID and name. The request also holds ARRI's instructions for the model, the model name and the request settings.
 
-**Where it goes.** ARRI makes the request with the Python standard library (`urllib`). That library obeys the proxy variables of the environment (`http_proxy`, `https_proxy`, `no_proxy`), and on macOS and Windows the proxy settings of the system when no proxy variable is set. When a proxy is set and `no_proxy` does not name the host, a request to a local endpoint also goes through the proxy. ARRI does not follow a redirect of the AI endpoint: a redirect answer is an error, ARRI sends nothing to the new address, and you must set the final URL of the endpoint.
+**Where it goes.** ARRI makes the request with the Python standard library (`urllib`). That library obeys the proxy variables of the environment (`http_proxy`, `https_proxy`, `no_proxy`), and on macOS and Windows the proxy settings of the system when no proxy variable is set. A request to a local endpoint also goes through the proxy, unless the host is exempt: with a proxy variable, `no_proxy` must name the host; with the proxy settings of the system, the bypass settings of the system must name it, and `no_proxy` is not read. ARRI does not follow a redirect of the AI endpoint: a redirect answer is an error, ARRI sends nothing to the new address, and you must set the final URL of the endpoint.
 
 **A local example** with Ollama:
 
@@ -236,7 +236,7 @@ If the client does not find `arri-mcp`, give the full path of the command.
 
 ## What ARRI needs access to
 
-**The sign-in.** ARRI registers no application of its own. The browser sign-in uses the public application that the azure-identity library uses when no client ID is given. Microsoft lists that application as "Microsoft Azure CLI". Thus the sign-in log of your tenant shows a sign-in to Microsoft Azure CLI, and the rules of your tenant for that application apply (for example multifactor authentication). The azure-identity documentation calls it a development application and does not recommend it for production. All access is delegated: ARRI acts as the signed-in user and can do no more than that user can do.
+**The sign-in.** ARRI registers no application of its own. The browser sign-in uses the public application that the azure-identity library uses when no client ID is given. Microsoft lists that application as "Microsoft Azure CLI". Thus the sign-in log of your tenant shows a sign-in to Microsoft Azure CLI. The Conditional Access policies of your tenant for Azure management (Windows Azure Service Management API) and for Microsoft Graph apply to this sign-in. The azure-identity documentation calls it a development application and does not recommend it for production. All access is delegated: ARRI acts as the signed-in user and can do no more than that user can do.
 
 **Azure Resource Manager.** Token scope `https://management.azure.com/.default`.
 
@@ -255,24 +255,25 @@ The built-in `Reader` role has `*/read`, which includes the three read operation
 - `/servicePrincipals/{id}`: the display name and the app ID, also for a managed identity
 - `/groups/{id}/members/$count`: the number of members
 
-Microsoft documents that a member user with the default permissions can read these properties. Thus no Microsoft Entra admin role is necessary. A guest user can be limited: a guest with restricted access cannot read other users or groups. When a Graph request fails (an HTTP error, a network error, a time-out or an answer that is not JSON), the scan continues. The report then shows the ID in place of the name, and the member count of the group is 0. The report cannot tell this 0 from a group with no members. ARRI writes nothing to Graph.
+Microsoft documents that a member user with the default permissions can read these properties. Thus no Microsoft Entra admin role is necessary. A guest user can be limited: a guest with restricted access cannot read other users or groups. When a Graph request fails (an HTTP error, a network error, a time-out, or an answer that is not JSON for a name or not a number for a member count), the scan continues. The report then shows the ID in place of the name, and the member count of the group is 0. The report cannot tell this 0 from a group with no members. A failed token request for Microsoft Graph is not handled in this way: the scan stops with an error before the report is saved. ARRI writes nothing to Graph.
 
-**The AI endpoint.** Only when you set one. The CLI sends data only after your `y`. The MCP tool `azure_rbac_enrich` sends data only when the client calls it with `dry_run` false. See [AI model](#ai-model-optional).
+**The AI endpoint.** Only when you set one. The CLI sends data only after your `y`. `python -m arri.model_run` is a developer tool: it sends the demo data to the endpoint with no question. The MCP tool `azure_rbac_enrich` sends data only when the client calls it with `dry_run` false. See [AI model](#ai-model-optional).
 
 **On your machine.**
 
 - The encrypted store of the operating system, for the tokens.
+- The folder `.IdentityService` (in the home folder on macOS and Linux, in `%LOCALAPPDATA%` on Windows). The azure-identity library makes it, with files whose names start with `arri`. On macOS and Linux these files hold no token: the library only sets their modification time, to know when the store changed. On Windows the file holds the tokens, encrypted with DPAPI. A lock file is there for the time of a write.
 - The state folder (`~/.arri`, or the folder that `ARRI_STATE_DIR` names), for `signin.json`.
-- The reports folder (`reports/`, or the folder that `ARRI_REPORTS_DIR` names). The report files hold the names and IDs of principals, role names and scope paths. Protect them.
+- The reports folder (`reports/`, or the folder that `ARRI_REPORTS_DIR` names). The report files hold the names and IDs of principals, role names and scope paths. Protect them. The audit file of a remediation run goes to `reports/` in the working directory, also when `ARRI_REPORTS_DIR` is set.
 - During a browser sign-in, the azure-identity library opens a port on `localhost` (the first free port from 8400 to 8999) for the answer of the browser.
 
-**Network.** ARRI contacts these hosts: the Microsoft sign-in host (`login.microsoftonline.com` is the default of azure-identity), `management.azure.com`, `graph.microsoft.com`, and the AI endpoint that you set. ARRI's own code contacts no other host. The libraries that ARRI uses were not examined in full. `arri --demo` and the tools of `arri-mcp` with `ARRI_DEMO=1` contact none of the Microsoft hosts. With no AI endpoint, they contact no host. `arri-mcp` starts the MCP library with its banner off. Thus the update check of that library, a request to a package index, does not run.
+**Network.** ARRI contacts these hosts: the Microsoft sign-in host (`login.microsoftonline.com` is the default of azure-identity), `management.azure.com`, `graph.microsoft.com`, and the AI endpoint that you set. ARRI's own code contacts no other host. The libraries that ARRI uses were not examined in full. The Microsoft Graph requests use `urllib` and obey the same proxy settings as the AI request. `arri --demo` and the tools of `arri-mcp` with `ARRI_DEMO=1` contact none of the Microsoft hosts. With no AI endpoint, they contact no host. `arri-mcp` starts the MCP library with its banner off. Thus the update check of that library, a request to a package index, does not run. The MCP tools give names, IDs and scope paths to the MCP client. What the client and its model do with them is not in ARRI's control: a client that uses a hosted model sends them to that provider.
 
 ## Validated / Not validated
 
 **Validated**
 
-- The test suite (1989 tests pass, 1 is skipped) passes on macOS. CI runs it on Linux with Python 3.11 and Python 3.15 for each push and each pull request, with a secret scan.
+- The test suite (2146 tests pass, 1 is skipped) passes on macOS. CI runs it on Linux with Python 3.11 and Python 3.15 for each push and each pull request, with a secret scan.
 - CI installs ARRI with pipx on a clean runner and runs `arri --help` and `arri-mcp --help`.
 - CI runs `arri --demo` with the outbound network blocked.
 - One live run by the author on macOS against a dedicated test tenant with one subscription (2026-12-14): one browser sign-in, two scans that used the saved sign-in with no browser, sign-out, and the names of the principals.

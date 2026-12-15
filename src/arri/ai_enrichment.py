@@ -308,7 +308,7 @@ def run_ai_enrichment(
         return
 
     try:
-        engine.save_enrichment(report_path, enrichment)
+        engine.save_enrichment(report_path, enrichment, model=cfg.model)
         print(f"Updated report with capability summaries: {report_path}")
     except Exception as exc:
         print(f"Failed to append summaries to report JSON: {exc}")

@@ -118,13 +118,20 @@ _SAVE_LOCK = threading.Lock()
 def save_enrichment(
     report_path: str | Path,
     results: dict[str, tuple[str, list]],
+    model: Optional[str] = None,
 ) -> None:
     """
     Write the summaries and the remediation actions into the report file.
 
     results: principal id -> (capability_summary, remediation_actions). The
-    function reads the file again, changes only these two fields of these
+    function reads the file again, changes only the fields of these
     principals, and writes the file.
+
+    model: the name of the model that made the results. When the caller
+    gives it, each of these principals gets it as ai_model. The PDF shows
+    it. When the caller gives no model, the function removes an ai_model
+    from an earlier run of these principals, because that name is not
+    correct for the new text.
 
     The function writes a temporary file in the same folder, then moves it
     over the report with os.replace. Thus a failure during the write leaves
@@ -141,6 +148,10 @@ def save_enrichment(
                 summary_text, actions = results[pid]
                 principal["capability_summary"] = summary_text
                 principal["remediation_actions"] = actions
+                if model:
+                    principal["ai_model"] = model
+                else:
+                    principal.pop("ai_model", None)
         _replace_file(report_file, json.dumps(data, indent=2))
 
 
@@ -576,7 +587,7 @@ def enrich_report(
     into "errors", and the other principals continue. The function never
     raises because of one principal. It writes each result into the file
     before the next model call starts. A principal without a result does not
-    change the file.
+    change the file. Each result also stores cfg.model as ai_model.
     """
     report = load_report(report_path)
     sub_id_to_name = subscription_names(report)
@@ -601,7 +612,7 @@ def enrich_report(
         # Save each result before the next model call. Thus a later failure
         # cannot lose this result.
         try:
-            save_enrichment(report_path, {pid: result})
+            save_enrichment(report_path, {pid: result}, model=cfg.model)
         except Exception as exc:
             errors[pid] = f"The result could not be saved to {report_path}: {type(exc).__name__}: {exc}"
             continue

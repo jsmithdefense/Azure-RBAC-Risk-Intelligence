@@ -2,9 +2,9 @@
 The API that the GUI page calls through the pywebview bridge.
 
 pywebview gives each public method of the js_api object to the page.
-GuiApi is the js_api object. It has only the eight methods of the contract
-and no state. _GuiCore holds the state and does the work (see GuiApi for
-the reason).
+GuiApi is the js_api object. It has only the 15 methods of the contract
+(the eight of CR-12 and the seven of CR-13) and no state. _GuiCore holds
+the state and does the work (see GuiApi for the reason).
 
 These are the design rules:
 
@@ -12,18 +12,27 @@ These are the design rules:
    without a window.
 2. Each public method gives JSON-safe data and never raises to the page. An
    error is {"ok": False, "error": "<message>"}.
-3. The sign-in and the scan are jobs. A job runs on one worker thread. One
-   lock makes sure that only one job runs at a time. The page polls
-   progress() to see the state of the job.
+3. The sign-in, the scan and the explain step are jobs. A job runs on one
+   worker thread. One lock makes sure that only one job runs at a time. The
+   page polls progress() to see the state of the job.
 4. The API calls ARRI through module attributes (signin.status,
-   signin.login, analysis_api.run_analysis, pdf_report.generate_pdf_report).
-   This is the code that the MCP server also uses. Thus the GUI has no scan
-   logic of its own, and a test can replace each part.
-5. No method takes a file path, a URL or code from the page. export_pdf()
-   gets the target path from the native save dialog on the Python side.
+   signin.login, analysis_api.run_analysis, pdf_report.generate_pdf_report,
+   engine.enrichment_plan, engine.enrich_report, keystore, webbrowser.open).
+   This is the code that the CLI and the MCP server also use. Thus the GUI
+   has no scan logic and no model logic of its own, and a test can replace
+   each part.
+5. No method takes a file path or code from the page. export_pdf() gets
+   the target path from the native save dialog on the Python side. Two
+   methods take a URL (CR-13 Z3h): save_model_settings() takes the model
+   endpoint and only saves it; open_source() takes a Microsoft Learn URL
+   that must be in the results, and opens it in the system browser. ARRI
+   never loads either URL in the window.
 6. No value holds the tenant ID. The data goes through fixed lists of keys,
    and each string of results(), principal() and the error texts is cleaned
    of the known tenant ID.
+7. No value, error text or log holds the API key. The page sends the key
+   only to save_api_key(), and no method gives it back. The explain job
+   removes the key from each error text.
 """
 
 from __future__ import annotations
@@ -34,10 +43,12 @@ import os
 import re
 import shutil
 import threading
+import unicodedata
+import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .. import analysis_api, config_loader, pdf_report, risk_model, signin
+from .. import analysis_api, config_loader, engine, keystore, llm_client, pdf_report, risk_model, signin
 from .. import demo as _demo
 
 # The keys that the page gets. They are the same as the success shapes of
@@ -76,9 +87,23 @@ _ASSIGNMENT_KEYS = (
     "subscription_id",
 )
 
-_BUSY_STATES = ("signing_in", "scanning")
+_BUSY_STATES = ("signing_in", "scanning", "explaining")
 _BUSY_TEXT = "A job is running. Wait for it to end."
 _NO_RESULTS_TEXT = "No results. Run a scan first."
+_UNKNOWN_PRINCIPAL_TEXT = "Unknown principal id."
+
+# CR-13: the AI model settings and Explain.
+_SETTINGS_TEXT = "Open the AI model settings and set the endpoint URL and the model."
+_NO_ENDPOINT_TEXT = "No AI endpoint is set. " + _SETTINGS_TEXT
+_NO_MODEL_TEXT = "No AI model name is set. " + _SETTINGS_TEXT
+# The environment variables that replace a saved value, in this order.
+_OVERRIDE_NAMES = ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "ARRI_LLM_CONFIG")
+_MAX_MODEL_LENGTH = 200
+_MAX_KEY_LENGTH = 4096
+# open_source() opens only a Microsoft Learn page.
+_LEARN_PREFIX = "https://learn.microsoft.com/"
+# The keys of one AI result in principal() (Z4d).
+_AI_KEYS = ("summary", "actions", "model")
 
 # azure-identity waits 300 s for the browser sign-in. The page shows this
 # text while the sign-in runs.
@@ -110,6 +135,35 @@ def _pick(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     return {key: copy.deepcopy(data.get(key)) for key in keys}
 
 
+def _has_control(text: str) -> bool:
+    """Tell if text has a control character."""
+    return any(unicodedata.category(ch) == "Cc" for ch in text)
+
+
+def _scrub(text: str, secrets: list[str]) -> str:
+    """Remove each secret text (for example the API key) from a text for the page."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "(key)")
+    return text
+
+
+def _scrub_value(value: Any, secrets: list[str]) -> Any:
+    """Remove each secret text from each string in a value."""
+    if isinstance(value, str):
+        return _scrub(value, secrets)
+    if isinstance(value, dict):
+        return {key: _scrub_value(item, secrets) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_value(item, secrets) for item in value]
+    return value
+
+
+def _env_value(name: str) -> str:
+    """Give the value of an environment variable without white space, or ""."""
+    return str(os.environ.get(name) or "").strip()
+
+
 class _GuiCore:
     """
     The state and the work of the API. Only a GuiApi object uses it.
@@ -137,9 +191,12 @@ class _GuiCore:
         self._sub_ids: Optional[list[str]] = None
         self._result: Optional[dict[str, Any]] = None
         self._tenant_ids: set[str] = set()
+        # The endpoints (base_url) that the user confirmed in this window
+        # session. A new GuiApi object starts with none (Z3f).
+        self._confirmed: set[str] = set()
 
     # -----------------------------------------------------------------
-    # The eight methods of the contract (GuiApi calls them)
+    # The eight methods of CR-12 (GuiApi calls them)
     # -----------------------------------------------------------------
 
     def status(self) -> dict[str, Any]:
@@ -250,34 +307,49 @@ class _GuiCore:
                 result = self._result
             if result is None:
                 return _error(_NO_RESULTS_TEXT)
+            with self._lock:
+                explained = set(result["ai"])
+            principals = []
+            for item in result["principals"]:
+                entry = _pick(item, _PRINCIPAL_KEYS)
+                entry["explained"] = item["principal_id"] in explained
+                principals.append(entry)
             return self._clean_value(
                 {
                     "ok": True,
                     "summary": copy.deepcopy(result["summary"]),
                     "subscription_risk_ranking": copy.deepcopy(result["ranking"]),
                     "scoring_basis": result["scoring_basis"],
-                    "principals": [_pick(p, _PRINCIPAL_KEYS) for p in result["principals"]],
+                    "principals": principals,
                 }
             )
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(_text(exc)))
 
     def principal(self, principal_id: Any) -> dict[str, Any]:
-        """Give one principal of the last scan and its assignments."""
+        """
+        Give one principal of the last scan, its assignments, and its AI
+        result (null before an Explain).
+        """
         try:
             with self._lock:
                 result = self._result
             if result is None:
                 return _error(_NO_RESULTS_TEXT)
-            if not isinstance(principal_id, str) or not principal_id:
-                return _error("Unknown principal id.")
-            for item in result["principals"]:
-                if item["principal_id"] == principal_id:
-                    detail = copy.deepcopy(item)
-                    return self._clean_value(
-                        {"ok": True, "principal": detail, "assignments": copy.deepcopy(detail["assignments"])}
-                    )
-            return _error("Unknown principal id.")
+            item = self._find_principal(result, principal_id)
+            if item is None:
+                return _error(_UNKNOWN_PRINCIPAL_TEXT)
+            detail = copy.deepcopy(item)
+            with self._lock:
+                ai = copy.deepcopy(result["ai"].get(principal_id))
+            return self._clean_value(
+                {
+                    "ok": True,
+                    "principal": detail,
+                    "assignments": copy.deepcopy(detail["assignments"]),
+                    "ai": ai,
+                }
+            )
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(_text(exc)))
 
@@ -324,6 +396,270 @@ class _GuiCore:
             return {"ok": True, "path": str(target)}
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(f"ARRI cannot export the PDF: {_text(exc)}"))
+
+    # -----------------------------------------------------------------
+    # The seven methods of CR-13: the AI model settings and Explain
+    # -----------------------------------------------------------------
+
+    def model_settings(self) -> dict[str, Any]:
+        """
+        Give the effective AI model settings: the endpoint URL, the model,
+        the type of the endpoint address, whether a key is set and where it
+        comes from, and the environment variables that replace a saved value.
+        Never the key.
+        """
+        try:
+            return self._settings_value()
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(f"ARRI cannot read the AI model settings: {_text(exc)}"))
+
+    def save_model_settings(self, base_url: Any, model: Any) -> dict[str, Any]:
+        """
+        Save the endpoint URL and the model name in the user model settings
+        file. Give the model_settings() value.
+        """
+        try:
+            if not isinstance(base_url, str) or not isinstance(model, str):
+                return _error("The endpoint URL and the model name must be text.")
+            try:
+                url = llm_client.usable_base_url({"base_url": base_url}, {})
+            except llm_client.LLMError as exc:
+                # The text of usable_base_url shows no part of the URL.
+                return _error(f"The endpoint URL is not usable. {_text(exc)}")
+            if not url:
+                return _error("Type the endpoint URL, for example http://localhost:11434/v1.")
+            name = model.strip()
+            if not name:
+                return _error("Type the model name.")
+            if len(name) > _MAX_MODEL_LENGTH:
+                return _error(f"The model name has more than {_MAX_MODEL_LENGTH} characters.")
+            if _has_control(name):
+                return _error("The model name has a control character. Remove it.")
+            try:
+                config_loader.write_user_llm_settings({"base_url": url, "model": name})
+            except (OSError, ValueError) as exc:
+                return _error(self._clean(f"ARRI cannot save the AI model settings: {_text(exc)}"))
+            return self._settings_value()
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(f"ARRI cannot save the AI model settings: {_text(exc)}"))
+
+    def save_api_key(self, key: Any) -> dict[str, Any]:
+        """Save the API key in the secret store of the operating system. Never give it back."""
+        try:
+            if not isinstance(key, str) or not key.strip():
+                return _error("Type the API key.")
+            if any(ch.isspace() for ch in key) or _has_control(key):
+                return _error("The API key has a space or a control character. ARRI saved nothing.")
+            if len(key) > _MAX_KEY_LENGTH:
+                return _error(f"The API key has more than {_MAX_KEY_LENGTH} characters. ARRI saved nothing.")
+            try:
+                keystore.save_api_key(key)
+            except keystore.KeyStoreError as exc:
+                return _error(self._clean(_scrub(_text(exc), [key])))
+            return {"ok": True, "has_key": True}
+        except Exception as exc:  # noqa: BLE001
+            text = _scrub(_text(exc), [key] if isinstance(key, str) else [])
+            return _error(self._clean(f"ARRI cannot save the API key: {text}"))
+
+    def clear_api_key(self) -> dict[str, Any]:
+        """Delete the saved API key. A missing key is not an error."""
+        try:
+            try:
+                keystore.delete_api_key()
+            except keystore.KeyStoreError as exc:
+                return _error(self._clean(_text(exc)))
+            return {"ok": True, "has_key": self._key_source() is not None}
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(f"ARRI cannot delete the API key: {_text(exc)}"))
+
+    def explain_plan(self, principal_id: Any) -> dict[str, Any]:
+        """
+        Tell what Explain sends for one principal, and where. Do not call the
+        model. needs_confirm is true for the first Explain to an endpoint in
+        this window session.
+        """
+        try:
+            prepared = self._prepare_explain(principal_id)
+            if "error" in prepared:
+                return prepared
+            plan = prepared["plan"]
+            cost = plan.get("estimated_cost_usd")
+            return self._clean_value(
+                {
+                    "ok": True,
+                    "endpoint": str(plan["endpoint"]),
+                    "is_local": bool(plan["is_local"]),
+                    "data_leaves_machine": bool(plan["data_leaves_machine"]),
+                    "input_tokens": int(sum(p["input_tokens"] for p in plan["principals"])),
+                    "output_tokens": int(sum(p["output_tokens"] for p in plan["principals"])),
+                    "estimated_cost_usd": None if cost is None else float(cost),
+                    "needs_confirm": prepared["needs_confirm"],
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(f"ARRI cannot make the Explain plan: {_text(exc)}"))
+
+    def explain(self, principal_id: Any, confirm: Any) -> dict[str, Any]:
+        """
+        Start Explain for one principal on the worker thread. Return at once.
+
+        For an endpoint that is not confirmed in this window session, confirm
+        must be exactly true. Else nothing starts.
+        """
+        try:
+            with self._lock:
+                if self._job["state"] in _BUSY_STATES:
+                    return _error(_BUSY_TEXT)
+            prepared = self._prepare_explain(principal_id)
+            if "error" in prepared:
+                return prepared
+            if prepared["needs_confirm"] and confirm is not True:
+                return _error(
+                    "Confirm the endpoint first: read where the data goes, then click Send. ARRI sent nothing."
+                )
+            base_url = prepared["base_url"]
+            args = (principal_id, prepared["report_path"], prepared["file_defaults"], prepared["env"], base_url)
+            started = self._start_job("explaining", "Starting Explain", self._explain_job, args)
+            if started.get("ok") is True and confirm is True:
+                with self._lock:
+                    self._confirmed.add(base_url)
+            return started
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(_text(exc)))
+
+    def open_source(self, url: Any) -> dict[str, Any]:
+        """
+        Open one Microsoft Learn source of the results in the system browser.
+        The URL must be exactly a source of the current results.
+        """
+        try:
+            with self._lock:
+                result = self._result
+            if result is None:
+                return _error(_NO_RESULTS_TEXT)
+            if not isinstance(url, str) or url not in self._learn_sources(result):
+                return _error("ARRI opens only a Microsoft Learn source from the results.")
+            if not webbrowser.open(url):
+                return _error("ARRI cannot open the system browser.")
+            return {"ok": True}
+        except Exception as exc:  # noqa: BLE001
+            return _error(self._clean(f"ARRI cannot open the source: {_text(exc)}"))
+
+    # -----------------------------------------------------------------
+    # The AI model settings and the Explain checks
+    # -----------------------------------------------------------------
+
+    def _key_source(self) -> Optional[str]:
+        """
+        Tell where the effective API key comes from: "environment", "store"
+        or None. A non-empty LLM_API_KEY comes first (Z2d). A store failure
+        counts as no stored key.
+        """
+        if _env_value("LLM_API_KEY"):
+            return "environment"
+        try:
+            stored = keystore.load_api_key()
+        except keystore.KeyStoreError:
+            return None
+        return "store" if stored else None
+
+    def _settings_value(self) -> dict[str, Any]:
+        """Make the model_settings() value. The values are the effective ones."""
+        file_defaults = config_loader.load_llm_defaults()
+        env = dict(os.environ)
+        try:
+            base_url = llm_client.usable_base_url(file_defaults, env)
+        except llm_client.LLMError:
+            # Show only a safe form of a URL that is not usable.
+            base_url = llm_client.endpoint_for_message(llm_client.configured_base_url(file_defaults, env))
+        label = None
+        if base_url:
+            local = llm_client.LLMConfig(base_url=base_url, model="").is_local
+            label = "local address" if local else "remote"
+        model = env.get("LLM_MODEL") or file_defaults.get("model") or ""
+        model = model.strip() if isinstance(model, str) else ""
+        source = self._key_source()
+        return self._clean_value(
+            {
+                "ok": True,
+                "base_url": base_url,
+                "model": model,
+                "endpoint_label": label,
+                "has_key": source is not None,
+                "key_source": source,
+                "overridden_by": [name for name in _OVERRIDE_NAMES if _env_value(name)],
+            }
+        )
+
+    @staticmethod
+    def _find_principal(result: dict[str, Any], principal_id: Any) -> Optional[dict[str, Any]]:
+        """Give the principal of the results with this id, or None."""
+        if not isinstance(principal_id, str) or not principal_id:
+            return None
+        for item in result["principals"]:
+            if item["principal_id"] == principal_id:
+                return item
+        return None
+
+    @staticmethod
+    def _learn_sources(result: dict[str, Any]) -> set[str]:
+        """Give each Microsoft Learn URL in the sources of the results."""
+        found: set[str] = set()
+        for item in result["principals"]:
+            for assignment in item["assignments"]:
+                for key in ("source", "classification_source"):
+                    value = assignment.get(key)
+                    if isinstance(value, str) and value.startswith(_LEARN_PREFIX):
+                        found.add(value)
+        return found
+
+    def _prepare_explain(self, principal_id: Any) -> dict[str, Any]:
+        """
+        Do the checks of explain_plan() and explain(), and make the plan.
+
+        The result is an error value, or a dict with the plan, needs_confirm
+        and the inputs of the job. The configuration here has no API key:
+        the plan does not need it, and the job reads it on the worker thread.
+        """
+        with self._lock:
+            result = self._result
+        if result is None:
+            return _error(_NO_RESULTS_TEXT)
+        if self._find_principal(result, principal_id) is None:
+            return _error(_UNKNOWN_PRINCIPAL_TEXT)
+        report_path = result["report_path"]
+        if not report_path:
+            return _error(self._clean(result["report_error"] or "The scan saved no report. Run the scan again."))
+
+        try:
+            file_defaults = config_loader.load_llm_defaults()
+        except (OSError, ValueError) as exc:
+            return _error(self._clean(f"ARRI cannot read the AI model settings: {_text(exc)}"))
+        env = dict(os.environ)
+        # The job adds the key. Do not keep it here.
+        env.pop("LLM_API_KEY", None)
+        try:
+            if not llm_client.usable_base_url(file_defaults, env):
+                return _error(_NO_ENDPOINT_TEXT)
+            model = env.get("LLM_MODEL") or file_defaults.get("model") or ""
+            if isinstance(model, str) and not model.strip():
+                return _error(_NO_MODEL_TEXT)
+            cfg = llm_client.resolve_config(file_defaults, env)
+        except llm_client.LLMError as exc:
+            return _error(self._clean(f"{_text(exc)} {_SETTINGS_TEXT}"))
+
+        report = engine.load_report(report_path)
+        plan = engine.enrichment_plan(report, [principal_id], cfg)
+        with self._lock:
+            needs_confirm = cfg.base_url not in self._confirmed
+        return {
+            "plan": plan,
+            "needs_confirm": needs_confirm,
+            "base_url": cfg.base_url,
+            "report_path": report_path,
+            "file_defaults": file_defaults,
+            "env": env,
+        }
 
     # -----------------------------------------------------------------
     # The jobs
@@ -378,6 +714,10 @@ class _GuiCore:
             if isinstance(exc, signin.SignInError):
                 return f"{_text(exc)} You can also sign in with `arri login` in a terminal."
             return f"The sign-in did not complete: {_text(exc)}"
+        if state == "explaining":
+            if isinstance(exc, (keystore.KeyStoreError, llm_client.LLMError)):
+                return _text(exc)
+            return f"Explain did not complete: {_text(exc)}"
         if isinstance(exc, signin.SignInError):
             return f"{_text(exc)} In this window, click Sign in."
         return f"The scan did not complete: {_text(exc)}"
@@ -427,6 +767,80 @@ class _GuiCore:
             self._result = view
             self._job = {"state": "done", "fraction": 1.0, "message": "Scan complete.", "error": None}
 
+    def _explain_job(
+        self,
+        principal_id: str,
+        report_path: str,
+        file_defaults: dict[str, Any],
+        env: dict[str, str],
+        base_url: str,
+    ) -> None:
+        """
+        Run Explain for one principal. This runs on the worker thread.
+
+        The key order is the GUI order (Z2d): a non-empty LLM_API_KEY, then
+        the stored key, then no key. The job removes the key from each error
+        text, because an endpoint can repeat the key in its answer.
+        """
+        secrets: list[str] = []
+        try:
+            env = dict(env)
+            key = _env_value("LLM_API_KEY")
+            if not key:
+                key = (keystore.load_api_key() or "").strip()
+            if key:
+                env["LLM_API_KEY"] = key
+                secrets.append(key)
+            cfg = llm_client.resolve_config(file_defaults, env)
+            if cfg.base_url != base_url:
+                # The settings changed after the check. Send nothing.
+                raise llm_client.LLMError("The AI model settings changed. Click Explain again.")
+
+            with self._lock:
+                result = self._result
+                name = ""
+                item = self._find_principal(result, principal_id) if result else None
+                if item is not None:
+                    name = str(item.get("display_name") or "")
+                self._job = {
+                    "state": "explaining",
+                    "fraction": 0.1,
+                    "message": f"Waiting for the model ({cfg.model}) to explain {name or 'the principal'}.",
+                    "error": None,
+                }
+
+            out = engine.enrich_report(report_path, [principal_id], cfg)
+            errors = out.get("errors") or {}
+            if errors:
+                raise llm_client.LLMError(str(errors.get(principal_id) or next(iter(errors.values()))))
+
+            saved = None
+            for entry in engine.load_report(report_path).get("principals", []):
+                if entry.get("id") == principal_id:
+                    saved = entry
+                    break
+            if saved is None:
+                raise llm_client.LLMError("The report file has no result for this principal.")
+            actions = saved.get("remediation_actions")
+            ai = {
+                "summary": str(saved.get("capability_summary") or ""),
+                "actions": [a for a in actions if isinstance(a, dict)] if isinstance(actions, list) else [],
+                "model": str(saved.get("ai_model") or cfg.model),
+            }
+            with self._lock:
+                if self._result is result and result is not None:
+                    result["ai"][principal_id] = _scrub_value(ai, secrets)
+                self._job = {"state": "done", "fraction": 1.0, "message": "Explain complete.", "error": None}
+        except BaseException as exc:  # noqa: BLE001  (the job must always end)
+            message = _scrub(self._job_error_text(exc), secrets)
+            with self._lock:
+                self._job = {
+                    "state": "error",
+                    "fraction": self._job["fraction"],
+                    "message": "",
+                    "error": self._clean(message),
+                }
+
     def _make_view(self, result: dict[str, Any]) -> dict[str, Any]:
         """
         Keep only the data that the page shows.
@@ -450,6 +864,8 @@ class _GuiCore:
             "principals": principals,
             "report_path": result.get("report_path"),
             "report_error": result.get("report_error"),
+            # principal id -> the AI result of an Explain in this session.
+            "ai": {},
         }
 
     @staticmethod
@@ -506,6 +922,7 @@ class _GuiCore:
 
 _PUBLIC = frozenset(
     (
+        # CR-12 (Y2).
         "status",
         "sign_in",
         "list_subscriptions",
@@ -514,30 +931,38 @@ _PUBLIC = frozenset(
         "results",
         "principal",
         "export_pdf",
+        # CR-13 (Z3).
+        "model_settings",
+        "save_model_settings",
+        "save_api_key",
+        "clear_api_key",
+        "explain_plan",
+        "explain",
+        "open_source",
     )
 )
 
 
 class GuiApi:
     """
-    The js_api object of the ARRI window (contract Y2 and review fix G6).
+    The js_api object of the ARRI window (contract Y2, Z3 and review fix G6).
 
     pywebview 6.2.1 gives the page only the public methods (names without
     "_"). But its call path, get_nested_attribute(window._js_api, name) in
     webview/util.py, does getattr for each part of any dotted name that the
     page sends. It does not check for "_". Thus the page could call, for
     example, "_lock.acquire" or "_result.__setitem__" on an object that has
-    state, and go around the checks of the eight methods.
+    state, and go around the checks of the 15 methods.
 
     Thus this object has no state:
     - __slots__ = (): no instance attribute and no __dict__.
-    - The eight methods are closures over a _GuiCore object. __new__ makes
+    - The 15 methods are closures over a _GuiCore object. __new__ makes
       them and puts them on a new subclass for this object only. No
       attribute holds the _GuiCore object.
-    - __getattribute__ gives only the eight methods. Each other name
+    - __getattribute__ gives only the 15 methods. Each other name
       (for example __class__, __init__ or __setattr__) gives AttributeError.
       Thus get_nested_attribute finds None.
-    - __dir__ gives only the eight names.
+    - __dir__ gives only the 15 names.
 
     The limit of G6 (lead ruling): G6 covers only names on this object. A
     path through the function object of a method (for example
@@ -586,6 +1011,27 @@ class GuiApi:
         def export_pdf(self) -> dict[str, Any]:
             return core.export_pdf()
 
+        def model_settings(self) -> dict[str, Any]:
+            return core.model_settings()
+
+        def save_model_settings(self, base_url: Any, model: Any) -> dict[str, Any]:
+            return core.save_model_settings(base_url, model)
+
+        def save_api_key(self, key: Any) -> dict[str, Any]:
+            return core.save_api_key(key)
+
+        def clear_api_key(self) -> dict[str, Any]:
+            return core.clear_api_key()
+
+        def explain_plan(self, principal_id: Any) -> dict[str, Any]:
+            return core.explain_plan(principal_id)
+
+        def explain(self, principal_id: Any, confirm: Any) -> dict[str, Any]:
+            return core.explain(principal_id, confirm)
+
+        def open_source(self, url: Any) -> dict[str, Any]:
+            return core.open_source(url)
+
         methods = {
             "status": status,
             "sign_in": sign_in,
@@ -595,6 +1041,13 @@ class GuiApi:
             "results": results,
             "principal": principal,
             "export_pdf": export_pdf,
+            "model_settings": model_settings,
+            "save_model_settings": save_model_settings,
+            "save_api_key": save_api_key,
+            "clear_api_key": clear_api_key,
+            "explain_plan": explain_plan,
+            "explain": explain,
+            "open_source": open_source,
         }
         for name, func in methods.items():
             func.__doc__ = getattr(cls, name).__doc__
@@ -607,7 +1060,7 @@ class GuiApi:
         return object.__new__(window_class)
 
     def __getattribute__(self, name: str) -> Any:
-        """Give only the eight methods. Each other name is not found."""
+        """Give only the 15 methods. Each other name is not found."""
         if name in _PUBLIC:
             return object.__getattribute__(self, name)
         raise AttributeError(name)
@@ -649,12 +1102,63 @@ class GuiApi:
         raise NotImplementedError
 
     def principal(self, principal_id: Any) -> dict[str, Any]:
-        """Give one principal of the last scan and its assignments."""
+        """
+        Give one principal of the last scan, its assignments, and its AI
+        result (null before an Explain).
+        """
         raise NotImplementedError
 
     def export_pdf(self) -> dict[str, Any]:
         """
         Write the PDF of the saved report to a path from the native save
         dialog. Give that path. A cancel gives the error "cancelled".
+        """
+        raise NotImplementedError
+
+    def model_settings(self) -> dict[str, Any]:
+        """
+        Give the effective AI model settings: the endpoint URL, the model,
+        the type of the endpoint address, whether a key is set and where it
+        comes from, and the environment variables that replace a saved value.
+        Never the key.
+        """
+        raise NotImplementedError
+
+    def save_model_settings(self, base_url: Any, model: Any) -> dict[str, Any]:
+        """
+        Save the endpoint URL and the model name in the user model settings
+        file. Give the model_settings() value.
+        """
+        raise NotImplementedError
+
+    def save_api_key(self, key: Any) -> dict[str, Any]:
+        """Save the API key in the secret store of the operating system. Never give it back."""
+        raise NotImplementedError
+
+    def clear_api_key(self) -> dict[str, Any]:
+        """Delete the saved API key. A missing key is not an error."""
+        raise NotImplementedError
+
+    def explain_plan(self, principal_id: Any) -> dict[str, Any]:
+        """
+        Tell what Explain sends for one principal, and where. Do not call the
+        model. needs_confirm is true for the first Explain to an endpoint in
+        this window session.
+        """
+        raise NotImplementedError
+
+    def explain(self, principal_id: Any, confirm: Any) -> dict[str, Any]:
+        """
+        Start Explain for one principal on the worker thread. Return at once.
+
+        For an endpoint that is not confirmed in this window session, confirm
+        must be exactly true. Else nothing starts.
+        """
+        raise NotImplementedError
+
+    def open_source(self, url: Any) -> dict[str, Any]:
+        """
+        Open one Microsoft Learn source of the results in the system browser.
+        The URL must be exactly a source of the current results.
         """
         raise NotImplementedError

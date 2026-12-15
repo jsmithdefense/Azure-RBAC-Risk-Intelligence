@@ -19,10 +19,14 @@ These are the rules:
 3. A store failure raises KeyStoreError. The message never holds the key.
 4. msal-extensions has no delete operation. Thus delete_api_key() writes an
    empty value, and load_api_key() gives None for an empty value.
+5. The key is bound to the origin of one endpoint (CR-14 K3). The one store
+   item holds a JSON object with the key and the origin. A plain value (the
+   CR-13 format) is a key with no origin. ARRI never sends such a key.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from typing import Any, Optional
 
@@ -91,22 +95,25 @@ def _is_not_found(exc: BaseException) -> bool:
     return isinstance(exc, PersistenceNotFound)
 
 
-def _error(action: str, exc: BaseException, key: Optional[str] = None) -> KeyStoreError:
+def _error(action: str, exc: BaseException, key: Optional[str] = None, content: Optional[str] = None) -> KeyStoreError:
     """
     Make the KeyStoreError for a failed action.
 
     The text of the cause can repeat the content (for example the key). Thus
-    the function removes the key from that text.
+    the function removes the content and the key from that text. In the JSON
+    content, the key can have escape characters. Thus the function also
+    removes that form of the key.
     """
     cause = str(exc).strip()
-    if key:
-        cause = cause.replace(key, "(key)")
+    for secret in (content, key, json.dumps(key)[1:-1] if key else None):
+        if secret:
+            cause = cause.replace(secret, "(key)")
     detail = f"{type(exc).__name__}: {cause}" if cause else type(exc).__name__
     return KeyStoreError(f"ARRI cannot {action} the API key in the {_store_name()}. The cause: {detail}")
 
 
-def load_api_key() -> Optional[str]:
-    """Give the saved API key, or None when no key is saved."""
+def _read_value() -> Optional[str]:
+    """Give the text in the store item, or None when the store has no value."""
     try:
         store = _persistence()
         value = store.load()
@@ -121,17 +128,55 @@ def load_api_key() -> Optional[str]:
     return value
 
 
-def save_api_key(key: str) -> None:
-    """Save the API key in the secret store. Replace a key that is there."""
+def load_api_key_entry() -> Optional[tuple[str, Optional[str]]]:
+    """
+    Give (key, origin) of the saved key, or None when no key is saved.
+
+    The origin is the origin of the endpoint that the key is bound to. A
+    plain value (the CR-13 format) gives (key, None).
+    """
+    value = _read_value()
+    if value is None:
+        return None
+    try:
+        data = json.loads(value)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("key"), str):
+        key = data["key"]
+        if not key.strip():
+            return None
+        origin = data.get("origin")
+        if not isinstance(origin, str) or not origin.strip():
+            origin = None
+        return key, origin
+    # A CR-13 value: the plain key. It is bound to no endpoint.
+    return value, None
+
+
+def load_api_key() -> Optional[str]:
+    """Give the saved API key, or None when no key is saved."""
+    entry = load_api_key_entry()
+    return entry[0] if entry else None
+
+
+def save_api_key(key: str, origin: str) -> None:
+    """
+    Save the API key and the origin of its endpoint in the one store item.
+    Replace a key that is there.
+    """
     if not isinstance(key, str) or not key.strip():
         raise KeyStoreError("The API key is empty. ARRI saved nothing.")
+    if not isinstance(origin, str) or not origin.strip():
+        raise KeyStoreError("The API key has no endpoint origin. ARRI saved nothing.")
+    content = json.dumps({"key": key, "origin": origin})
     try:
         store = _persistence()
-        store.save(key)
+        store.save(content)
     except KeyStoreError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise _error("save", exc, key) from None
+        raise _error("save", exc, key, content) from None
 
 
 def delete_api_key() -> None:

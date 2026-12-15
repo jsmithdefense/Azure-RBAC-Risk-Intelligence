@@ -289,6 +289,122 @@ def endpoint_for_message(url: str) -> str:
         return ""
 
 
+def endpoint_origin(url: str) -> str:
+    """
+    Give the origin of an endpoint URL: ``scheme://host[:port]``, or "".
+
+    The scheme and the host are in lower case. The default port (80 for
+    http, 443 for https) is removed. The user-info part, the path, the query
+    and the fragment are not in the origin. An IPv6 host keeps its brackets.
+    The result is "" when the text is not an http or https URL with a host
+    that urllib can read. The function does not raise.
+
+    The GUI binds the saved API key to this origin (CR-14 K3).
+    """
+    if not isinstance(url, str):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(without_user_info(url.strip()))
+        scheme = parts.scheme.lower()
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return ""
+    if scheme not in ("http", "https") or not host or "@" in host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    if port is None or (scheme, port) in (("http", 80), ("https", 443)):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+# The limits of the model list request (CR-14 K2).
+MODELS_TIMEOUT_SECONDS = 10
+MODELS_MAX_BYTES = 1024 * 1024
+_MAX_MODELS = 500
+_MAX_MODEL_ID_LENGTH = 200
+
+
+def _models_url(base_url: str) -> str:
+    """Give the URL of the model list: the path of base_url plus /models."""
+    parts = urllib.parse.urlsplit(base_url)
+    return urllib.parse.urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/models", fragment=""))
+
+
+def list_models(base_url: str, api_key: Optional[str] = None) -> list[str]:
+    """
+    Get the model names of an OpenAI-compatible endpoint (GET /models).
+
+    base_url must be a usable endpoint URL (see usable_base_url). The
+    function sends one GET request through _open_no_redirect, with a time-out
+    of MODELS_TIMEOUT_SECONDS. A redirect is an error and is not followed.
+    It reads at most MODELS_MAX_BYTES of the reply. It sends the
+    Authorization header only when api_key is given. It sends no RBAC data.
+
+    The result is the sorted list of the model ids, with no duplicates and
+    at most _MAX_MODELS items. An id is kept only when it is text of 1 to
+    _MAX_MODEL_ID_LENGTH characters with no control character.
+
+    A failure raises LLMError. The message shows the endpoint only in the
+    form of endpoint_for_message. It does not show the body of the reply,
+    because the body can repeat the key.
+    """
+    shown = endpoint_for_message(base_url) or "The AI model endpoint"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(_models_url(base_url), headers=headers, method="GET")
+    local = LLMConfig(base_url=base_url, model="").is_local
+    try:
+        with _open_no_redirect(request, MODELS_TIMEOUT_SECONDS, local) as response:
+            raw = response.read(MODELS_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        try:
+            exc.close()
+        except Exception:  # noqa: BLE001  (the close is only a clean-up)
+            pass
+        if 300 <= code < 400:
+            raise LLMError(
+                f"{shown} answered the model list request with a redirect (HTTP {code}). "
+                "ARRI does not follow redirects."
+            ) from None
+        if code in (401, 403):
+            raise LLMError(f"{shown} refused the model list request (HTTP {code}). The endpoint can need an API key.") from None
+        raise LLMError(f"{shown} gave the answer HTTP {code} to the model list request.") from None
+    except urllib.error.URLError as exc:
+        reason = exc.reason if isinstance(exc.reason, str) else type(exc.reason).__name__
+        raise LLMError(
+            f"ARRI cannot connect to {shown} ({reason}). Make sure that the server operates and that the port is correct."
+        ) from None
+    except TimeoutError:
+        raise LLMError(f"{shown} did not answer in {MODELS_TIMEOUT_SECONDS} seconds.") from None
+    except (http.client.HTTPException, OSError) as exc:
+        raise LLMError(f"The connection to {shown} failed ({type(exc).__name__}).") from None
+
+    if len(raw) > MODELS_MAX_BYTES:
+        raise LLMError(f"The model list of {shown} is larger than 1 MiB. ARRI does not read it.")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise LLMError(f"{shown} sent a model list that is not JSON.") from None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise LLMError(f"{shown} sent a model list with no 'data' list. The endpoint is possibly not OpenAI-compatible.")
+    found: set[str] = set()
+    for item in data:
+        name = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not 1 <= len(name) <= _MAX_MODEL_ID_LENGTH:
+            continue
+        if any(unicodedata.category(ch) == "Cc" for ch in name):
+            continue
+        found.add(name)
+    if not found:
+        raise LLMError(f"{shown} sent no model names.")
+    return sorted(found)[:_MAX_MODELS]
+
+
 def _config_number(
     values: dict[str, Any],
     key: str,

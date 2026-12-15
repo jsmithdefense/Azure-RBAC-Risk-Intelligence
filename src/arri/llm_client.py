@@ -48,6 +48,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from . import config_loader
 from .config_loader import LLM_CONFIG_ENV, load_user_llm_settings
 
 # These host names are on your machine. An IP literal is examined with
@@ -664,6 +665,11 @@ def complete_json_with_usage(
         ],
         "response_format": {"type": "json_object"},
     }
+    # A thinking model of Ollama can use all max_tokens on its thinking.
+    # Thus ARRI turns thinking off for the packaged Ollama endpoint. Other
+    # servers can refuse this key, so they do not get it.
+    if _is_ollama_preset(cfg.base_url):
+        body["reasoning_effort"] = "none"
 
     reply = _post_chat(cfg, body)
     data = _parse_json_reply(_extract_message_text(reply, cfg))
@@ -752,6 +758,27 @@ def _redirect_error(url: str, exc: urllib.error.HTTPError) -> LLMError:
         f"{url} answered with a redirect (HTTP {exc.code}){target}. ARRI does not "
         f"follow redirects, and it sent nothing to the new address. {fix}"
     )
+
+
+def _is_ollama_preset(base_url: str) -> bool:
+    """
+    Return True when base_url is the base_url of the packaged "ollama" preset.
+
+    The function compares the two URLs as text, after it removes the trailing
+    slash. It reads the presets each time, so a change to the packaged file
+    has an effect without a restart. A missing or bad preset gives False.
+    """
+    try:
+        preset = config_loader.packaged_llm_presets().get("ollama")
+    except Exception:  # noqa: BLE001 - a bad preset file must not stop the request
+        return False
+    if not isinstance(preset, dict):
+        return False
+    preset_url = preset.get("base_url")
+    if not isinstance(preset_url, str) or not isinstance(base_url, str):
+        return False
+    preset_url = preset_url.strip().rstrip("/")
+    return bool(preset_url) and base_url.strip().rstrip("/") == preset_url
 
 
 def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:

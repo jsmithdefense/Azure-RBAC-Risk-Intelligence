@@ -58,7 +58,7 @@ from .risk_model import (
     score_records,
     summarize_principal_risk,
 )
-from .role_taxonomy_generator import resolve_role_classification
+from .role_taxonomy_generator import permission_lists, resolve_role_classification
 
 
 @contextlib.contextmanager
@@ -451,16 +451,9 @@ def explain_role(
             + (f" Did you mean: {', '.join(suggestions)}?" if suggestions else "")
         )
 
-    actions: list[str] = []
-    data_actions: list[str] = []
-    not_actions: list[str] = []
-    not_data_actions: list[str] = []
-
-    for perm in getattr(match, "permissions", None) or []:
-        actions.extend(a for a in (getattr(perm, "actions", None) or []))
-        data_actions.extend(a for a in (getattr(perm, "data_actions", None) or []))
-        not_actions.extend(a for a in (getattr(perm, "not_actions", None) or []))
-        not_data_actions.extend(a for a in (getattr(perm, "not_data_actions", None) or []))
+    # A permission block is a dict on the demo tenant and an SDK object on a
+    # real tenant. permission_lists reads the two shapes.
+    permissions = permission_lists(match)
 
     # Classify exactly as the analyzer does. This is the same function that
     # main.build_runtime_taxonomy calls. The definition is given, so the
@@ -481,10 +474,10 @@ def explain_role(
         "is_builtin": getattr(match, "role_type", None) == "BuiltInRole",
         "description": getattr(match, "description", None),
         "permissions": {
-            "actions": actions,
-            "not_actions": not_actions,
-            "data_actions": data_actions,
-            "not_data_actions": not_data_actions,
+            "actions": permissions["actions"],
+            "not_actions": permissions["not_actions"],
+            "data_actions": permissions["data_actions"],
+            "not_data_actions": permissions["not_data_actions"],
         },
         "evaluated_in_subscription": {
             "id": target_sub["id"],

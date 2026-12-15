@@ -52,6 +52,28 @@ from .config_loader import LLM_CONFIG_ENV
 # where the data goes. The tool does not block remote endpoints.
 _MACHINE_HOSTS = {"localhost", "0.0.0.0", "host.docker.internal"}
 
+# An IP address in one of these ranges is local. Each other IP address is
+# remote. The ranges are given here, and the code does not use
+# ipaddress.is_private. The set of is_private is larger (it has, for example,
+# the documentation ranges), and it can change with the Python version.
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(text)
+    for text in (
+        # Loopback.
+        "127.0.0.0/8",
+        "::1/128",
+        # The private IPv4 ranges of RFC 1918.
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        # Link-local.
+        "169.254.0.0/16",
+        "fe80::/10",
+        # IPv6 unique local addresses.
+        "fc00::/7",
+    )
+)
+
 
 class LLMError(RuntimeError):
     """The endpoint did not answer, or its answer is not usable."""
@@ -112,15 +134,22 @@ class LLMConfig:
     @property
     def is_local(self) -> bool:
         """
-        Return True if the endpoint is on your machine or in your network.
+        Return True if the address of the endpoint is a local address.
 
-        A private IP literal is local. A host name is never local only
-        because it starts with digits, for example 10.example.com.
+        The host is local when it is a name in _MACHINE_HOSTS, or an IP
+        address in a range of _LOCAL_NETWORKS. Each other IP address and
+        each other host name is remote. A host name is never local only
+        because it starts with digits, for example 10.example.com. The rule
+        makes no DNS lookup.
+
+        The rule judges the address only. It cannot know who operates the
+        server. A wrong "remote" gives the user one more question. A wrong
+        "local" hides a note and a question. Thus the rule prefers "remote".
         """
-        if self.is_loopback:
+        if self.host.lower() in _MACHINE_HOSTS:
             return True
         ip = self._ip()
-        return ip is not None and ip.is_private
+        return ip is not None and any(ip in network for network in _LOCAL_NETWORKS)
 
     def describe_endpoint(self) -> str:
         """
@@ -474,11 +503,69 @@ def complete_json(
     return complete_json_with_usage(cfg, system_prompt, user_content)[0]
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """
+    Refuse each redirect of the AI endpoint.
+
+    The standard handler makes a second request to the new address. For a
+    POST that gets 301, 302 or 303, it sends a GET with the same headers.
+    Thus the API key would go to an address that the user did not
+    configure. This handler makes no second request. urllib then raises
+    HTTPError with the status code of the redirect.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _open_no_redirect(request: urllib.request.Request, timeout: float) -> Any:
+    """
+    Open the request with an opener that follows no redirect.
+
+    The opener is a new object for each request. It is not installed as
+    the global opener. Thus urllib.request.urlopen in other modules does
+    not change. The opener has the standard handlers of urllib, also the
+    proxy handler, with one change: _NoRedirectHandler replaces the
+    redirect handler.
+    """
+    return urllib.request.build_opener(_NoRedirectHandler()).open(request, timeout=timeout)
+
+
+def _redirect_error(url: str, exc: urllib.error.HTTPError) -> LLMError:
+    """
+    Make the error for a 3xx answer of the endpoint.
+
+    The text does not show the body of the answer, because the body can
+    repeat the new address with a password or a key in it. The new address
+    is shown only in the form of endpoint_for_message.
+    """
+    fix = (
+        "Set the final URL of the endpoint: LLM_BASE_URL, or base_url in the "
+        "file that ARRI_LLM_CONFIG names."
+    )
+    if exc.code not in (301, 302, 303, 307, 308):
+        return LLMError(
+            f"{url} gave the answer HTTP {exc.code}. ARRI cannot use this answer, "
+            f"and it makes no second request. {fix}"
+        )
+    try:
+        location = exc.headers.get("Location") or ""
+    except AttributeError:
+        location = ""
+    shown = endpoint_for_message(location)
+    target = f" to {shown}" if shown else ""
+    return LLMError(
+        f"{url} answered with a redirect (HTTP {exc.code}){target}. ARRI does not "
+        f"follow redirects, and it sent nothing to the new address. {fix}"
+    )
+
+
 def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
     """
     Send the request to /chat/completions. Return the decoded JSON reply.
 
-    The reply is not examined here. _extract_message_text does that.
+    The reply is not examined here. _extract_message_text does that. A
+    redirect answer is an error. ARRI makes no request to the new address.
     """
     url = f"{cfg.base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
@@ -493,9 +580,13 @@ def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=cfg.timeout_seconds) as response:
+        with _open_no_redirect(request, cfg.timeout_seconds) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            error = _redirect_error(url, exc)
+            exc.close()
+            raise error from exc
         detail = _read_error_body(exc)
         if exc.code in (401, 403):
             raise LLMError(

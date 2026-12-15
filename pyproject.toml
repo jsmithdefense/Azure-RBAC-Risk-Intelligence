@@ -4,20 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arri"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "ARRI (Azure RBAC Risk Intelligence): rank Azure principals by what their roles let them do."
 readme = "README.md"
 requires-python = ">=3.11"
 # Keep this list the same as requirements.txt.
 dependencies = [
-    "azure-identity",
+    # arri.signin imports one private function of azure-identity. Thus the
+    # range stops before the next major version. The lower limit is the
+    # version that the tests use.
+    "azure-identity>=1.27.1,<2",
     # arri.signin uses msal directly for the sign-out and for the test of
     # the token store. azure-identity also needs it.
     "msal",
     "azure-mgmt-authorization",
     "azure-mgmt-subscription",
     "reportlab",
-    "fastmcp",
+    # The start of the MCP server uses an option of fastmcp. The range is
+    # made by the same rule.
+    "fastmcp>=4.2.9,<5",
 ]
 
 [project.scripts]

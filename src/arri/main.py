@@ -531,8 +531,8 @@ def _run() -> None:
     print("TENANT-LEVEL RISK SUMMARY")
     print("="*90)
     print(f"Subscriptions analyzed: {len(selected_subs)}")
-    print(f"Assigned roles: {len(all_records)}")
-    print(f"Unique Assignments: {len(all_taxonomies)}")
+    print(f"Role assignments: {len(all_records)}")
+    print(f"Unique roles: {len(all_taxonomies)}")
     print()
     
     # Calculate and display subscription risk scores

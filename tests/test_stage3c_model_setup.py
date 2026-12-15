@@ -558,7 +558,9 @@ def _assert_names_the_user_file(text: str, *names: str) -> None:
 
 class _FakeHttp:
     """
-    Put a fake in place of urllib.request.urlopen. No request goes out.
+    Put a fake in place of urllib.request.OpenerDirector.open. No request
+    goes out. urllib.request.urlopen and each opener make their request with
+    that method (stage 4, ruling T5a).
 
     result is the JSON object of the reply, or an exception to raise.
     calls: the URL of each request.
@@ -569,7 +571,12 @@ class _FakeHttp:
 
         self.result = result
         self.calls: list[str] = []
-        env.mp.setattr(urllib.request, "urlopen", self._urlopen)
+        fake = self._urlopen
+
+        def opener_open(opener, request, *args: Any, **kwargs: Any):
+            return fake(request, *args, **kwargs)
+
+        env.mp.setattr(urllib.request.OpenerDirector, "open", opener_open)
 
     def _urlopen(self, request, *args: Any, **kwargs: Any):
         self.calls.append(getattr(request, "full_url", str(request)))

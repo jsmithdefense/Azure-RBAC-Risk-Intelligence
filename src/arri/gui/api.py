@@ -1,9 +1,10 @@
 """
 The API that the GUI page calls through the pywebview bridge.
 
-pywebview gives each public method of the js_api object to the page. Thus
-GuiApi has only the eight methods of the contract. All other names start
-with "_".
+pywebview gives each public method of the js_api object to the page.
+GuiApi is the js_api object. It has only the eight methods of the contract
+and no state. _GuiCore holds the state and does the work (see GuiApi for
+the reason).
 
 These are the design rules:
 
@@ -109,9 +110,9 @@ def _pick(source: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     return {key: copy.deepcopy(data.get(key)) for key in keys}
 
 
-class GuiApi:
+class _GuiCore:
     """
-    The js_api object of the ARRI window.
+    The state and the work of the API. Only a GuiApi object uses it.
 
     demo: use the demo tenant. The constructor sets ARRI_DEMO=1 in the
         process environment. analysis_api.demo_mode() reads that switch.
@@ -138,7 +139,7 @@ class GuiApi:
         self._tenant_ids: set[str] = set()
 
     # -----------------------------------------------------------------
-    # The public methods (the page can call each of them)
+    # The eight methods of the contract (GuiApi calls them)
     # -----------------------------------------------------------------
 
     def status(self) -> dict[str, Any]:
@@ -485,3 +486,163 @@ class GuiApi:
         if isinstance(value, list):
             return [self._clean_value(item) for item in value]
         return value
+
+
+# ---------------------------------------------------------------------
+# The js_api object
+# ---------------------------------------------------------------------
+
+_PUBLIC = frozenset(
+    (
+        "status",
+        "sign_in",
+        "list_subscriptions",
+        "start_scan",
+        "progress",
+        "results",
+        "principal",
+        "export_pdf",
+    )
+)
+
+
+class GuiApi:
+    """
+    The js_api object of the ARRI window (contract Y2 and review fix G6).
+
+    pywebview 6.2.1 gives the page only the public methods (names without
+    "_"). But its call path, get_nested_attribute(window._js_api, name) in
+    webview/util.py, does getattr for each part of any dotted name that the
+    page sends. It does not check for "_". Thus the page could call, for
+    example, "_lock.acquire" or "_result.__setitem__" on an object that has
+    state, and go around the checks of the eight methods.
+
+    Thus this object has no state:
+    - __slots__ = (): no instance attribute and no __dict__.
+    - The eight methods are closures over a _GuiCore object. __new__ makes
+      them and puts them on a new subclass for this object only. No
+      attribute holds the _GuiCore object.
+    - __getattribute__ gives only the eight methods. Each other name
+      (for example __class__, __init__ or __setattr__) gives AttributeError.
+      Thus get_nested_attribute finds None.
+    - __dir__ gives only the eight names.
+
+    The limit of G6 (lead ruling): G6 covers only names on this object. A
+    path through the function object of a method (for example
+    "status.__func__.__closure__" or "status.__func__.__globals__.clear")
+    still reaches Python state. A plain Python function cannot hide these.
+    Such a call needs script in the page first. The CSP, textContent only
+    and no outside URL make that hard. This is a known residual risk.
+
+    demo: use the demo tenant. ARRI_DEMO=1 in the environment also starts
+        demo mode.
+    save_dialog: a function that takes the suggested file name and gives the
+        chosen path, or None when the user cancels.
+    """
+
+    __slots__ = ()
+
+    def __new__(
+        cls,
+        demo: bool = False,
+        save_dialog: Optional[Callable[[str], Optional[str]]] = None,
+    ) -> "GuiApi":
+        core = _GuiCore(demo=demo, save_dialog=save_dialog)
+
+        # Each function holds the core only in its closure.
+        def status(self) -> dict[str, Any]:
+            return core.status()
+
+        def sign_in(self) -> dict[str, Any]:
+            return core.sign_in()
+
+        def list_subscriptions(self) -> dict[str, Any]:
+            return core.list_subscriptions()
+
+        def start_scan(self, ids: Any) -> dict[str, Any]:
+            return core.start_scan(ids)
+
+        def progress(self) -> dict[str, Any]:
+            return core.progress()
+
+        def results(self) -> dict[str, Any]:
+            return core.results()
+
+        def principal(self, principal_id: Any) -> dict[str, Any]:
+            return core.principal(principal_id)
+
+        def export_pdf(self) -> dict[str, Any]:
+            return core.export_pdf()
+
+        methods = {
+            "status": status,
+            "sign_in": sign_in,
+            "list_subscriptions": list_subscriptions,
+            "start_scan": start_scan,
+            "progress": progress,
+            "results": results,
+            "principal": principal,
+            "export_pdf": export_pdf,
+        }
+        for name, func in methods.items():
+            func.__doc__ = getattr(cls, name).__doc__
+            func.__qualname__ = f"{cls.__qualname__}.{name}"
+        window_class = type(
+            cls.__name__,
+            (cls,),
+            {"__slots__": (), "__module__": cls.__module__, "__qualname__": cls.__qualname__, **methods},
+        )
+        return object.__new__(window_class)
+
+    def __getattribute__(self, name: str) -> Any:
+        """Give only the eight methods. Each other name is not found."""
+        if name in _PUBLIC:
+            return object.__getattribute__(self, name)
+        raise AttributeError(name)
+
+    def __dir__(self) -> list[str]:
+        return sorted(_PUBLIC)
+
+    # The methods below give the names, the parameters and the help texts
+    # of the contract. __new__ replaces each of them with a closure for each
+    # object. They do not run.
+
+    def status(self) -> dict[str, Any]:
+        """Tell who is signed in: user name and sign-in time. Never the tenant ID."""
+        raise NotImplementedError
+
+    def sign_in(self) -> dict[str, Any]:
+        """Start the browser sign-in on the worker thread. Return at once."""
+        raise NotImplementedError
+
+    def list_subscriptions(self) -> dict[str, Any]:
+        """Give the id, name and state of each visible subscription."""
+        raise NotImplementedError
+
+    def start_scan(self, ids: Any) -> dict[str, Any]:
+        """
+        Start the scan of the given subscriptions on the worker thread.
+
+        ids is the list of subscription ids. Each id must be in the last
+        list_subscriptions() result.
+        """
+        raise NotImplementedError
+
+    def progress(self) -> dict[str, Any]:
+        """Give the state of the job: state, fraction, message, and error."""
+        raise NotImplementedError
+
+    def results(self) -> dict[str, Any]:
+        """Give the result of the last scan, in the order of run_analysis."""
+        raise NotImplementedError
+
+    def principal(self, principal_id: Any) -> dict[str, Any]:
+        """Give one principal of the last scan and its assignments."""
+        raise NotImplementedError
+
+    def export_pdf(self) -> dict[str, Any]:
+        """
+        Write the PDF of the saved report to a path from the native save
+        dialog. Give that path. A cancel gives the error "cancelled".
+        """
+        raise NotImplementedError

@@ -69,16 +69,18 @@ arri gui          # open the window for a real tenant
 arri gui --demo   # open the window on the demo tenant (no sign-in, no Azure call)
 ```
 
-The window has these steps:
+The window walks you through six steps. A step bar at the top shows the six steps, the current step and the steps that are done. **Back** and **Next** move between the steps. While a job runs, the navigation is disabled.
 
-1. Click **Sign in**. The window shows the user name and the sign-in time. It does not show the tenant ID. Demo mode shows the banner "Demo tenant, no Azure call" and has no sign-in. The optional field **Tenant (ID or domain)** limits the sign-in to one tenant. Leave it empty to let Microsoft pick the tenant. If ARRI finds no subscriptions, type the tenant ID or the domain of the subscription and click **Sign in** again. ARRI does not keep the typed tenant.
-2. Select the subscriptions (all are selected first). Click **Scan**. A progress bar shows the current step.
-3. Read the tenant summary, the subscription ranking and the top 10 principals. The order is severity first, then score.
-4. Click a principal to see its assignments: severity, score, role, class, the action that decided the class, scope, subscription and the Microsoft Learn source.
-5. Optional: click **Explain** in the principal detail. See [Explain](#explain) below.
-6. Click **Export PDF** and select a file in the save dialog.
+1. **Sign in:** click **Sign in**. The window shows the user name and the sign-in time. It does not show the tenant ID. The optional field **Tenant (ID or domain)** limits the sign-in to one tenant. Leave it empty to let Microsoft pick the tenant. If ARRI finds no subscriptions, type the tenant ID or the domain of the subscription and click **Sign in** again. ARRI does not keep the typed tenant. Demo mode shows the banner "Demo tenant, no Azure call", starts at step 2 and marks this step as not needed.
+2. **Subscriptions:** select the subscriptions (all are selected first). **Next** needs at least one subscription.
+3. **AI model (optional):** set the AI model for the Insight step (see [Explain](#explain) below), or click **Skip AI**.
+4. **Scan:** click **Scan**. A progress bar shows the current step. When the scan is done, the window goes to the Insight step.
+5. **Insight:** read the tenant summary, the subscription ranking and the top 10 principals. The order is severity first, then score. Click a principal to see its assignments: severity, score, role, class, the action that decided the class, scope, subscription and the Microsoft Learn source. The first 3 principals are ticked. Change the ticks, then click **Explain the ticked principals (N)** to get the AI insight for each ticked principal. With no AI model, the step says "AI is off": go back to the AI model step or go on to the report.
+6. **Report:** the step lists the principals with insight and the principals that failed, with the error. Click **Export PDF** and select a file in the save dialog.
 
-**Sign out** in the window also signs out the arri CLI and the MCP server on this computer, because they use the same saved sign-in (it does the same as `arri logout`). It clears the results in the window. The GUI does not run remediation, and it has no weights editor.
+To go back from Insight or Report to Scan or an earlier step, the window asks first: a new scan makes a new report. Export the PDF first if you want to keep the insight.
+
+**Sign out** shows in each step after a sign-in. It returns to step 1. **Sign out** in the window also signs out the arri CLI and the MCP server on this computer, because they use the same saved sign-in (it does the same as `arri logout`). It clears the results in the window. The GUI does not run remediation, and it has no weights editor.
 
 Limits:
 
@@ -91,14 +93,15 @@ Limits:
 
 ### Explain
 
-**Explain** sends the data of one principal to your AI model. This is the same data as the AI step of the CLI. The panel then shows what the principal can do and the recommended actions with their steps and a check. The remediation actions show as a read-only list. ARRI does not run them. The AI text has the label "AI output from <model>. Check it before you act." Explain does not tell why a principal matters to your business. Business context is not in this version.
+**Explain** sends the data of one principal to your AI model. This is the same data as the AI step of the CLI. In the GUI, Explain gives insight only: what the principal can do across the environment, and how an attacker who controls the principal could use each role at its scope (under the headings "Capability summary" and "If compromised"). The GUI gives no recommendations and no remediation actions. Recommendations tied to a measured reduction of risk may come in a later release. The CLI AI step keeps its recommended actions and remediation actions. The AI text has the label "AI output from <model>. Check it before you act." Explain does not tell why a principal matters to your business. Business context is not in this version.
 
-- **Confirm step:** the first Explain to an endpoint in a window shows the endpoint, whether the data leaves this machine, where the API key goes (or that no key is sent), the estimated tokens and the estimated cost (or "no price known"). Click **Send** to send the data, or **Cancel**. Later Explain calls to the same endpoint run at once until you close the window.
+- **Explain the ticked principals:** the Insight step explains the ticked principals one at a time. First a confirm step shows the endpoint, whether it has a local address or is remote, whether the data leaves this machine, where the API key goes (or that no key is sent), the number of principals, the summed estimated tokens and the summed estimated cost (or "no cost estimate"). A local model can take a minute or more for each principal. Click **Send** to start, or **Cancel** to send nothing. The confirm step shows for each run. The progress line shows "Explaining k of N: <name>". **Stop** ends the run after the current principal. A principal that fails does not stop the run; the Report step shows its error.
+- **Explain one principal:** click **Explain** in the principal detail. The first Explain to an endpoint in a window shows the confirm step. Later Explain calls of one principal to the same endpoint run at once until you close the window.
 - **AI model settings:** click **AI model settings** in the header. Choose a provider: **Ollama (local)** uses the URL of the packaged Ollama preset, or **Custom endpoint** takes the URL of any OpenAI-compatible endpoint that you type. Other providers are not tested in this release; a later release may or may not add them. Type the model name, or click **Load models** to get the model names from the endpoint (this request sends no RBAC data). Add an API key if the endpoint needs one. Click **Save**. **Clear key** deletes the saved key. Each field shows its value in use or "Not set". The key line says "A key is saved for <endpoint>", that the saved key is for a different endpoint, "Key from the environment" or "No key". It never shows the key.
 - **The key:** the GUI keeps the key in the secret store of the operating system: the Keychain on macOS, DPAPI on Windows, libsecret on Linux. The saved key is used only for the endpoint it was saved for: ARRI saves the key with the origin (scheme, host and port) of the endpoint, and sends it only to that origin. After you change the endpoint, save the key again. A non-empty `LLM_API_KEY` in the environment comes first and goes to any endpoint. The CLI and the MCP server read the key only from `LLM_API_KEY`, never from the secret store.
 - **The settings file:** the GUI writes the endpoint URL and the model name to `llm.json` in the ARRI state folder (`~/.arri/llm.json`, or `$ARRI_STATE_DIR/llm.json`). The file never holds a key. The order: if `ARRI_LLM_CONFIG` is set, that file replaces all files. Else ARRI reads the packaged settings, and the keys of `~/.arri/llm.json` replace them. `LLM_BASE_URL` and `LLM_MODEL` in the environment replace both. The screen names each variable that replaces a saved value.
 - **The CLI and the MCP server also read this file.** For the MCP server and the model run tool, an endpoint in this file counts as set by the operator.
-- **The PDF:** each principal that you explained shows in Section 5, with the model name and the line "This section is AI output. Check it before you act."
+- **The PDF:** each principal that you explained in this report shows in Section 5 (also a principal that you explained from its detail), with the model name and the line "This section is AI output. Check it before you act." A PDF with failed principals is allowed.
 - **Demo:** Explain works on the demo tenant too, but it still needs a model endpoint. For example, start a local Ollama server, then choose **Ollama (local)** and a model name in the AI model settings.
 
 ## What ARRI needs access to

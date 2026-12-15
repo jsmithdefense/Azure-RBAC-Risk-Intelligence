@@ -54,6 +54,39 @@ arri logout     # remove the saved sign-in
 - If your account is in more than one tenant, or a scan finds no subscriptions, use `arri login --tenant TENANT`. `TENANT` is the tenant ID or the domain name.
 - Reports go to `reports/` in the working directory, or to the folder that `ARRI_REPORTS_DIR` names.
 
+## Desktop GUI
+
+The desktop GUI is an optional window for the same scan. To install it, use the `gui` extra in the ARRI folder:
+
+```bash
+pipx install ".[gui]"
+```
+
+Without pipx, use `pip install ".[gui]"` in a virtual environment.
+
+```bash
+arri gui          # open the window for a real tenant
+arri gui --demo   # open the window on the demo tenant (no sign-in, no Azure call)
+```
+
+The window has these steps:
+
+1. Click **Sign in**. The window shows the user name and the sign-in time. It does not show the tenant ID. Demo mode shows the banner "Demo tenant, no Azure call" and has no sign-in.
+2. Select the subscriptions (all are selected first). Click **Scan**. A progress bar shows the current step.
+3. Read the tenant summary, the subscription ranking and the top 10 principals. The order is severity first, then score.
+4. Click a principal to see its assignments: severity, score, role, class, the action that decided the class, scope, subscription and the Microsoft Learn source.
+5. Click **Export PDF** and select a file in the save dialog.
+
+The GUI does not have the AI step, remediation, sign-out or a weights editor. To sign out, use `arri logout`.
+
+Limits:
+
+- The GUI was tested on macOS only. Windows needs the Microsoft Edge WebView2 Runtime. Linux needs a pywebview backend (Qt or GTK). On Linux, the extra installs the Qt backend.
+- If you close the browser before the sign-in is complete, the window waits for the azure-identity time-out (300 s) and then shows an error.
+- The GUI keeps the sign-in only in the encrypted token store of the operating system (for example, the keyring on Linux). With no usable token store, the GUI cannot sign in. It shows the error. Use the CLI (`arri`) in a terminal: it can keep a sign-in in memory for one run.
+- pywebview 6.2.1 does not have the hardening of the JS bridge that is planned upstream. Thus ARRI sets the protections itself: no file URLs, no downloads, no debug port, a strict Content Security Policy, and only the page of the package in the window.
+- The GUI shows the top 10 principals, as the CLI does.
+
 ## What ARRI needs access to
 
 | What | Why | Access |

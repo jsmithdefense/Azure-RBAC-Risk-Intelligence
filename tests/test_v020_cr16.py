@@ -90,7 +90,7 @@ DEMO_CI = base.DEMO_CI
 STEP_NAMES = ["Sign in", "Subscriptions", "AI model", "Scan", "Insight", "Report"]
 
 # The CR-12 to CR-14 element ids at 2ce241c3 (W2). "ai-actions" is not in
-# the list (I5).
+# the list (I5). CR-17 J29 renames "scoring-basis" to "ranking-basis".
 OLD_IDS = [
     "demo-banner", "who", "open-settings", "error", "error-text", "error-close", "settings", "settings-close",
     "set-provider", "set-url", "set-url-state", "set-model", "set-model-state", "load-models", "set-model-list",
@@ -98,7 +98,7 @@ OLD_IDS = [
     "settings-clear-key", "settings-status", "start", "start-text", "tenant", "sign-in", "sign-out-box", "sign-out",
     "subs", "check-all", "sub-list", "sub-empty", "scan", "refresh-subs", "sub-count", "progress", "progress-title",
     "progress-bar", "progress-message", "results", "sum-subs", "sum-assignments", "sum-roles", "sum-principals",
-    "scoring-basis", "ranking-body", "export", "principal-body", "export-status", "detail", "detail-name",
+    "ranking-basis", "ranking-body", "export", "principal-body", "export-status", "detail", "detail-name",
     "detail-meta", "explain", "detail-close", "confirm", "confirm-endpoint", "confirm-leaves", "confirm-key",
     "confirm-size", "confirm-send", "confirm-cancel", "detail-body", "ai-section", "ai-label", "ai-summary",
 ]

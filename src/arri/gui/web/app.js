@@ -43,6 +43,8 @@
   var starting = false;
   // True while the page gets the plans of the ticked principals (CR-16 W8).
   var planning = false;
+  // True while export_pdf() runs: the save dialog is open (CR-16 R6).
+  var exporting = false;
   var demo = false;
   var signedIn = false;
   var jobKind = null;
@@ -56,7 +58,8 @@
   var pendingExplainId = null;
   // The ticked principals of the confirm step of a run (CR-16 W8).
   var pendingBatch = null;
-  // The step of a step back that waits for Continue or Cancel (CR-16 W11).
+  // true while the question before a new scan waits for Continue or Cancel
+  // (CR-16 W11, R7). Else null.
   var pendingLeave = null;
   // The endpoint URL, the model name and the provider that the settings
   // screen loaded. The page saves the URL and the model only when a field is
@@ -82,8 +85,19 @@
   var ticked = {};
   // principal id -> {name, error} for each principal that failed (CR-16 W9).
   var failures = {};
-  // The run of the ticked principals: {ids, k, stop}, or null.
+  // The run of the ticked principals: {ids, k, stop, settings}, or null.
   var run = null;
+
+  // The texts of gui/api.py for an endpoint or settings change after the
+  // confirm step (lead ruling E15). Only these texts and SETTINGS_CHANGED
+  // stop a run. The page does not look for words in other error texts
+  // (CR-16 R5).
+  var E15_ENDPOINT_TEXT =
+    "The AI model endpoint changed after the confirm step. Click Explain again to see where the data goes. ARRI sent nothing.";
+  var E15_SETTINGS_TEXT = "The AI model settings changed. Click Explain again.";
+  // The run reads the settings before each principal. A change stops the
+  // run with this text (CR-16 R2).
+  var SETTINGS_CHANGED = "The AI settings changed. Explain the ticked principals again to see a new confirm.";
 
   function $(id) {
     return document.getElementById(id);
@@ -174,7 +188,7 @@
   }
 
   function isBusy() {
-    return polling || signingOut || starting || planning || run !== null;
+    return polling || signingOut || starting || planning || exporting || run !== null;
   }
 
   // Set the disabled state of each control from the state of the page.
@@ -200,6 +214,11 @@
     $("ai-setup").disabled = busy;
     $("go-report").disabled = busy;
     $("leave-continue").disabled = busy;
+    // A job, a run or the export uses the settings. Lock them (CR-16 R1).
+    $("open-settings").disabled = busy;
+    $("load-models").disabled = busy;
+    $("settings-save").disabled = busy;
+    $("settings-clear-key").disabled = busy;
     updateSubCount();
     updateExplainTicked();
     renderSteps();
@@ -266,6 +285,8 @@
   // Show the step bar, Back and Next for the current step.
   function renderSteps() {
     var busy = isBusy();
+    // The question before a new scan is open (CR-16 R7).
+    var asking = pendingLeave !== null;
     for (var n = 1; n <= STEP_COUNT; n += 1) {
       var item = $("step-item-" + n);
       var button = $("step-go-" + n);
@@ -281,14 +302,14 @@
         button.removeAttribute("aria-current");
       }
       $("step-mark-" + n).textContent = notNeeded ? "(not needed)" : done ? "✓" : "";
-      button.disabled = busy || current || !stepOpen(n);
+      button.disabled = busy || asking || current || !stepOpen(n);
     }
     var back = $("step-back");
     back.hidden = step <= 1 || (step === 2 && demo);
-    back.disabled = busy;
+    back.disabled = busy || asking;
     var next = $("step-next");
     next.hidden = step >= STEP_COUNT || step < 1;
-    next.disabled = busy || !nextOpen();
+    next.disabled = busy || asking || !nextOpen();
   }
 
   // Show the sections of the current step only.
@@ -304,32 +325,40 @@
     show("report", step === 6);
   }
 
-  // Go to step n. A step back from Insight or Report to Scan or an earlier
-  // step asks first when results exist (CR-16 W11).
+  // Go to step n. A move between the steps keeps the results and asks
+  // nothing (CR-16 R7). Only Scan asks first.
   function navigate(n) {
-    if (isBusy() || n < 1 || n > STEP_COUNT || n === step) {
-      return;
-    }
-    if (hasResults && step >= 5 && n <= 4) {
-      hideConfirm();
-      pendingLeave = n;
-      show("leave", true);
-      $("leave").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (isBusy() || pendingLeave !== null || n < 1 || n > STEP_COUNT || n === step) {
       return;
     }
     goTo(n);
   }
 
-  function hideLeave() {
-    pendingLeave = null;
-    show("leave", false);
+  // Ask before a new scan when results exist (CR-16 W11, R7). The step
+  // bar, Back and Next are disabled while the question is open.
+  function askBeforeScan() {
+    hideConfirm();
+    pendingLeave = true;
+    show("leave", true);
+    refreshControls();
+    $("leave").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
+  function hideLeave() {
+    var open = pendingLeave !== null;
+    pendingLeave = null;
+    show("leave", false);
+    if (open) {
+      refreshControls();
+    }
+  }
+
+  // Continue starts the scan. The scan clears the old results.
   function onLeaveContinue() {
-    var n = pendingLeave;
+    var open = pendingLeave !== null;
     hideLeave();
-    if (n !== null && !isBusy()) {
-      goTo(n);
+    if (open && !isBusy()) {
+      startScan();
     }
   }
 
@@ -361,7 +390,7 @@
   }
 
   function onNext() {
-    if (!nextOpen() || isBusy()) {
+    if (!nextOpen() || isBusy() || pendingLeave !== null) {
       return;
     }
     goTo(step + 1);
@@ -452,6 +481,9 @@
       return;
     }
     hideError();
+    // Sign out cancels an open confirm step (CR-16 R3).
+    hideConfirm();
+    hideLeave();
     // Disable the job buttons and Sign out until the call returns (K11).
     signingOut = true;
     refreshControls();
@@ -561,11 +593,23 @@
       : "Click Scan to read the role assignments of the " + count + " selected subscriptions.";
   }
 
+  // A click on Scan. With results on the page, ask first (CR-16 R7).
   function onScan() {
-    if (isBusy()) {
+    if (isBusy() || pendingLeave !== null) {
       return;
     }
     hideError();
+    if (hasResults) {
+      askBeforeScan();
+      return;
+    }
+    startScan();
+  }
+
+  function startScan() {
+    if (isBusy()) {
+      return;
+    }
     var ids = [];
     var boxes = document.querySelectorAll("#sub-list input[type=checkbox]");
     for (var i = 0; i < boxes.length; i += 1) {
@@ -630,7 +674,8 @@
         stopPolling();
         showError(p.error);
         if (failed) {
-          failed({ ok: true, state: "error", error: p.error });
+          // progressFailed: progress() failed, not the job (CR-16 R4).
+          failed({ ok: true, state: "error", error: p.error, progressFailed: true });
         }
         return;
       }
@@ -839,6 +884,8 @@
 
   function openPrincipal(principalId, row, scroll) {
     hideError();
+    // The detail of a principal cancels an open confirm step (CR-16 R3).
+    hideConfirm();
     call(api.principal(principalId)).then(function (res) {
       if (!res.ok) {
         showError(res.error);
@@ -888,10 +935,6 @@
       });
       detailId = p.principal_id || principalId;
       renderAi(res.ai);
-      // A confirm step of one principal shows an other principal now.
-      if (pendingExplainId) {
-        hideConfirm();
-      }
       show("detail", true);
       if (scroll !== false) {
         $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1082,7 +1125,7 @@
       return;
     }
     if (batch) {
-      startRun(batch.ids);
+      startRun(batch.ids, batch.settings);
     } else if (principalId) {
       startExplain(principalId, true);
     }
@@ -1122,10 +1165,11 @@
   // Explain the ticked principals (CR-16 W8, W9)
   // -------------------------------------------------------------------
 
-  // The error of lead ruling E15 (the endpoint changed after the confirm
-  // step) stops the run. Other errors stop only one principal.
+  // The exact E15 texts of gui/api.py and the R2 text stop the run. Other
+  // errors, also a text of a model server, stop only one principal
+  // (CR-16 R5).
   function stopsTheRun(message) {
-    return /endpoint changed|settings changed/i.test(String(message || ""));
+    return message === E15_ENDPOINT_TEXT || message === E15_SETTINGS_TEXT || message === SETTINGS_CHANGED;
   }
 
   // Get the plan of each ticked principal, one after the other. Then show
@@ -1144,7 +1188,17 @@
     planning = true;
     refreshControls();
     var plans = [];
-    var chain = Promise.resolve(true);
+    // The endpoint and the model that the confirm step shows. The run
+    // compares the settings with them before each principal (CR-16 R2).
+    var shown = null;
+    var chain = call(api.model_settings()).then(function (st) {
+      if (!st.ok) {
+        showError(st.error);
+        return false;
+      }
+      shown = { base_url: st.base_url || "", model: st.model || "" };
+      return true;
+    });
     ids.forEach(function (id) {
       chain = chain.then(function (ok) {
         if (!ok) {
@@ -1180,7 +1234,7 @@
       for (var i = 0; i < plans.length; i += 1) {
         var plan = plans[i];
         if (plan.endpoint !== first.endpoint || plan.sends_key !== first.sends_key) {
-          showError("The AI model settings changed while ARRI made the plan. Click Explain the ticked principals again. ARRI sent nothing.");
+          showError(SETTINGS_CHANGED);
           return;
         }
         sum.input_tokens += typeof plan.input_tokens === "number" ? plan.input_tokens : 0;
@@ -1192,13 +1246,13 @@
         }
       }
       pendingExplainId = null;
-      pendingBatch = { ids: ids };
+      pendingBatch = { ids: ids, settings: shown };
       fillConfirm(sum, ids.length, true);
     });
   }
 
-  function startRun(ids) {
-    run = { ids: ids, k: 0, stop: false };
+  function startRun(ids, settings) {
+    run = { ids: ids, k: 0, stop: false, settings: settings };
     $("run-stop").textContent = "Stop after this principal";
     $("run-stop").disabled = false;
     $("run-line").textContent = "";
@@ -1221,6 +1275,29 @@
     run.k += 1;
     var name = principalNames[id] || id;
     $("run-line").textContent = "Explaining " + run.k + " of " + run.ids.length + ": " + name;
+    // Read the settings before each principal. A different endpoint or
+    // model stops the run before ARRI sends data (CR-16 R2).
+    call(api.model_settings()).then(function (st) {
+      if (!run) {
+        return;
+      }
+      if (!st.ok) {
+        endRun(false);
+        showError(st.error);
+        return;
+      }
+      var shown = run.settings || { base_url: "", model: "" };
+      if ((st.base_url || "") !== shown.base_url || (st.model || "") !== shown.model) {
+        endRun(false);
+        showError(SETTINGS_CHANGED);
+        return;
+      }
+      explainInRun(id, name);
+    });
+  }
+
+  // Explain one principal of the run.
+  function explainInRun(id, name) {
     // The confirm step of this run confirmed the endpoint. Thus each call
     // gives confirm true.
     call(api.explain(id, true)).then(function (res) {
@@ -1235,6 +1312,13 @@
         return;
       }
       startPolling("explain", function (p) {
+        if (p.progressFailed === true) {
+          // progress() failed. The state of the job is not known. Stop the
+          // run and do not mark the principals that did not run (CR-16 R4).
+          endRun(false);
+          showError(p.error || "ARRI cannot read the progress of Explain.");
+          return;
+        }
         if (p.state === "done") {
           delete failures[id];
           if (detailId === id) {
@@ -1548,9 +1632,8 @@
 
 
   function closeDetail() {
-    if (pendingExplainId) {
-      hideConfirm();
-    }
+    // A close of the detail cancels an open confirm step (CR-16 R3).
+    hideConfirm();
     detailId = null;
     show("detail", false);
     if (selectedRow) {
@@ -1599,13 +1682,20 @@
   }
 
   function onExport() {
+    if (isBusy()) {
+      return;
+    }
     hideError();
     var status = $("export-status");
-    $("export").disabled = true;
+    // The save dialog is open while export_pdf() runs. The page is busy
+    // until it ends (CR-16 R6).
+    exporting = true;
+    refreshControls();
     status.textContent = "Choose where to save the PDF.";
     show("export-status", true);
     call(api.export_pdf()).then(function (res) {
-      $("export").disabled = isBusy();
+      exporting = false;
+      refreshControls();
       if (res.ok) {
         status.textContent = "PDF saved to " + res.path;
         exported = true;

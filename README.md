@@ -78,7 +78,7 @@ The window walks you through six steps. A step bar at the top shows the six step
 5. **Insight:** read the tenant summary, the subscription ranking and the top 10 principals. The order is severity first, then score. Click a principal to see its assignments: severity, score, role, class, the action that decided the class, scope, subscription and the Microsoft Learn source. The first 3 principals are ticked. Change the ticks, then click **Explain the ticked principals (N)** to get the AI insight for each ticked principal. With no AI model, the step says "AI is off": go back to the AI model step or go on to the report.
 6. **Report:** the step lists the principals with insight and the principals that failed, with the error. Click **Export PDF** and select a file in the save dialog.
 
-To go back from Insight or Report to Scan or an earlier step, the window asks first: a new scan makes a new report. Export the PDF first if you want to keep the insight.
+A move between the steps keeps the results and the insight. When results exist, a click on **Scan** asks first: a new scan makes a new report. Export the PDF first if you want to keep the insight. While a job, a run or the PDF export runs, the AI model settings are locked.
 
 **Sign out** shows in each step after a sign-in. It returns to step 1. **Sign out** in the window also signs out the arri CLI and the MCP server on this computer, because they use the same saved sign-in (it does the same as `arri logout`). It clears the results in the window. The GUI does not run remediation, and it has no weights editor.
 

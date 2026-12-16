@@ -536,7 +536,13 @@ def test_k6_prompt_text_for_every_principal(report_run) -> None:
     assert [b[1]["principal_id"] for b in blocks] == ids, "K6: the payloads are not in report order"
     assert not _TENANT_RE.search(text), "K6/J33: the prompt holds the tenant ID"
     assert js.TENANT_MASK in text, "K6/J33: the prompt does not show <tenant-id>"
-    assert _RECOMMENDED not in text and not _REMEDIATION.search(text), "K6: the prompt names a remediation"
+    # K15: the check skips the INSIGHT_PROMPT text. That text forbids
+    # remediation by name, and K1 keeps it.
+    prompt = _engine().INSIGHT_PROMPT
+    assert text.count(prompt) == 1, "judge: the prompt does not hold INSIGHT_PROMPT one time"
+    lead, rest = text.split(prompt, 1)
+    for part, label in ((lead, "the lead line"), (rest, "the text after INSIGHT_PROMPT")):
+        assert _RECOMMENDED not in part and not _REMEDIATION.search(part), f"K6/K15: {label} names a remediation"
 
 
 def test_k6_prompt_text_for_one_principal(report_run) -> None:

@@ -70,6 +70,7 @@ from .risk_model import (
     TIER_SOURCE,
     access_tier,
 )
+from .scope_utils import report_mask_ids
 
 # The server puts this text in the instructions and in each tool description.
 # Thus the full list goes to the client with each initialize and tools/list.
@@ -553,8 +554,10 @@ def remediation_plan(
         engine.SYSTEM_PROMPT,
     ]
     total = len(selected)
+    # Each tenant ID that the scan knows becomes "<tenant-id>" (CR-17 J33).
+    tenant_ids = report_mask_ids(report)
     for idx, principal in enumerate(selected, 1):
-        payload = engine.build_principal_payload(principal, sub_id_to_name)
+        payload = engine.build_principal_payload(principal, sub_id_to_name, tenant_ids)
         lines += ["", f"Principal {idx} of {total}:", json.dumps(payload, ensure_ascii=True, indent=2)]
     return "\n".join(lines)
 

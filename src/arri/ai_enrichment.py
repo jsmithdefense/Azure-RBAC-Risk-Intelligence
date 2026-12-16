@@ -259,7 +259,15 @@ def run_ai_enrichment(
             print("AI enrichment skipped.")
             return
 
-    selected = _select_principals(top_principals, principal_names)
+    # Each text of the AI step shows "<tenant-id>" in place of each tenant
+    # ID that the scan knows (CR-17 J33). The report file holds them.
+    try:
+        tenant_ids = report_tenant_ids(engine.load_report(report_path))
+    except Exception:  # noqa: BLE001  (the report error comes again below)
+        tenant_ids = set()
+    shown_names = {key: mask_tenant(name, tenant_ids) for key, name in principal_names.items()}
+
+    selected = _select_principals(top_principals, shown_names)
     if not selected:
         print("AI enrichment skipped.")
         return
@@ -273,8 +281,13 @@ def run_ai_enrichment(
     except (OSError, ValueError) as exc:
         print(f"AI enrichment unavailable: {exc}")
         return
+    tenant_ids = tenant_ids | report_tenant_ids(report)
+    shown_plan = {
+        **plan,
+        "principals": [{**p, "name": mask_tenant(p["name"], tenant_ids)} for p in plan["principals"]],
+    }
 
-    if not _confirm_endpoint(plan):
+    if not _confirm_endpoint(shown_plan):
         print("AI enrichment cancelled.")
         return
 
@@ -285,9 +298,6 @@ def run_ai_enrichment(
 
     sub_id_to_name = {sub["id"]: sub["name"] for sub in selected_subs}
     by_id = {p["id"]: p for p in engine.select_principals(report, ids)}
-    # The CLI shows "<tenant-id>" in place of the tenant ID, also in the
-    # model output (CR-17 J18).
-    tenant_ids = report_tenant_ids(report)
     enrichment: dict[str, tuple[str, list]] = {}
     total = len(plan["principals"])
 
@@ -296,9 +306,11 @@ def run_ai_enrichment(
         print(f"[{idx}/{total}] Enriching {principal_name} ...")
 
         try:
-            summary_text, actions = engine.enrich_principal(by_id[planned["id"]], sub_id_to_name, cfg)
+            # The model payload gets the same mask (CR-17 J18, J33).
+            with engine.tenant_mask(tenant_ids):
+                summary_text, actions = engine.enrich_principal(by_id[planned["id"]], sub_id_to_name, cfg)
         except LLMError as exc:
-            print(f"  Error enriching {principal_name}: {exc}")
+            print(mask_tenant(f"  Error enriching {principal_name}: {exc}", tenant_ids))
             continue
 
         enrichment[planned["id"]] = (summary_text, actions)

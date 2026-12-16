@@ -24,7 +24,7 @@ from .scope_utils import (
     extract_scope_display_name,
     holds_tenant_id,
     mask_tenant,
-    tenant_ids_in,
+    report_mask_ids,
 )
 
 
@@ -591,16 +591,8 @@ def display_orphan(orphan: dict[str, Any], tenant_ids: Iterable[str]) -> dict[st
 
 
 def report_tenant_ids(report: dict[str, Any]) -> set[str]:
-    """
-    Find the tenant ID in a report file (CR-17 J12, J23).
-
-    The report does not name the tenant. See scope_utils.tenant_ids_in.
-    """
-    items: list[Any] = list(report.get("orphaned_assignments") or [])
-    for principal in report.get("principals") or []:
-        if isinstance(principal, dict):
-            items.extend(principal.get("assignments") or [])
-    return tenant_ids_in(items)
+    """Find each tenant ID in a report file (CR-17 J12, J23, J33). See scope_utils.report_mask_ids."""
+    return report_mask_ids(report)
 
 
 def unresolved_line(count: int) -> str:

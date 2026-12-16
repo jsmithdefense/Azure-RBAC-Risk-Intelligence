@@ -31,6 +31,7 @@ Read these rules before you change this module:
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import os
@@ -40,7 +41,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from .llm_client import (
     LLMConfig,
@@ -49,7 +50,7 @@ from .llm_client import (
     estimate_cost_usd,
     estimate_tokens,
 )
-from .scope_utils import extract_scope_display_name, mask_value, tenant_ids_in
+from .scope_utils import extract_scope_display_name, mask_value, report_mask_ids, tenant_ids_in
 
 # ---------------------------------------------------------------------------
 # Report files
@@ -273,6 +274,23 @@ _MODES = ("full", "insight")
 # value for each thread. Thus a GUI job on its worker thread does not change
 # the mode of an other thread. The default is the full mode of the CLI.
 _MODE: contextvars.ContextVar[str] = contextvars.ContextVar("arri_enrich_mode", default="full")
+
+# Each tenant ID that the scan knows, for the model payload (CR-17 J33).
+# None means the IDs that the assignments of one principal show. The
+# parameters of enrich_principal do not change. Thus the IDs go through
+# this variable, as the mode does.
+_TENANT_IDS: contextvars.ContextVar[Optional[frozenset]] = contextvars.ContextVar("arri_tenant_ids", default=None)
+
+
+@contextlib.contextmanager
+def tenant_mask(tenant_ids: Optional[Iterable[str]]) -> Iterator[None]:
+    """Set the tenant IDs of the model payload for the calls in the block (CR-17 J33)."""
+    value = None if tenant_ids is None else frozenset(t for t in tenant_ids if t)
+    token = _TENANT_IDS.set(value)
+    try:
+        yield
+    finally:
+        _TENANT_IDS.reset(token)
 _NO_IF_COMPROMISED = "No if-compromised analysis was returned."
 
 
@@ -485,6 +503,7 @@ def _render_summary_text(data: dict[str, Any]) -> str:
 def build_principal_payload(
     report_principal: dict[str, Any],
     sub_id_to_name: dict[str, str],
+    tenant_ids: Optional[Iterable[str]] = None,
 ) -> dict[str, Any]:
     """
     Make the JSON data that describes one principal. Send it to the model.
@@ -492,6 +511,11 @@ def build_principal_payload(
     The input is one entry of the "principals" list of a report. Do not change
     the keys or their order. The order changes the JSON text that goes to the
     model, and the token estimate.
+
+    tenant_ids: each tenant ID that the scan knows (report_mask_ids of the
+    report, CR-17 J33). Each field of the payload, the names included, gets
+    "<tenant-id>" in place of them. None means the IDs that the assignments
+    of this principal show.
     """
     assignment_payloads = []
     for a in report_principal.get("assignments", []):
@@ -530,7 +554,9 @@ def build_principal_payload(
     }
     # The model never gets the tenant ID (CR-17 J18). Each text gets
     # "<tenant-id>" in place of it. The keys do not change.
-    return mask_value(payload, tenant_ids_in(report_principal.get("assignments") or []))
+    if tenant_ids is None:
+        tenant_ids = tenant_ids_in(report_principal.get("assignments") or [])
+    return mask_value(payload, tenant_ids)
 
 
 def select_principals(
@@ -588,12 +614,13 @@ def enrichment_plan(
     prompt = INSIGHT_PROMPT if mode == "insight" else SYSTEM_PROMPT
     output_per_principal = OUTPUT_TOKENS_PER_INSIGHT if mode == "insight" else OUTPUT_TOKENS_PER_PRINCIPAL
     sub_id_to_name = subscription_names(report)
+    tenant_ids = report_mask_ids(report)
     planned = []
     total_input = 0
     total_output = 0
 
     for p in select_principals(report, principal_ids):
-        payload_text = json.dumps(build_principal_payload(p, sub_id_to_name), ensure_ascii=True)
+        payload_text = json.dumps(build_principal_payload(p, sub_id_to_name, tenant_ids), ensure_ascii=True)
         input_tokens = estimate_tokens(prompt) + estimate_tokens(payload_text)
         output_tokens = output_per_principal
         total_input += input_tokens
@@ -667,7 +694,8 @@ def enrich_principal_detail(
     - seconds: the time of the model call.
     """
     insight = _MODE.get() == "insight"
-    payload = build_principal_payload(report_principal, sub_id_to_name)
+    # The tenant IDs of the scan come from _TENANT_IDS (CR-17 J33).
+    payload = build_principal_payload(report_principal, sub_id_to_name, _TENANT_IDS.get())
     payload_text = json.dumps(payload, ensure_ascii=True, indent=2)
 
     started = time.perf_counter()
@@ -749,6 +777,7 @@ def enrich_report(
     report = load_report(report_path)
     sub_id_to_name = subscription_names(report)
     selected = select_principals(report, principal_ids)
+    tenant_ids = report_mask_ids(report)
 
     results: dict[str, tuple[str, list]] = {}
     errors: dict[str, str] = {}
@@ -762,7 +791,8 @@ def enrich_report(
             # for a later call on this thread.
             token = _MODE.set(mode)
             try:
-                result = enrich_principal(p, sub_id_to_name, cfg)
+                with tenant_mask(tenant_ids):
+                    result = enrich_principal(p, sub_id_to_name, cfg)
             finally:
                 _MODE.reset(token)
         except LLMError as exc:

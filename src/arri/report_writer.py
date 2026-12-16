@@ -127,6 +127,10 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
         "principals_found": len(scan.principals),
         "unresolved_principal_count": scan.unresolved_count,
         "ranking": ranking_metadata(),
+        # The tenant of the sign-in, or None (demo mode, or not known). The
+        # CLI, the PDF, the GUI and the model payloads show "<tenant-id>" in
+        # place of it (CR-17 J33). Only the report file keeps it.
+        "tenant_id": getattr(scan, "tenant_id", None),
     }
 
     role_subscriptions = _role_subscriptions(selected_subs, scan.records)

@@ -184,3 +184,40 @@ def extract_scope_display_name(scope: str, scope_type: str, tenant_id: Optional[
         return f"{rg_name}/{parts[-1]}"
 
     return rg_name
+
+
+def report_mask_ids(report: Any) -> set[str]:
+    """
+    Give each tenant ID that a report file knows (CR-17 J12, J23, J33).
+
+    - metadata.tenant_id: the tenant of the sign-in of the scan, or null.
+    - The name of the tenant root group (scope display name "Tenant root
+      group").
+    - When neither is known: each management-group name that is a GUID
+      (J23).
+
+    The CLI, the PDF, the GUI and each model payload show "<tenant-id>" in
+    place of each one. The report file keeps the full values.
+    """
+    if not isinstance(report, dict):
+        return set()
+    items: list[Any] = list(report.get("orphaned_assignments") or [])
+    for principal in report.get("principals") or []:
+        if isinstance(principal, dict):
+            items.extend(principal.get("assignments") or [])
+    known: set[str] = set()
+    metadata = report.get("metadata")
+    tenant = metadata.get("tenant_id") if isinstance(metadata, dict) else None
+    if isinstance(tenant, str) and tenant.strip():
+        known.add(tenant.strip())
+    root = {
+        name
+        for item in items
+        if isinstance(item, dict) and item.get("scope_display_name") == TENANT_ROOT_GROUP_NAME
+        for name in [management_group_name(str(item.get("scope") or ""))]
+        if name
+    }
+    known |= root
+    if known:
+        return known
+    return guid_group_names(str(item.get("scope") or "") for item in items if isinstance(item, dict))

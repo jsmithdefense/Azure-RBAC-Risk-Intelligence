@@ -704,11 +704,14 @@ ROOT_MG_SCOPE = f"/providers/Microsoft.Management/managementGroups/{TENANT}"
 
 
 def _judge_assignment(role: str, scope: str, scope_type: str, sub: str, source, class_source) -> dict:
+    # v0.3.0 (CR-17 R4, G4): access_tier, assignment_id and direct_user replace
+    # the score and the severity.
     return {
         "role_name": role,
         "classification": "privilege_escalation",
-        "score": 75,
-        "severity": "Critical",
+        "access_tier": "change_access",
+        "assignment_id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a1",
+        "direct_user": False,
         "triggering_action": "*",
         "basis": "microsoft_rule",
         "source": source,
@@ -720,6 +723,20 @@ def _judge_assignment(role: str, scope: str, scope_type: str, sub: str, source, 
     }
 
 
+def _judge_sub(sub: str, name: str, change: int, full: int) -> dict:
+    return {
+        "id": sub,
+        "name": name,
+        "assignment_count": 1,
+        "principal_count": 1,
+        "change_access_principals": change,
+        "full_control_principals": full,
+        "owner_count": 0,
+        "owner_flags": [],
+        "direct_user_assignments": change,
+    }
+
+
 def _judge_result(report_path: Path, root_scope: bool) -> dict:
     a_scope = ROOT_MG_SCOPE if root_scope else f"/subscriptions/{SUB_A}/resourceGroups/rg-judge-alpha"
     a_type = "management_group" if root_scope else "resource_group"
@@ -727,10 +744,14 @@ def _judge_result(report_path: Path, root_scope: bool) -> dict:
         "display_name": "judge-alpha",
         "principal_id": P_A,
         "principal_type": "User",
-        "cumulative_score": 75,
-        "severity": "Critical",
+        "rank": 1,
+        "resolution": "resolved",
+        "access_tier": "change_access",
+        "breadth": "management_group" if root_scope else "resource_group",
+        "spread": 1,
         "assignment_count": 1,
-        "riskiest_role": "Owner",
+        "access_summary": "Owner at " + ("management group" if root_scope else "resource group") + " scope",
+        "capabilities": [],
         "group_member_count": None,
         "assignments": [
             _judge_assignment(
@@ -743,10 +764,14 @@ def _judge_result(report_path: Path, root_scope: bool) -> dict:
         "display_name": "judge-beta",
         "principal_id": P_B,
         "principal_type": "ServicePrincipal",
-        "cumulative_score": 75,
-        "severity": "Critical",
+        "rank": 2,
+        "resolution": "resolved",
+        "access_tier": "full_control",
+        "breadth": "resource_group",
+        "spread": 1,
         "assignment_count": 1,
-        "riskiest_role": "Contributor",
+        "access_summary": "Contributor at resource group scope",
+        "capabilities": [],
         "group_member_count": None,
         "assignments": [
             _judge_assignment(
@@ -765,13 +790,12 @@ def _judge_result(report_path: Path, root_scope: bool) -> dict:
             "ai_enrichment": False,
             "signed_in_as": {"username": "judge-user@example.test", "tenant_id": TENANT},
         },
-        "subscriptions": [{"id": SUB_A, "name": "judge-sub-a"}, {"id": SUB_B, "name": "judge-sub-b"}],
-        "subscription_risk_ranking": [
-            {"id": SUB_A, "name": "judge-sub-a", "total_score": 75, "assignment_count": 1, "principal_count": 1},
-            {"id": SUB_B, "name": "judge-sub-b", "total_score": 75, "assignment_count": 1, "principal_count": 1},
-        ],
+        # v0.3.0 (CR-17 R2): the subscription items replace the risk ranking.
+        "subscriptions": [_judge_sub(SUB_A, "judge-sub-a", 1, 0), _judge_sub(SUB_B, "judge-sub-b", 0, 1)],
         "role_classifications": [],
         "principals": [alpha, beta],
+        "orphaned_assignments": [],
+        "unresolved_principal_count": 0,
         "report_id": report_path.stem,
         "report_path": str(report_path),
     }
@@ -786,9 +810,15 @@ def _report_json(result: dict) -> dict:
                 "id": p["principal_id"],
                 "name": p["display_name"],
                 "type": p["principal_type"],
-                "severity": p["severity"],
-                "cumulative_score": p["cumulative_score"],
-                "riskiest_role": p["riskiest_role"],
+                "rank": p["rank"],
+                "resolution": p["resolution"],
+                "member_count": p["group_member_count"],
+                "access_tier": p["access_tier"],
+                "breadth": p["breadth"],
+                "spread": p["spread"],
+                "assignment_count": p["assignment_count"],
+                "access_summary": p["access_summary"],
+                "capabilities": p["capabilities"],
                 "assignments": [
                     {
                         "role": a["role_name"],
@@ -797,8 +827,11 @@ def _report_json(result: dict) -> dict:
                         "scope": a["scope"],
                         "scope_type": a["scope_type"],
                         "subscription_id": a["subscription_id"],
-                        "severity": a["severity"],
-                        "score": a["score"],
+                        "assignment_id": a["assignment_id"],
+                        "access_tier": a["access_tier"],
+                        "basis": a["basis"],
+                        "source": a["source"],
+                        "direct_user": a["direct_user"],
                     }
                     for a in p["assignments"]
                 ],
@@ -810,10 +843,18 @@ def _report_json(result: dict) -> dict:
             "subscriptions_analyzed": [{"id": SUB_A, "name": "judge-sub-a"}, {"id": SUB_B, "name": "judge-sub-b"}],
             "total_assignments": 2,
             "unique_roles": 2,
+            "report_format": 2,
+            "ranking": {
+                "basis_text": "judge basis",
+                "keys": ["tier", "breadth", "spread"],
+                "tier_source": "https://learn.microsoft.com/judge/tiers",
+            },
+            "unresolved_principal_count": 0,
         },
-        "subscription_risk_ranking": result["subscription_risk_ranking"],
+        "subscriptions": result["subscriptions"],
         "role_classifications": [],
         "principals": principals,
+        "orphaned_assignments": [],
     }
 
 
@@ -2309,7 +2350,7 @@ def test_z4e_cli_path_stores_ai_model_and_reads_no_stored_key(ex, monkeypatch) -
     ex.use_llm_config({"base_url": LOCAL_URL, "model": "judge-model-cli", "max_tokens": 4000})
     data = json.loads(report.read_text(encoding="utf-8"))
     top = [SimpleNamespace(principal_id=DEMO_OWNER, principal_type="User",
-                           cumulative_severity="Critical", cumulative_score=200)]
+                           rank=1, access_summary="Owner at subscription scope on 2 scopes")]
     # The judge selects and confirms through the two question functions, so
     # no test answers a question with y.
     monkeypatch.setattr(ai_enrichment, "_select_principals", lambda tops, names: list(tops))

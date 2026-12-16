@@ -726,7 +726,7 @@
     var extra = htmlText ? " <img src=x onerror=alert(1)><b>bold</b>" : "";
     return {
       summary:
-        "Capability Summary:\n- " + p.display_name + " can change " + p.riskiest_role + " resources (fake AI text)." + extra + "\n\n" +
+        "Capability Summary:\n- " + p.display_name + " can change " + p.assignments[0].role_name + " resources (fake AI text)." + extra + "\n\n" +
         "If Compromised:\n- An attacker who controls " + p.display_name + " could use " + a.role_name + " at " + a.scope +
         " to change the resources there (fake AI text).",
       model: settings.model

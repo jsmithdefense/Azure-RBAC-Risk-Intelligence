@@ -488,11 +488,16 @@ const PRINCIPAL = {
   principal_id: P,
   display_name: "judge-alpha",
   principal_type: "User",
-  severity: "Critical",
-  cumulative_score: 75,
-  assignment_count: 1,
-  riskiest_role: "Owner",
+  // v0.3.0 (CR-17 R3, G4): the access facts replace the score and the severity.
+  rank: 1,
+  resolution: "resolved",
   group_member_count: null,
+  access_tier: "change_access",
+  breadth: "subscription",
+  spread: 1,
+  assignment_count: 1,
+  access_summary: "Owner at subscription scope",
+  capabilities: [],
 };
 let jobState = "idle";
 const calls = [];
@@ -508,9 +513,14 @@ const handlers = {
   results: () => ({
     ok: true,
     summary: { subscriptions_analyzed: 1, total_assignments: 1, unique_roles_assigned: 1, principals_found: 1, ai_enrichment: false },
-    subscription_risk_ranking: [{ id: SUB, name: "judge-sub-a", total_score: 75, assignment_count: 1, principal_count: 1 }],
-    scoring_basis: "judge basis",
+    subscriptions: [{
+      id: SUB, name: "judge-sub-a", assignment_count: 1, principal_count: 1, change_access_principals: 1,
+      full_control_principals: 0, owner_count: 1, owner_flags: [], direct_user_assignments: 1,
+    }],
+    ranking_basis: "judge basis",
     principals: [Object.assign({ explained: false }, PRINCIPAL)],
+    orphaned_assignments: [],
+    unresolved_principal_count: 0,
   }),
   principal: () => ({ ok: true, principal: Object.assign({ assignments: [] }, PRINCIPAL), assignments: [], ai: null }),
   export_pdf: () => ({ ok: false, error: "cancelled" }),
@@ -936,7 +946,7 @@ def test_e21_cli_path_leaves_no_key_in_the_report_output_or_pdf(ex, monkeypatch,
     monkeypatch.setattr(llm_client, "complete_json_with_usage", model)
     data = json.loads(report_path.read_text(encoding="utf-8"))
     top = [SimpleNamespace(principal_id=DEMO_OWNER, principal_type="User",
-                           cumulative_severity="Critical", cumulative_score=200)]
+                           rank=1, access_summary="Owner at subscription scope on 2 scopes")]
     # The judge selects and confirms through the two question functions.
     # No test answers a real question (the ex fixture also makes input() raise).
     monkeypatch.setattr(ai_enrichment, "_select_principals", lambda tops, names: list(tops))

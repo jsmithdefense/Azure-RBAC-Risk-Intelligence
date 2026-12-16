@@ -119,15 +119,16 @@ SECURE_SETTINGS = {
 WINDOW_KWARGS = {"title": "ARRI", "width": 1180, "height": 800, "min_size": (860, 580), "text_select": True}
 START_KWARGS = {"debug": False, "private_mode": True, "http_server": True}
 
-# The fake data of tests/gui/fake_api.js, in ARRI order.
-FAKE_NAMES = ["demo-owner", "demo-stacker", "demo-ci-pipeline", "demo-group", "demo-contributor"]
+# The fake data of tests/gui/fake_api.js, in ARRI order (v0.3.0, CR-17: rank
+# order; demo-contributor and demo-group have the same rank 3).
+FAKE_NAMES = ["demo-owner", "demo-ci-pipeline", "demo-contributor", "demo-group", "demo-stacker"]
 FAKE_IDS = [
     "00000000-0000-0000-0000-000000000011",
-    "00000000-0000-0000-0000-000000000017",
     "00000000-0000-0000-0000-000000000018",
+    "00000000-0000-0000-0000-000000000012",
     "00000000-0000-0000-0000-000000000016",
 ]
-FAKE_ASSIGNMENTS = [3, 4, 2, 1, 1]
+FAKE_ASSIGNMENTS = [3, 2, 1, 1, 4]
 FAKE_SUB_IDS = ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"]
 FAKE_MODEL = "fake-model"
 FAKE_LOCAL_ENDPOINT = "fake-model via http://localhost:11434/v1 (local address)"
@@ -466,7 +467,8 @@ def test_w7_first_three_are_ticked_and_the_count_follows_the_ticks(tmp_path) -> 
     assert all(r["box"] for r in rows), "W7: a principal row has no tick box"
     assert [r["checked"] for r in rows[:5]] == [True, True, True, False, False], f"W7: the first ticks: {[r['checked'] for r in rows]}"
     for i, name in enumerate(FAKE_NAMES):
-        assert rows[i]["text"].startswith(name), f"W7: row {i} is not {name} (ARRI order): {rows[i]['text']!r}"
+        # v0.3.0 (CR-17 G1): the Rank column comes before the name.
+        assert name in rows[i]["text"], f"W7: row {i} is not {name} (ARRI order): {rows[i]['text']!r}"
     for label, count in (("start", 3), ("two", 2), ("again", 3)):
         b = _button(out["snaps"][label], EXPLAIN_TICKED)
         assert b, f"W8: no 'Explain the ticked principals (N)' button ({label})"
@@ -594,8 +596,9 @@ def test_w9_failed_principal_does_not_stop_the_run(tmp_path) -> None:
     _no_timeouts(out)
     assert len(_calls(out, "explain")) == 3, f"W9: a failed principal stopped the run: {len(_calls(out, 'explain'))} calls"
     text = out["snaps"]["six"]["page_text"]
-    assert "Fake model failure for demo-stacker." in text, f"W9/W10: step 6 does not keep the error of the failed principal: {text[-600:]!r}"
-    for name in ("demo-owner", "demo-stacker", "demo-ci-pipeline"):
+    # v0.3.0 (CR-17): the second ticked principal is demo-ci-pipeline (rank order).
+    assert "Fake model failure for demo-ci-pipeline." in text, f"W9/W10: step 6 does not keep the error of the failed principal: {text[-600:]!r}"
+    for name in FAKE_NAMES[:3]:
         assert name in text, f"W10: step 6 does not list {name}"
 
 
@@ -651,7 +654,9 @@ def _gui_pdf_names(ex, monkeypatch, fail_for: str | None = None) -> tuple[dict, 
 
     monkeypatch.setattr(pdf_report, "SimpleDocTemplate", Recording)
     exported = api.export_pdf()
-    heads = [i for i, t in enumerate(captured) if t.startswith("Section 5")]
+    # v0.3.0 (CR-17) can add a section, so the judge finds the AI section by
+    # its words, not by its number.
+    heads = [i for i, t in enumerate(captured) if re.match(r"^Section \d+: AI\b", t)]
     section = captured[heads[0]:] if heads else []
     return exported, section
 

@@ -39,6 +39,8 @@ from .llm_client import (
     resolve_config,
     usable_base_url,
 )
+from .risk_model import report_tenant_ids
+from .scope_utils import mask_tenant
 
 
 def _select_principals(
@@ -283,11 +285,14 @@ def run_ai_enrichment(
 
     sub_id_to_name = {sub["id"]: sub["name"] for sub in selected_subs}
     by_id = {p["id"]: p for p in engine.select_principals(report, ids)}
+    # The CLI shows "<tenant-id>" in place of the tenant ID, also in the
+    # model output (CR-17 J18).
+    tenant_ids = report_tenant_ids(report)
     enrichment: dict[str, tuple[str, list]] = {}
     total = len(plan["principals"])
 
     for idx, planned in enumerate(plan["principals"], 1):
-        principal_name = planned["name"]
+        principal_name = mask_tenant(planned["name"], tenant_ids)
         print(f"[{idx}/{total}] Enriching {principal_name} ...")
 
         try:
@@ -299,7 +304,7 @@ def run_ai_enrichment(
         enrichment[planned["id"]] = (summary_text, actions)
 
         if not quiet:
-            print(summary_text)
+            print(mask_tenant(summary_text, tenant_ids))
             if actions:
                 print(f"  -> Generated {len(actions)} structured remediation action(s).")
             print()

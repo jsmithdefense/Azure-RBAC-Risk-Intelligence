@@ -37,7 +37,7 @@ from .risk_model import (
     report_tenant_ids,
     resolution_label,
 )
-from .scope_utils import TENANT_MASK, extract_scope_display_name
+from .scope_utils import TENANT_MASK, extract_scope_display_name, mask_value
 
 
 def _footer(canvas, doc, timestamp: str) -> None:
@@ -119,12 +119,34 @@ def _flag_text(sub: dict) -> str:
     return "; ".join(f"{str(f.get('flag', '')).replace('_', ' ')}: {f.get('policy', '')}" for f in flags)
 
 
+# The text of a missing or null text field of the report (CR-17 J22).
+UNKNOWN_TEXT = "unknown"
+
+
+def _text(value: Any) -> str:
+    """Give a report value as text. A missing, null or empty value is "unknown" (J22)."""
+    if value is None:
+        return UNKNOWN_TEXT
+    text = str(value)
+    return text if text.strip() else UNKNOWN_TEXT
+
+
+def _items(value: Any) -> list:
+    """Give the dict items of a report list. A missing or null list is empty (J22)."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
 def _scope_text(item: dict) -> str:
     """The scope of an assignment for a person: the display name and the level."""
+    scope_type = item.get("scope_type")
     name = item.get("scope_display_name")
     if not isinstance(name, str) or not name:
-        name = extract_scope_display_name(str(item.get("scope", "")), str(item.get("scope_type", "")))
-    return f"{name} ({item.get('scope_type', '')})"
+        scope = item.get("scope")
+        if not isinstance(scope, str) or not scope or not isinstance(scope_type, str) or not scope_type:
+            name = UNKNOWN_TEXT
+        else:
+            name = extract_scope_display_name(scope, scope_type)
+    return f"{name} ({_text(scope_type)})"
 
 
 def _orphan_scope_cell(orphan: dict, cell: ParagraphStyle, mono: ParagraphStyle) -> Any:
@@ -136,7 +158,7 @@ def _orphan_scope_cell(orphan: dict, cell: ParagraphStyle, mono: ParagraphStyle)
     report file (CR-17 J12).
     """
     text = _scope_text(orphan)
-    scope = str(orphan.get("scope", ""))
+    scope = str(orphan.get("scope") or "")
     if TENANT_MASK not in scope:
         return _p(text, cell)
     return [_p(text, cell), Paragraph(f"<font name='Courier'>{escape(scope)}</font>", mono)]
@@ -176,17 +198,18 @@ def generate_pdf_report(report_path: str) -> str:
 
     json_payload = json.loads(json_report_path.read_text(encoding="utf-8"))
     check_report_format(json_payload)
-    metadata = json_payload.get("metadata", {})
-    selected_subs = metadata.get("subscriptions_analyzed", [])
-    subscriptions = json_payload.get("subscriptions", [])
-    role_classifications = json_payload.get("role_classifications", [])
-    principals_from_json = json_payload.get("principals", [])
-    # The PDF shows "<tenant-id>" in place of the tenant ID. The report file
-    # keeps the full values (CR-17 J12).
+    # The PDF shows "<tenant-id>" in place of the tenant ID in each text,
+    # also in the AI text and the names. The report file keeps the full
+    # values (CR-17 J12, J18, J23). display_orphan reads the full assignment
+    # ID. Thus it runs before the mask of the other data.
     tenant_ids = report_tenant_ids(json_payload)
-    orphans = [
-        display_orphan(o, tenant_ids) for o in json_payload.get("orphaned_assignments", []) if isinstance(o, dict)
-    ]
+    orphans = [display_orphan(o, tenant_ids) for o in _items(json_payload.get("orphaned_assignments"))]
+    json_payload = mask_value(json_payload, tenant_ids)
+    metadata = json_payload.get("metadata") if isinstance(json_payload.get("metadata"), dict) else {}
+    selected_subs = _items(metadata.get("subscriptions_analyzed"))
+    subscriptions = _items(json_payload.get("subscriptions"))
+    role_classifications = _items(json_payload.get("role_classifications"))
+    principals_from_json = _items(json_payload.get("principals"))
     unresolved_count = metadata.get("unresolved_principal_count", 0)
     if isinstance(unresolved_count, bool) or not isinstance(unresolved_count, int):
         unresolved_count = 0
@@ -216,7 +239,7 @@ def generate_pdf_report(report_path: str) -> str:
 
     story = []
 
-    tenant_name = "Multi-Subscription Analysis" if len(selected_subs) != 1 else selected_subs[0]["name"]
+    tenant_name = "Multi-Subscription Analysis" if len(selected_subs) != 1 else _text(selected_subs[0].get("name"))
     generated_iso = metadata.get("generated_timestamp", datetime.now().isoformat(timespec="seconds"))
 
     # Title page
@@ -229,7 +252,7 @@ def generate_pdf_report(report_path: str) -> str:
     for sub in selected_subs:
         story.append(
             Paragraph(
-                f"- {escape(str(sub.get('name', '')))} "
+                f"- {escape(_text(sub.get('name')))} "
                 f"(<font name='Courier'>{escape(str(sub.get('id', '')))}</font>)",
                 body,
             )
@@ -272,7 +295,7 @@ def generate_pdf_report(report_path: str) -> str:
     for sub in subscriptions:
         sub_rows.append(
             [
-                _p(sub.get("name", ""), tbl_cell),
+                _p(_text(sub.get("name")), tbl_cell),
                 _p(str(sub.get("assignment_count", "")), tbl_cell_right),
                 _p(str(sub.get("principal_count", "")), tbl_cell_right),
                 _p(str(sub.get("change_access_principals", "")), tbl_cell_right),
@@ -319,7 +342,7 @@ def generate_pdf_report(report_path: str) -> str:
     story.append(_p("Section 4: Principals With the Most Access", h_style))
     story.append(_p(EQUAL_RANK_TEXT, note_style))
     story.append(Spacer(1, 0.06 * inch))
-    sub_id_to_name = {s["id"]: s["name"] for s in selected_subs}
+    sub_id_to_name = {s.get("id"): _text(s.get("name")) for s in selected_subs}
     for principal in principals_from_json:
         p_name = principal.get("name") or principal.get("id", "")
         story.append(
@@ -337,8 +360,8 @@ def generate_pdf_report(report_path: str) -> str:
             story.append(_p(f"Members: {member_count_text(principal.get('member_count'))}", body))
         story.append(Paragraph(f"ID: <font name='Courier'>{escape(str(principal.get('id', '')))}</font>", mono))
         assign_rows = [header("Role", "Classification", "Tier", "Action", "Scope", "Subscription")]
-        for a in principal.get("assignments", []):
-            sub_nm = sub_id_to_name.get(a.get("subscription_id"), a.get("subscription_id", ""))
+        for a in _items(principal.get("assignments")):
+            sub_nm = _text(sub_id_to_name.get(a.get("subscription_id"), a.get("subscription_id")))
             classification = a.get("classification", "")
             if classification == DEFAULT_BUCKET:
                 classification = f"{classification}. {NOT_CLASSIFIED_TEXT}"
@@ -370,9 +393,9 @@ def generate_pdf_report(report_path: str) -> str:
         for o in orphans:
             orphan_rows.append(
                 [
-                    _p(o.get("role", ""), tbl_cell),
+                    _p(_text(o.get("role")), tbl_cell),
                     _orphan_scope_cell(o, tbl_cell, tbl_cell_mono),
-                    Paragraph(f"<font name='Courier'>{escape(str(o.get('principal_id', '')))}</font>", tbl_cell_mono),
+                    Paragraph(f"<font name='Courier'>{escape(_text(o.get('principal_id')))}</font>", tbl_cell_mono),
                     _orphan_command_cell(o, tbl_cell, tbl_cell_mono),
                 ]
             )

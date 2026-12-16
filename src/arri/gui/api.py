@@ -136,6 +136,7 @@ _ORPHAN_KEYS = (
 # F2, J5). The page names the source. The URL stays in Python.
 _RULE_SOURCES = {
     "groups_not_users": risk_model.DIRECT_USER_SOURCE,
+    "owner_count": risk_model.OWNER_POLICY_SOURCE,
 }
 
 # signing_out is the state while sign_out() runs (CR-14 K11). It is busy:
@@ -1192,6 +1193,15 @@ class _GuiCore:
         signed_in_as = summary.get("signed_in_as")
         if isinstance(signed_in_as, dict):
             self._remember_tenant(signed_in_as)
+        if not self._tenant_ids:
+            # The scan does not know the tenant ID. Then each management
+            # group with a GUID name can be the tenant root group, and the
+            # page masks its name (CR-17 J23).
+            items = list(result.get("orphaned_assignments") or [])
+            for item in result.get("principals") or []:
+                if isinstance(item, dict):
+                    items.extend(item.get("assignments") or [])
+            self._tenant_ids.update(scope_utils.tenant_ids_in(items))
         principals = []
         for item in result.get("principals") or []:
             detail = _pick(item, _PRINCIPAL_KEYS)

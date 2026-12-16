@@ -4,6 +4,8 @@ import argparse
 import contextlib
 import sys
 import json
+import math
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -57,7 +59,7 @@ from .risk_model import (
     resolution_label,
     subscription_summaries,
 )
-from .scope_utils import extract_scope_display_name
+from .scope_utils import extract_scope_display_name, guid_group_names, mask_tenant
 from .report_writer import write_report
 from .role_taxonomy_generator import resolve_role_classification
 
@@ -145,19 +147,79 @@ _SELECT = {
 }
 # The time limit of one Graph request, in seconds.
 GRAPH_TIMEOUT = 15
+# HTTP 429: the longest wait before the one retry, and the wait when
+# Retry-After is absent or not a number of seconds (CR-17 J21).
+GRAPH_RETRY_MAX_WAIT = 10.0
+GRAPH_RETRY_DEFAULT_WAIT = 2.0
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """
+    Refuse each redirect of Microsoft Graph (CR-17 J20).
+
+    The standard handler sends the request again to the new address, with
+    the Authorization header. This handler makes no second request. urllib
+    then raises HTTPError with the status code of the redirect. Thus the
+    bearer token never goes to a second host.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _retry_wait(headers: Any) -> float:
+    """Give the wait before the retry of a 429 reply, from Retry-After (J21)."""
+    try:
+        value = float(str(headers.get("Retry-After")).strip())
+    except Exception:  # noqa: BLE001  (an absent or bad header gives the default)
+        return GRAPH_RETRY_DEFAULT_WAIT
+    if not math.isfinite(value) or value < 0:
+        return GRAPH_RETRY_DEFAULT_WAIT
+    return min(value, GRAPH_RETRY_MAX_WAIT)
+
+
+def _graph_send(req: urllib.request.Request) -> tuple[int, bytes]:
+    """
+    Send one Graph request. Give (status, body).
+
+    - The opener follows no redirect (J20). A 3xx reply gives its status.
+    - HTTP 429: wait for Retry-After (at most 10 s), then send the request
+      one more time (J21). A second 429 gives 429.
+    - An HTTP error gives its status and an empty body.
+    Each other failure (time-out, network error) raises an exception.
+    """
+    for attempt in range(2):
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        try:
+            with opener.open(req, timeout=GRAPH_TIMEOUT) as resp:
+                status = getattr(resp, "status", None) or resp.getcode()
+                return int(status), resp.read()
+        except urllib.error.HTTPError as exc:
+            with contextlib.suppress(Exception):
+                exc.close()
+            if exc.code == 429 and attempt == 0:
+                time.sleep(_retry_wait(exc.headers))
+                continue
+            return int(exc.code), b""
+    return 429, b""
 
 
 def graph_endpoint_order(principal_type: Any) -> list[str]:
     """
-    Give the Graph endpoints to try for one principal (CR-17 P2, J3).
+    Give the Graph endpoints to try for one principal (CR-17 P2, J3, J17).
 
     The endpoint of the type that Azure reported comes first. Then the other
-    endpoints come in the fixed order users, groups, servicePrincipals. A type
-    without an endpoint (for example "Unknown") gives the fixed order.
+    endpoints come in the fixed order users, groups, servicePrincipals. Only
+    User, Group, ServicePrincipal and ManagedIdentity have endpoints. Each
+    other type (ForeignGroup, Device, Unknown, empty, None or a new value)
+    gives an empty list: ARRI sends no request, and the principal is
+    "unresolved". A false orphan with a delete command is worse than a
+    missed orphan (J17).
     """
     first = _KIND_OF_TYPE.get(principal_type) if isinstance(principal_type, str) else None
-    order = [first] if first else []
-    return order + [k for k in _GRAPH_KINDS if k != first]
+    if not first:
+        return []
+    return [first] + [k for k in _GRAPH_KINDS if k != first]
 
 
 def _graph_token(credential: Any) -> str:
@@ -184,10 +246,12 @@ def _graph_object(token: str, kind: str, principal_id: str) -> tuple[str, Any]:
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=GRAPH_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        return ("404", None) if exc.code == 404 else ("other", None)
+        status, body = _graph_send(req)
+        if status == 404:
+            return ("404", None)
+        if status != 200:
+            return ("other", None)
+        data = json.loads(body.decode("utf-8"))
     except Exception:  # noqa: BLE001  (each other outcome is "unresolved", P2)
         return ("other", None)
     if not isinstance(data, dict):
@@ -214,15 +278,21 @@ def resolve_principal(
 
     The function tries the endpoint of the reported type first, then the
     other two in the fixed order. It stops at the first HTTP 200. It needs
-    one to three requests. It never raises an Exception.
+    one to three requests (and one retry for each HTTP 429, J21). A type
+    without an endpoint gets no request and is "unresolved" (J17). It
+    never raises an Exception.
     """
+    kinds = graph_endpoint_order(principal_type)
+    if not kinds:
+        # A type without an endpoint is "unresolved", with no request (J17).
+        return {"resolution": UNRESOLVED, "name": principal_id}
     try:
         token = _graph_token(credential)
     except Exception:  # noqa: BLE001  (no token is "unresolved", P2)
         return {"resolution": UNRESOLVED, "name": principal_id}
 
     outcomes = []
-    for kind in graph_endpoint_order(principal_type):
+    for kind in kinds:
         outcome, data = _graph_object(token, kind, principal_id)
         if outcome == "ok":
             name = data.get("displayName") or data.get("userPrincipalName") or data.get("appId") or principal_id
@@ -267,8 +337,10 @@ def get_group_member_count(
                 "ConsistencyLevel": "eventual",
             },
         )
-        with urllib.request.urlopen(req, timeout=GRAPH_TIMEOUT) as resp:
-            text = resp.read().decode("utf-8").strip()
+        status, body = _graph_send(req)
+        if status != 200:
+            return None
+        text = body.decode("utf-8").strip()
         if not text.isdigit():
             return None
         return int(text)
@@ -401,6 +473,22 @@ class ScanResult:
     def access_summary(self, principal: Any) -> str:
         return access_summary(principal, self.member_count(principal.principal_id))
 
+    def mask_ids(self) -> set[str]:
+        """
+        Give the values that the CLI shows as "<tenant-id>" (CR-17 J12, J23).
+
+        This is the tenant ID of the sign-in. When the scan does not know
+        it, each management-group name that is a GUID counts, because that
+        group can be the tenant root group.
+        """
+        if self.tenant_id:
+            return {self.tenant_id}
+        return guid_group_names(r.scope for r in self.records)
+
+    def mask(self, text: Any) -> str:
+        """Put "<tenant-id>" in place of each value of mask_ids() in a text."""
+        return mask_tenant(str(text), self.mask_ids())
+
 
 class _SelectionItem:
     """One principal of the AI selection list of the CLI (CR-17 C1)."""
@@ -529,13 +617,17 @@ def run_scan(
     )
 
 
-def print_orphan_section(orphans: list, unresolved_count: int, tenant_id: Optional[str] = None) -> None:
+def print_orphan_section(orphans: list, unresolved_count: int, tenant_ids: Any = None) -> None:
     """
     Print the orphan section (CR-17 O2 to O4). ARRI never runs a command.
 
-    The lines show "<tenant-id>" in place of the tenant ID (CR-17 J12).
+    tenant_ids: a tenant ID, a set of values to mask, or None. The lines
+    show "<tenant-id>" in place of each one (CR-17 J12, J23).
     """
-    tenants = [tenant_id] if tenant_id else []
+    if isinstance(tenant_ids, str):
+        tenants = [tenant_ids]
+    else:
+        tenants = [t for t in (tenant_ids or []) if t]
     orphans = [display_orphan(o, tenants) for o in orphans]
     print(ORPHAN_HEADING)
     print("=" * 90)
@@ -562,8 +654,10 @@ def print_principals(scan: ScanResult, principals: list) -> None:
         name = scan.name(p.principal_id)
         caps = ", ".join(p.capabilities) if p.capabilities else "none"
         print(
-            f"Rank {p.rank} | {name} | {resolution_label(scan.resolution(p.principal_id))} | "
-            f"{scan.access_summary(p)}"
+            scan.mask(
+                f"Rank {p.rank} | {name} | {resolution_label(scan.resolution(p.principal_id))} | "
+                f"{scan.access_summary(p)}"
+            )
         )
         member = ""
         if p.principal_type == "Group":
@@ -578,13 +672,16 @@ def print_principals(scan: ScanResult, principals: list) -> None:
             classification = a.bucket
             if a.bucket == DEFAULT_BUCKET:
                 classification = f"{a.bucket} ({NOT_CLASSIFIED_TEXT})"
+            # The CLI shows "<tenant-id>" in place of the tenant ID (J12, J23).
             print(
-                f"  - {r.role_name} | "
-                f"Tier = {TIER_LABELS.get(a.access_tier, a.access_tier)} | "
-                f"Action = {a.triggering_action or 'N/A'} | "
-                f"Classification = {classification} | "
-                f"Scope = {scope_display} ({r.scope_type}) | "
-                f"Sub = ...{r.subscription_id[-8:]}"
+                scan.mask(
+                    f"  - {r.role_name} | "
+                    f"Tier = {TIER_LABELS.get(a.access_tier, a.access_tier)} | "
+                    f"Action = {a.triggering_action or 'N/A'} | "
+                    f"Classification = {classification} | "
+                    f"Scope = {scope_display} ({r.scope_type}) | "
+                    f"Sub = ...{r.subscription_id[-8:]}"
+                )
             )
         print()
     print(EQUAL_RANK_TEXT)
@@ -859,7 +956,7 @@ def _run() -> None:
         print_assigned_role_classifications(scan.taxonomies, scan.actions)
         print_principals(scan, top_principals)
 
-    print_orphan_section(scan.orphans, scan.unresolved_count, scan.tenant_id)
+    print_orphan_section(scan.orphans, scan.unresolved_count, scan.mask_ids())
 
     report_path = write_report(scan, top_principals)
     # This line tells the user how ARRI ranks (CR-17 A9). Print it before

@@ -13,7 +13,7 @@ management group, subscription, resource group, resource
 from __future__ import annotations
 
 import re
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 # A management-group scope: the provider path and one group name, with no
 # part after the name (CR-17 S1).
@@ -43,6 +43,64 @@ def mask_tenant(text: str, tenant_ids: Iterable[str]) -> str:
         if value:
             out = re.sub(re.escape(value), TENANT_MASK, out, flags=re.IGNORECASE)
     return out
+
+
+def mask_value(value: Any, tenant_ids: Iterable[str]) -> Any:
+    """Put TENANT_MASK in place of each tenant ID in each string of a value (dict, list, tuple)."""
+    ids = [t for t in tenant_ids if t]
+    if not ids:
+        return value
+    if isinstance(value, str):
+        return mask_tenant(value, ids)
+    if isinstance(value, dict):
+        return {key: mask_value(item, ids) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask_value(item, ids) for item in value]
+    if isinstance(value, tuple):
+        return tuple(mask_value(item, ids) for item in value)
+    return value
+
+
+_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+
+
+def guid_group_names(scopes: Iterable[str]) -> set[str]:
+    """
+    Give the names of the management-group scopes that are GUIDs (CR-17 J23).
+
+    When the scan does not know the tenant ID, such a group can be the
+    tenant root group (Microsoft Learn L4). Thus ARRI masks its name.
+    """
+    found: set[str] = set()
+    for scope in scopes:
+        name = management_group_name(str(scope or ""))
+        if name and _GUID.fullmatch(name):
+            found.add(name)
+    return found
+
+
+def tenant_ids_in(items: Iterable[Any]) -> set[str]:
+    """
+    Find the tenant ID in report items (assignments or orphans) (CR-17 J12, J23).
+
+    An item at the tenant root group has the scope display name "Tenant root
+    group", and the name of that management group is the tenant ID. When no
+    item has that name, the scan did not know the tenant ID (or no item is
+    at the root group). Then each management-group name that is a GUID
+    counts (J23).
+    """
+    root: set[str] = set()
+    scopes: list[str] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        scope = str(item.get("scope") or "")
+        scopes.append(scope)
+        if item.get("scope_display_name") == TENANT_ROOT_GROUP_NAME:
+            name = management_group_name(scope)
+            if name:
+                root.add(name)
+    return root or guid_group_names(scopes)
 
 
 def classify_scope(scope: str) -> str:

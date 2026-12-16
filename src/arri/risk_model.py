@@ -21,11 +21,10 @@ from typing import Any, Iterable, Optional
 from .config_loader import RiskConfig
 from .models import RoleAssignmentRecord
 from .scope_utils import (
-    TENANT_ROOT_GROUP_NAME,
     extract_scope_display_name,
     holds_tenant_id,
-    management_group_name,
     mask_tenant,
+    tenant_ids_in,
 )
 
 
@@ -194,6 +193,9 @@ def ranking_metadata() -> dict[str, Any]:
         "basis_text": RANKING_BASIS_TEXT,
         "keys": list(RANKING_KEYS),
         "tier_source": TIER_SOURCE,
+        # The sources of the ordering (CR-17 X3, J28). Only the report file
+        # holds them.
+        "sources": [{"claim": item["claim"], "url": item["url"]} for item in ORDERING_SOURCES],
     }
 
 
@@ -544,8 +546,19 @@ ORPHAN_SOURCE = (
 )
 
 
+# The text of an orphan without an assignment ID (CR-17 J19). Its
+# remove_command is empty.
+NO_ASSIGNMENT_ID_TEXT = "Assignment ID not available. Remove the assignment in the Azure portal."
+
+
 def remove_command(assignment_id: str) -> str:
-    """The removal command of one orphan (CR-17 O2). ARRI never runs it."""
+    """
+    The removal command of one orphan (CR-17 O2). ARRI never runs it.
+
+    An empty assignment ID gives an empty command (J19).
+    """
+    if not str(assignment_id or "").strip():
+        return ""
     return f"az role assignment delete --ids {assignment_id}"
 
 
@@ -557,11 +570,12 @@ TENANT_ID_IN_REPORT_TEXT = "The full assignment ID is in the report file. It hol
 
 def display_orphan(orphan: dict[str, Any], tenant_ids: Iterable[str]) -> dict[str, Any]:
     """
-    Give a copy of one orphan for the CLI, the PDF or the GUI (CR-17 J12).
+    Give a copy of one orphan for the CLI, the PDF or the GUI (CR-17 J12, J19).
 
     The copy has "<tenant-id>" in place of the tenant ID in each text. When
     the assignment ID holds the tenant ID, the command becomes
-    TENANT_ID_IN_REPORT_TEXT. Each other orphan keeps its full command.
+    TENANT_ID_IN_REPORT_TEXT. An empty command becomes NO_ASSIGNMENT_ID_TEXT.
+    Each other orphan keeps its full command.
     """
     tenants = [t for t in tenant_ids if t]
     out = dict(orphan)
@@ -571,29 +585,22 @@ def display_orphan(orphan: dict[str, Any], tenant_ids: Iterable[str]) -> dict[st
             out[key] = mask_tenant(value, tenants)
     if in_id or holds_tenant_id(str(orphan.get("remove_command", "")), tenants):
         out["remove_command"] = TENANT_ID_IN_REPORT_TEXT
+    elif not str(orphan.get("remove_command") or "").strip():
+        out["remove_command"] = NO_ASSIGNMENT_ID_TEXT
     return out
 
 
 def report_tenant_ids(report: dict[str, Any]) -> set[str]:
     """
-    Find the tenant ID in a report file (CR-17 J12).
+    Find the tenant ID in a report file (CR-17 J12, J23).
 
-    The report does not name the tenant. But the scope of each assignment at
-    the tenant root group has the display name "Tenant root group", and the
-    name of that management group is the tenant ID.
+    The report does not name the tenant. See scope_utils.tenant_ids_in.
     """
-    found: set[str] = set()
     items: list[Any] = list(report.get("orphaned_assignments") or [])
     for principal in report.get("principals") or []:
         if isinstance(principal, dict):
             items.extend(principal.get("assignments") or [])
-    for item in items:
-        if not isinstance(item, dict) or item.get("scope_display_name") != TENANT_ROOT_GROUP_NAME:
-            continue
-        name = management_group_name(str(item.get("scope", "")))
-        if name:
-            found.add(name)
-    return found
+    return tenant_ids_in(items)
 
 
 def unresolved_line(count: int) -> str:

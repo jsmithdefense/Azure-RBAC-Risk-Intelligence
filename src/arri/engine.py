@@ -49,7 +49,7 @@ from .llm_client import (
     estimate_cost_usd,
     estimate_tokens,
 )
-from .scope_utils import extract_scope_display_name
+from .scope_utils import extract_scope_display_name, mask_value, tenant_ids_in
 
 # ---------------------------------------------------------------------------
 # Report files
@@ -515,7 +515,7 @@ def build_principal_payload(
         )
 
     # The facts of the ranking (CR-17 E1). ARRI gives no score to the model.
-    return {
+    payload = {
         "principal_id": report_principal["id"],
         "principal_name": report_principal["name"],
         "principal_type": report_principal["type"],
@@ -528,6 +528,9 @@ def build_principal_payload(
         "capabilities": report_principal.get("capabilities"),
         "assignments": assignment_payloads,
     }
+    # The model never gets the tenant ID (CR-17 J18). Each text gets
+    # "<tenant-id>" in place of it. The keys do not change.
+    return mask_value(payload, tenant_ids_in(report_principal.get("assignments") or []))
 
 
 def select_principals(

@@ -19,20 +19,16 @@ Start the tests from the root of the repository, after an editable install:
     .venv/bin/python -m pytest -q tests/test_stage3a_pin.py
 
 How the judge reads the contract:
-- "the sanitizer drops a bad action and fixes principal_type": today's
-  sanitizer does not change parameters.principal_type. It changes a
-  convert_to_pim_eligible action by the principal's type: for a
-  ServicePrincipal it becomes manual_review_required (no parameters, no
-  validation, a fixed description); for a User it gets "requires" with the
-  PIM license. The pin records that behavior. The fake model always sends the
-  correct principal_type in parameters, so the pin does not fix the result for
-  a wrong value.
+- CR-18 K1, K2: the action sanitizer, the remediation actions and the
+  remediation question are removed. The fake model still sends action keys.
+  The report gets no remediation_actions, and the CLI prints no action line.
 - "the JSON payload sent to the model (keys and values)": the pin records the
   full request body, the exact user message text (json.dumps with
   ensure_ascii=True and indent=2), and a literal golden payload for
   demo-owner.
-- "the system prompt sent": equal to arri.ai_enrichment.SYSTEM_PROMPT, and
-  the sha256 of that text equals today's value. Thus the refactor cannot
+- "the system prompt sent": equal to arri.engine.INSIGHT_PROMPT (CR-18 K1
+  removed SYSTEM_PROMPT), and the sha256 of that text equals its value at
+  23927715. Thus the refactor cannot
   change the prompt without a failed pin.
 - "the endpoint and cost lines": the pin records the full AI block of the
   output, from "AI ENRICHMENT SELECTION" to the PDF question. Only the report
@@ -57,7 +53,9 @@ _spec = importlib.util.spec_from_file_location("_arri_judge_support_3a", _SUPPOR
 js = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(js)
 
-from arri.ai_enrichment import SYSTEM_PROMPT  # noqa: E402
+from arri.engine import INSIGHT_PROMPT, OUTPUT_TOKENS_PER_INSIGHT  # noqa: E402
+
+_OUT = OUTPUT_TOKENS_PER_INSIGHT
 
 _RULE = "=" * 90
 
@@ -69,7 +67,7 @@ _FULL_INPUT = js.SUBS_ALL + "1,2,3\ny\nN\nN\n"
 def _input_tokens(payload: dict) -> int:
     # Today's estimate: four characters for one token, of the system prompt
     # and of the compact payload JSON.
-    return max(1, len(SYSTEM_PROMPT) // 4) + max(1, len(json.dumps(payload, ensure_ascii=True)) // 4)
+    return max(1, len(INSIGHT_PROMPT) // 4) + max(1, len(json.dumps(payload, ensure_ascii=True)) // 4)
 
 
 def _saved_path(stdout: str) -> str:
@@ -118,7 +116,7 @@ def test_pin_request_body_shape() -> None:
         assert body["temperature"] == 0.0
         assert body["response_format"] == {"type": "json_object"}
         assert body["messages"] == [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": INSIGHT_PROMPT},
             {"role": "user", "content": json.dumps(r["payload"], ensure_ascii=True, indent=2)},
         ], "the messages are not [system prompt, indented ASCII JSON payload]"
 
@@ -126,9 +124,9 @@ def test_pin_request_body_shape() -> None:
 def test_pin_system_prompt_is_todays_text() -> None:
     run, fake = _full_run()
     for r in fake.requests:
-        assert r["body"]["messages"][0]["content"] == SYSTEM_PROMPT
-    digest = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()
-    assert digest == js.SYSTEM_PROMPT_SHA256, "arri.ai_enrichment.SYSTEM_PROMPT changed"
+        assert r["body"]["messages"][0]["content"] == INSIGHT_PROMPT
+    digest = hashlib.sha256(INSIGHT_PROMPT.encode("utf-8")).hexdigest()
+    assert digest == js.INSIGHT_PROMPT_SHA256, "arri.engine.INSIGHT_PROMPT changed"
 
 
 # test_pin_demo_owner_payload_golden is removed: it pinned the payload with the severity and the
@@ -153,7 +151,7 @@ def test_pin_each_payload_matches_report_principal() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_pin_report_summary_and_actions() -> None:
+def test_pin_report_summary() -> None:
     run, fake = _full_run()
     report = run.report()
     by_id = {p["id"]: p for p in report["principals"]}
@@ -164,29 +162,7 @@ def test_pin_report_summary_and_actions() -> None:
         assert principal.get("capability_summary") == js.expected_summary_text(payload), (
             f"capability_summary of {principal['name']}:\n{principal.get('capability_summary')}"
         )
-        assert principal.get("remediation_actions") == js.expected_actions(payload), (
-            f"remediation_actions of {principal['name']}: {principal.get('remediation_actions')}"
-        )
-
-
-def test_pin_sanitizer_drops_bad_action_and_obeys_principal_type() -> None:
-    run, fake = _full_run()
-    by_id = {p["id"]: p for p in run.report()["principals"]}
-
-    owner = by_id[js.DEMO_OWNER_ID]["remediation_actions"]
-    assert all(isinstance(a, dict) for a in owner), "a non-dict action was kept"
-    assert len(owner) == 3, owner
-    pim_user = [a for a in owner if a.get("title") == "Make it eligible"]
-    assert pim_user and pim_user[0]["action_type"] == "convert_to_pim_eligible"
-    assert pim_user[0]["requires"] == js.PIM_LICENSE
-
-    ci = by_id[js.DEMO_CI_ID]
-    assert ci["type"] == "ServicePrincipal"
-    pim_sp = [a for a in ci["remediation_actions"] if a.get("title") == "Make it eligible"]
-    assert pim_sp, ci["remediation_actions"]
-    assert pim_sp[0]["action_type"] == "manual_review_required"
-    assert "parameters" not in pim_sp[0] and "validation" not in pim_sp[0]
-    assert pim_sp[0]["description"] == js.NO_PIM_DESCRIPTION
+        assert "remediation_actions" not in principal, f"CR-18 K2: {principal['name']} has remediation_actions"
 
 
 def test_pin_failed_principal_and_others_unchanged() -> None:
@@ -219,7 +195,7 @@ def test_pin_full_ai_block_lines() -> None:
     owner, ci, contributor = payloads
 
     total_in = sum(_input_tokens(p) for p in payloads)
-    cost = total_in / 1_000_000 * 1.5 + 3 * 900 / 1_000_000 * 4.0
+    cost = total_in / 1_000_000 * 1.5 + 3 * _OUT / 1_000_000 * 4.0
     url = fake.base_url
 
     selection = [
@@ -243,7 +219,7 @@ def test_pin_full_ai_block_lines() -> None:
         "",
         "Estimated size per selected principal:",
     ] + [
-        f"  - {p['principal_name']}: ~{_input_tokens(p)} input tok + ~900 output tok"
+        f"  - {p['principal_name']}: ~{_input_tokens(p)} input tok + ~{_OUT} output tok"
         for p in payloads
     ] + [
         "",
@@ -253,11 +229,9 @@ def test_pin_full_ai_block_lines() -> None:
         _RULE,
         "[1/3] Enriching demo-owner ...",
     ] + _summary_lines(owner) + [
-        "  -> Generated 3 structured remediation action(s).",
         "",
         "[2/3] Enriching demo-ci-pipeline ...",
     ] + _summary_lines(ci) + [
-        "  -> Generated 3 structured remediation action(s).",
         "",
         "[3/3] Enriching demo-contributor ...",
         f"  Error enriching demo-contributor: {url}/chat/completions gave the answer HTTP 500. "
@@ -289,7 +263,7 @@ def _consent_screen_lines(run, endpoint_line: str, note: bool, cost_line: str, i
         expected.append("  Note: principal names, role names, and scope paths will be sent to this endpoint.")
     expected += ["", "Estimated size per selected principal:"]
     expected += [
-        f"  - {p['principal_name']}: ~{_input_tokens(p)} input tok + ~900 output tok" for p in payloads
+        f"  - {p['principal_name']}: ~{_input_tokens(p)} input tok + ~{_OUT} output tok" for p in payloads
     ]
     expected += ["", cost_line, "Proceed with AI enrichment? [y/N]: AI enrichment cancelled."]
     block = js.ai_block(run.stdout)
@@ -325,7 +299,7 @@ def test_pin_remote_endpoint_lines_and_n_sends_nothing() -> None:
     names = js.sub_names(report)
     # Selection 1,3 is demo-owner and demo-contributor (CR-17 A3, J11).
     total_in = sum(_input_tokens(js.expected_payload(by_id[i], names)) for i in (js.DEMO_OWNER_ID, js.DEMO_CONTRIBUTOR_ID))
-    cost = total_in / 1_000_000 * 1.5 + 2 * 900 / 1_000_000 * 4.0
+    cost = total_in / 1_000_000 * 1.5 + 2 * _OUT / 1_000_000 * 4.0
     _consent_screen_lines(
         run,
         f"  {js.FAKE_MODEL_NAME} via {url} (remote)",
@@ -378,7 +352,6 @@ _SUBS_PROMPT = "Select subscriptions to analyze (comma-separated numbers, or 0 f
 _AI_PROMPT = "\n> "
 _CONSENT_PROMPT = "Proceed with AI enrichment? [y/N]: "
 _PDF_PROMPT = "Export report as PDF? [y/N]: "
-_REM_PROMPT = "Run remediation engine? [y/N]: "
 
 
 def _in_order(text: str, needles: list[str]) -> None:
@@ -391,8 +364,9 @@ def _in_order(text: str, needles: list[str]) -> None:
 
 def test_pin_prompt_order_full_step() -> None:
     run, fake = _full_run()
-    _in_order(run.stdout, [_SUBS_PROMPT, "Report saved to", _AI_PROMPT, _CONSENT_PROMPT, _PDF_PROMPT, _REM_PROMPT])
-    for prompt in (_SUBS_PROMPT, _CONSENT_PROMPT, _PDF_PROMPT, _REM_PROMPT):
+    # CR-18 K3 removed the remediation question after the PDF question.
+    _in_order(run.stdout, [_SUBS_PROMPT, "Report saved to", _AI_PROMPT, _CONSENT_PROMPT, _PDF_PROMPT])
+    for prompt in (_SUBS_PROMPT, _CONSENT_PROMPT, _PDF_PROMPT):
         assert run.stdout.count(prompt) == 1, f"{prompt!r} shows {run.stdout.count(prompt)} times"
 
 
@@ -402,7 +376,7 @@ def test_pin_skip_prints_skipped_and_sends_nothing() -> None:
         run = js.run_demo(js.SUBS_ALL + "S\nN\nN\n", llm_config=fake.llm_config())
     _assert_clean(run, fake)
     assert fake.requests == []
-    _in_order(run.stdout, [_SUBS_PROMPT, _AI_PROMPT, "AI enrichment skipped.", _PDF_PROMPT, _REM_PROMPT])
+    _in_order(run.stdout, [_SUBS_PROMPT, _AI_PROMPT, "AI enrichment skipped.", _PDF_PROMPT])
     assert _CONSENT_PROMPT not in run.stdout
 
 

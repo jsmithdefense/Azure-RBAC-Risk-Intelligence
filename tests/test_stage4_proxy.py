@@ -747,8 +747,8 @@ def _child_proxy_env(proxy: _Server) -> dict[str, str]:
 
 def test_w6_cli_ai_step_uses_no_proxy_for_a_local_endpoint() -> None:
     # The input selects all subscriptions and the first principal. It says
-    # yes to the AI step with the loopback endpoint, and no to the PDF and to
-    # the remediation.
+    # yes to the AI step with the loopback endpoint, and no to the PDF. The
+    # last N was for the remediation question (removed in CR-18).
     stdin = js.SUBS_ALL + "1\ny\nN\nN\n"
     with js.FakeModel() as fake, _fake_proxy() as proxy:
         run = sb.run_demo(stdin, llm_config=fake.llm_config(), extra_env=_child_proxy_env(proxy))

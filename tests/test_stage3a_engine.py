@@ -24,8 +24,9 @@ How the judge reads the contract:
   token estimate (pinned in test_stage3a_pin.py).
 - enrichment_plan: the result has exactly the six keys of the contract.
   input_tokens and output_tokens are today's values (the CLI prints them, and
-  section P pins the printed lines): input = len(SYSTEM_PROMPT)//4 +
-  len(compact ASCII payload JSON)//4, output = 900. estimated_cost_usd is the
+  section P pins the printed lines): input = len(INSIGHT_PROMPT)//4 +
+  len(compact ASCII payload JSON)//4, output = OUTPUT_TOKENS_PER_INSIGHT
+  (CR-18 K1 removed SYSTEM_PROMPT and the full mode). estimated_cost_usd is the
   price of the totals. With principal_ids given, the plan has exactly those
   principals.
 - enrich_report: the result has exactly the three keys. report_path can be a
@@ -35,7 +36,8 @@ How the judge reads the contract:
   arri.engine, uses enrichment_plan and enrich_principal, and does not call
   complete_json itself.
 - enrich_principal (lead ruling 2026-12-14): it returns a tuple
-  (str, list). The user message is the payload as json.dumps with
+  (str, list). CR-18 K1: the list is empty, or the function gives only the
+  str. The user message is the payload as json.dumps with
   ensure_ascii=True and indent=2, because the CLI uses it and section P pins
   that text. "the only place that calls complete_json": no other function in
   any module of the arri package calls complete_json. "enrich_report ...
@@ -65,7 +67,7 @@ _spec = importlib.util.spec_from_file_location("_arri_judge_support_3a_engine", 
 js = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(js)
 
-from arri.ai_enrichment import SYSTEM_PROMPT  # noqa: E402
+from arri.engine import INSIGHT_PROMPT, OUTPUT_TOKENS_PER_INSIGHT  # noqa: E402
 from arri.llm_client import LLMConfig, LLMError  # noqa: E402
 
 _PLAN_KEYS = {"endpoint", "model", "is_local", "data_leaves_machine", "principals", "estimated_cost_usd"}
@@ -103,7 +105,7 @@ def _fake_cfg(fake, pricing: bool = False) -> LLMConfig:
 
 
 def _input_tokens(payload: dict) -> int:
-    return max(1, len(SYSTEM_PROMPT) // 4) + max(1, len(json.dumps(payload, ensure_ascii=True)) // 4)
+    return max(1, len(INSIGHT_PROMPT) // 4) + max(1, len(json.dumps(payload, ensure_ascii=True)) // 4)
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +303,7 @@ def test_enrichment_plan_all_principals_local(iso) -> None:
     expected = []
     for p in report["principals"]:
         payload = js.expected_payload(p, names)
-        expected.append({"id": p["id"], "name": p["name"], "input_tokens": _input_tokens(payload), "output_tokens": 900})
+        expected.append({"id": p["id"], "name": p["name"], "input_tokens": _input_tokens(payload), "output_tokens": OUTPUT_TOKENS_PER_INSIGHT})
     assert plan["principals"] == expected, f"plan principals: {plan['principals']}"
 
     total_in = sum(e["input_tokens"] for e in expected)
@@ -353,7 +355,7 @@ def test_enrichment_plan_unknown_id(iso, ids) -> None:
 
 
 @pytest.mark.parametrize("pid", [js.DEMO_OWNER_ID, js.DEMO_CI_ID])
-def test_enrich_principal_one_call_and_sanitized(iso, pid) -> None:
+def test_enrich_principal_one_call_insight_text(iso, pid) -> None:
     engine = _engine()
     path, report = _report(iso)
     before_file = path.read_bytes()
@@ -365,19 +367,22 @@ def test_enrich_principal_one_call_and_sanitized(iso, pid) -> None:
         result = engine.enrich_principal(principal, names, _fake_cfg(fake))
         requests = list(fake.requests)
 
-    assert isinstance(result, tuple) and len(result) == 2, f"enrich_principal returned {type(result).__name__}"
-    summary, actions = result
+    # CR-18 K1: the function ignores the action keys of the model reply.
+    if isinstance(result, tuple):
+        assert len(result) == 2 and result[1] == [], f"enrich_principal returned {result!r}"
+        summary = result[0]
+    else:
+        summary = result
     payload = js.expected_payload(principal, names)
-    assert isinstance(summary, str) and isinstance(actions, list)
+    assert isinstance(summary, str)
     assert summary == js.expected_summary_text(payload), summary
-    assert actions == js.expected_actions(payload), actions
 
     assert len(requests) == 1, f"{len(requests)} model calls for one principal"
     body = requests[0]["body"]
     assert body["messages"] == [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": INSIGHT_PROMPT},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=True, indent=2)},
-    ], "the messages are not [SYSTEM_PROMPT, indented ASCII payload JSON]"
+    ], "the messages are not [INSIGHT_PROMPT, indented ASCII payload JSON]"
     assert body["model"] == js.FAKE_MODEL_NAME and body["max_tokens"] == 777
 
     assert principal == before, "enrich_principal changed its input"
@@ -482,7 +487,7 @@ def test_enrich_report_selected_principals(iso) -> None:
     by_id = {p["id"]: p for p in report["principals"]}
     for r in requests:
         messages = r["body"]["messages"]
-        assert messages[0] == {"role": "system", "content": SYSTEM_PROMPT}, "the system prompt is not SYSTEM_PROMPT"
+        assert messages[0] == {"role": "system", "content": INSIGHT_PROMPT}, "the system prompt is not INSIGHT_PROMPT"
         assert len(messages) == 2 and messages[1]["role"] == "user"
         pid = r["payload"]["principal_id"]
         assert r["payload"] == js.expected_payload(by_id[pid], names), f"payload for {pid}"
@@ -494,14 +499,14 @@ def test_enrich_report_selected_principals(iso) -> None:
         text = js.expected_summary_text(payload)
         assert result["summaries"].get(pid) == text, f"summaries[{pid}]: {result['summaries'].get(pid)!r}"
         assert after_by_id[pid].get("capability_summary") == text
-        assert after_by_id[pid].get("remediation_actions") == js.expected_actions(payload)
+        assert "remediation_actions" not in after_by_id[pid], "CR-18 K2: the record has remediation_actions"
     assert set(result["summaries"]) == {js.DEMO_OWNER_ID, js.DEMO_CI_ID}
 
     for pid, principal in by_id.items():
         if pid in (js.DEMO_OWNER_ID, js.DEMO_CI_ID):
             # CR-13 Z4e: enrich_report also stores the model name as ai_model.
             assert after_by_id[pid].get("ai_model") == js.FAKE_MODEL_NAME, f"ai_model of {principal['name']}"
-            changed = ("capability_summary", "remediation_actions", "ai_model")
+            changed = ("capability_summary", "ai_model")
             rest = {k: v for k, v in after_by_id[pid].items() if k not in changed}
             assert rest == principal, f"enrich_report changed other fields of {principal['name']}"
         else:

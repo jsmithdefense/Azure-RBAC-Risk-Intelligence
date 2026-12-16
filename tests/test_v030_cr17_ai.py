@@ -11,10 +11,10 @@ How the judge reads the contract (judge choices, for the builder):
   assignment of the payload has the R4 facts. The payload can keep its old
   names for two of them: "role_name" for role and "classification_bucket"
   for classification.
-- E1: SYSTEM_PROMPT and INSIGHT_PROMPT do not have the word "severity" or
-  "score". The AI priority and effort fields of SYSTEM_PROMPT stay (X4
-  exception).
-- E1: the MCP remediation_plan prompt has the payload of each principal.
+- E1: INSIGHT_PROMPT does not have the word "severity" or "score". CR-18 K1
+  removed SYSTEM_PROMPT and the full mode.
+- E1: the MCP access_insight prompt (CR-18 K6 replaced remediation_plan) has
+  the payload of each principal.
   Its text has no "severity" and no "cumulative_score".
 - E2: enrichment_plan gives the same keys as before.
 """
@@ -94,17 +94,13 @@ def test_e1_payload_has_the_access_facts(demo) -> None:
             assert item.get("direct_user") is source["direct_user"]
 
 
-@pytest.mark.parametrize("name", ["SYSTEM_PROMPT", "INSIGHT_PROMPT"])
+@pytest.mark.parametrize("name", ["INSIGHT_PROMPT"])
 def test_e1_prompts_do_not_ask_for_a_severity(name) -> None:
     text = getattr(engine, name)
     assert not re.search(r"severity|score", text, re.I), f"E1: {name} names a severity or a score"
 
 
-def test_e1_system_prompt_keeps_the_priority_and_effort_fields() -> None:
-    assert '"priority"' in engine.SYSTEM_PROMPT and '"effort"' in engine.SYSTEM_PROMPT
-
-
-def test_e1_remediation_plan_prompt(demo) -> None:
+def test_e1_access_insight_prompt(demo) -> None:
     from fastmcp import Client
 
     from arri import mcp_server
@@ -113,11 +109,11 @@ def test_e1_remediation_plan_prompt(demo) -> None:
 
     async def go():
         async with Client(mcp_server.mcp) as client:
-            return await client.get_prompt("remediation_plan", {"report_id": report_id})
+            return await client.get_prompt("access_insight", {"report_id": report_id})
 
     result = asyncio.run(go())
     text = "\n".join(getattr(m.content, "text", "") for m in result.messages)
-    assert not re.search(r"severity|cumulative_score|\"score\"", text, re.I), "E1: the remediation_plan prompt has a severity or a score"
+    assert not re.search(r"severity|cumulative_score|\"score\"", text, re.I), "E1: the access_insight prompt has a severity or a score"
     for p in demo.report["principals"]:
         assert json.dumps(p["access_summary"]) in text or p["access_summary"] in text, f"E1: the prompt has not the access of {p['name']!r}"
     assert '"rank"' in text and '"access_tier"' in text and '"resolution"' in text
@@ -128,8 +124,9 @@ def test_e2_enrichment_plan_shape(demo) -> None:
 
     cfg = LLMConfig(base_url="http://127.0.0.1:9/v1", model="judge-model")
     ids = [p["id"] for p in demo.report["principals"][:2]]
-    for mode in ("full", "insight"):
-        plan = engine.enrichment_plan(demo.report, ids, cfg, mode=mode)
+    # CR-18 K1: one mode only. The call gives no mode.
+    for _ in range(1):
+        plan = engine.enrichment_plan(demo.report, ids, cfg)
         assert set(plan) == {"endpoint", "model", "is_local", "data_leaves_machine", "principals", "estimated_cost_usd"}, sorted(plan)
         assert [p["id"] for p in plan["principals"]] == ids
         for item in plan["principals"]:

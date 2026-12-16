@@ -1190,8 +1190,8 @@ def run_cli(env: Env, capsys, argv: list[str], stdin: str = "", module: str | No
     return CliRun(code, out, err + extra_err, exc)
 
 
-# Answers for a scan with no model: subscriptions 0 (all), PDF N,
-# remediation N.
+# Answers for a scan with no model: subscriptions 0 (all), PDF N. The last
+# N was for the remediation question (removed in CR-18).
 SCAN_INPUT = "0\nN\nN\n"
 
 

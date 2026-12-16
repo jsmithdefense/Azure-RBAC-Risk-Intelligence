@@ -28,8 +28,8 @@ How the judge reads the contract
 
 Section D (rulings on the independent review)
 - D1 and D8 "a full scan": exit code 0, the line "Report saved to", one
-  report file in the temporary reports folder, and the questions for the
-  PDF and for the remediation engine.
+  report file in the temporary reports folder, and the question for the
+  PDF. CR-18 K3 removed the question for the remediation engine.
 - D2 "shows no part of the endpoint": the error text has none of the words
   that only the test endpoint has. An example URL in the text is permitted.
 - D3 "the note and the AI step agree": the text after "unavailable:" is the
@@ -186,7 +186,7 @@ class _Session:
             kind, answer = "select", self.answers["select"]
         elif "Proceed with AI enrichment" in prompt:
             kind, answer = "proceed", self.answers["proceed"]
-        elif "Export report as PDF" in prompt or "Run remediation engine" in prompt:
+        elif "Export report as PDF" in prompt:
             kind, answer = "after_the_ai_step", "N"
         else:
             raise AssertionError(f"judge: the test does not know this question: {prompt!r}")
@@ -474,7 +474,7 @@ def test_a4_no_question_when_the_configuration_is_not_usable(demo_env, capsys, c
 
     _assert_scan_ok(run)
     assert (line or NO_MODEL_LINE) in run.out, f"the AI step did not print {(line or NO_MODEL_LINE)!r}\n" + run.detail()
-    assert session.asked == ["subscriptions", "after_the_ai_step", "after_the_ai_step"], (
+    assert session.asked == ["subscriptions", "after_the_ai_step"], (
         f"the AI step asked a question, but the configuration is not usable: {session.prompts}"
     )
     assert _SELECTION_SCREEN not in run.out and _ENDPOINT_SCREEN not in run.out, run.detail()
@@ -508,12 +508,12 @@ def test_a4_key_question_for_a_remote_endpoint_with_no_key(demo_env, capsys, ans
     assert "key" in session.asked, f"the AI step did not ask {_KEY_QUESTION!r}: {session.prompts}\n" + run.detail()
     _assert_key_line(session, run)
     if goes_on:
-        assert session.asked == ["subscriptions", "key", "select", "proceed", "after_the_ai_step", "after_the_ai_step"], (
+        assert session.asked == ["subscriptions", "key", "select", "proceed", "after_the_ai_step"], (
             session.prompts
         )
         assert _ENDPOINT_SCREEN in run.out, run.detail()
     else:
-        assert session.asked == ["subscriptions", "key", "after_the_ai_step", "after_the_ai_step"], session.prompts
+        assert session.asked == ["subscriptions", "key", "after_the_ai_step"], session.prompts
         assert _SKIPPED in run.out, f"the AI step did not print {_SKIPPED!r}\n" + run.detail()
         assert _SELECTION_SCREEN not in run.out and _ENDPOINT_SCREEN not in run.out, run.detail()
     assert env.http_hosts == [], f"the AI step sent a request: {env.http_hosts}"
@@ -535,7 +535,7 @@ def test_a4_no_key_question_with_a_local_endpoint_or_with_a_key(demo_env, capsys
     run = _scan(env, capsys)
 
     _assert_scan_ok(run)
-    assert session.asked == ["subscriptions", "select", "after_the_ai_step", "after_the_ai_step"], session.prompts
+    assert session.asked == ["subscriptions", "select", "after_the_ai_step"], session.prompts
     assert _KEY_QUESTION not in run.text
     assert "LLM_API_KEY is not set" not in run.text, run.detail()
     assert _SKIPPED in run.out, run.detail()
@@ -698,8 +698,8 @@ def _assert_full_scan_without_ai(env, session, run) -> str:
     assert len(reports) == 1, f"expected one report file, found {[path.name for path in reports]}"
     lines = [line for line in run.out.splitlines() if _UNAVAILABLE in line]
     assert len(lines) == 1, f"expected one stdout line with {_UNAVAILABLE!r}, found {lines}\n" + run.detail()
-    assert session.asked == ["subscriptions", "after_the_ai_step", "after_the_ai_step"], (
-        f"expected only the questions for the subscriptions, the PDF and the remediation engine: {session.prompts}"
+    assert session.asked == ["subscriptions", "after_the_ai_step"], (
+        f"expected only the questions for the subscriptions and the PDF: {session.prompts}"
     )
     assert _SELECTION_SCREEN not in run.out and _ENDPOINT_SCREEN not in run.out, run.detail()
     assert env.http_hosts == [], env.http_hosts
@@ -930,7 +930,7 @@ def test_d6_note_and_key_line_show_the_endpoint_with_no_query_part(demo_env, cap
         assert piece not in notes[0], f"the note shows {piece!r}: {notes[0]}"
     for piece in (_QUERY_SECRET, "api_key", "zqfragment"):
         assert piece not in run.text, f"the output shows the part {piece!r} of the endpoint\n" + run.detail()
-    assert session.asked == ["subscriptions", "key", "after_the_ai_step", "after_the_ai_step"], session.prompts
+    assert session.asked == ["subscriptions", "key", "after_the_ai_step"], session.prompts
 
 
 # -- D7: IPv4-mapped IPv6 addresses ----------------------------------------------

@@ -7,9 +7,9 @@ The helpers do these things:
   arri.llm_client reads. It records each request. It never records the value
   of an Authorization header.
 - model_reply(): the fixed answer of the fake model for one principal payload.
-  The answer has bad parts on purpose, so the tests see the sanitizer work.
-- expected_summary_text() and expected_actions(): the report values that
-  today's code (main at eea85961) makes from model_reply().
+  The answer has action keys, which ARRI ignores (CR-18 K1).
+- expected_summary_text(): the report text (insight layout, CR-18 K2) that
+  ARRI makes from model_reply().
 - expected_payload(): today's payload for one report principal, made again
   from the report JSON with the rules of ai_enrichment._build_principal_payload.
 - run_demo(): runs `arri --demo` in a subprocess with the stage 2 guard. The
@@ -77,20 +77,10 @@ BIN = Path(sys.executable).parent
 
 REPORT_ID_RE = re.compile(r"^rbac_risk_[0-9]{8}_[0-9]{6}(_[0-9]+)?$")
 
-# Subscriptions: 0 (all). Then the AI selection, the consent, PDF, remediation.
+# Subscriptions: 0 (all). Then the AI selection, the consent and PDF.
 SUBS_ALL = "0\n"
 
 FAKE_MODEL_NAME = "judge-model"
-
-# Today's PIM texts (src/arri/ai_enrichment.py at eea85961). The pin copies
-# them as literals, so a change of the text fails the pin.
-PIM_LICENSE = "Microsoft Entra ID P2 or Microsoft Entra ID Governance license"
-NO_PIM_DESCRIPTION = (
-    "PIM eligible assignments cannot be created for service principals or managed "
-    "identities, because they cannot do the activation steps. Remove the "
-    "assignment, or give a narrower role or a narrower scope. Source: "
-    "https://learn.microsoft.com/azure/role-based-access-control/pim-integration"
-)
 
 # The hygiene test (tests/test_fixture_hygiene.py) fails on the text
 # "/subscriptions/" followed by a GUID in tests/fixtures. Thus the golden
@@ -142,8 +132,9 @@ DEMO_OWNER_PAYLOAD = {
     ],
 }
 
-# The sha256 of today's SYSTEM_PROMPT (src/arri/ai_enrichment.py at eea85961).
-SYSTEM_PROMPT_SHA256 = "8b76f8a80e3a0b123c53795a79ea69159a1791e5c4fdff52c974045d063ede2a"
+# The sha256 of engine.INSIGHT_PROMPT at 23927715. CR-18 K1 keeps the text.
+# CR-18 K1 removed SYSTEM_PROMPT.
+INSIGHT_PROMPT_SHA256 = "2d20e0b2ea9d7fb160191eae396b37880020366dca0da577c600c7faac858231"
 
 # The demo-ci-pipeline principal is a ServicePrincipal. The pin uses it to see
 # the sanitizer change a PIM action by principal_type.
@@ -208,13 +199,9 @@ def model_reply(payload: dict) -> dict:
     """
     Give the fixed model answer for one principal payload.
 
-    The answer has these bad parts on purpose:
-    - a capability bullet that is only spaces;
-    - a recommended action with an unknown priority, one with no title, and
-      one that is not a dict;
-    - a remediation action that is not a dict (the sanitizer drops it);
-    - a convert_to_pim_eligible action (the sanitizer changes it by
-      principal_type).
+    The answer has a capability bullet that is only spaces, on purpose. It
+    also has the action keys recommended_actions and remediation_actions.
+    CR-18 K1: ARRI ignores them, and no ARRI output shows them.
     """
     first = payload["assignments"][0]
     # v0.3.0 (CR-17 E1): the payload can use the report key names (R3, R4).
@@ -284,7 +271,13 @@ def model_reply(payload: dict) -> dict:
 
 
 def expected_summary_text(payload: dict) -> str:
-    """Give the capability_summary text that today's code makes from model_reply()."""
+    """
+    Give the capability_summary text that ARRI makes from model_reply().
+
+    CR-18 K1, K2: the text is in the insight layout. ARRI ignores the action
+    keys of the reply. model_reply() has no if_compromised, thus the text has
+    the fixed line of CR-15 I3.
+    """
     first = payload["assignments"][0]
     lines = [
         "Capability Summary:",
@@ -292,58 +285,10 @@ def expected_summary_text(payload: dict) -> str:
         "",
         "- Second judge sentence.",
         "",
-        "Recommended Actions:",
-        "",
-        "1. [CRITICAL | Effort: Low] Remove the critical item",
-        "",
-        "   Why",
-        "",
-        "   Critical why.",
-        "",
-        "   Steps",
-        "",
-        "     1. Step one",
-        "     2. Step two",
-        "",
-        "   Validation",
-        "",
-        "   Check critical.",
-        "",
-        "2. [MEDIUM | Effort: Medium] Unknown priority item",
-        "",
-        "3. [LOW | Effort: High] Review the low item",
-        "",
-        "   Why",
-        "",
-        "   Low why.",
-        "",
-        "   Steps",
-        "",
-        "     1. Only one step",
-        "",
-        "   Validation",
-        "",
-        "   Check low.",
+        "If Compromised:",
+        "- No if-compromised analysis was returned.",
     ]
     return "\n".join(lines)
-
-
-def expected_actions(payload: dict) -> list[dict]:
-    """Give the remediation_actions that today's sanitizer keeps from model_reply()."""
-    reply = model_reply(payload)["remediation_actions"]
-    remove, pim, manual = reply[1], reply[2], reply[3]
-    if payload["principal_type"] in ("ServicePrincipal", "ManagedIdentity"):
-        changed = {
-            "priority": pim["priority"],
-            "effort": pim["effort"],
-            "title": pim["title"],
-            "action_type": "manual_review_required",
-            "description": NO_PIM_DESCRIPTION,
-        }
-    else:
-        changed = dict(pim)
-        changed["requires"] = PIM_LICENSE
-    return [remove, changed, manual]
 
 
 class FakeModel:
@@ -711,8 +656,9 @@ import shutil  # noqa: E402
 import zlib  # noqa: E402
 from functools import lru_cache  # noqa: E402
 
-# The answers for a demo run with no model: subscriptions 0, PDF N,
-# remediation N. With no model the CLI asks no AI question.
+# The answers for a demo run with no model: subscriptions 0, PDF N. The
+# second N was for the remediation question (removed in CR-18). With no model
+# the CLI asks no AI question.
 NO_MODEL_INPUT = SUBS_ALL + "N\nN\n"
 NO_MODEL_CONFIG = {"model": "none", "max_tokens": 10}
 

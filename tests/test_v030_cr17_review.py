@@ -12,7 +12,8 @@ How the judge reads the rulings (judge choices, for the builder):
 - J18: the seam of the model is engine.complete_json_with_usage(cfg,
   system_prompt, payload_text). No payload text holds the tenant ID. The
   payload of a principal at the tenant root group holds "<tenant-id>". The
-  MCP prompt remediation_plan follows the same rule. The CLI AI output and
+  MCP prompt access_insight (CR-18 K6 replaced remediation_plan) follows the
+  same rule. The CLI AI output and
   the PDF Section 5 (also the principal names in it) hold no tenant ID.
 - J19: the report item has remove_command "". The CLI and the PDF show the
   J19 text, and no "az role assignment delete" line for that orphan.
@@ -27,7 +28,7 @@ How the judge reads the rulings (judge choices, for the builder):
 - J23: with no tenant ID (the credential has tenant_id None), a management
   group whose name is a GUID shows "<tenant-id>" in the CLI, the PDF and the
   GUI. A management group with an other name shows its name.
-- J25: the MCP prompt remediation_plan and the tool azure_rbac_enrich (dry
+- J25: the MCP prompt access_insight and the tool azure_rbac_enrich (dry
   run and real run) refuse an old report with the R6 text, and make no
   model call.
 - J26: GuiApi.open_source("owner_count") opens the L6 source. A button of the
@@ -229,7 +230,7 @@ def root_report(monkeypatch, tmp_path):
 
 def test_j18_mcp_prompt_is_masked(root_report) -> None:
     rid = root_report.report_path.stem
-    res = _mcp(lambda c: c.get_prompt("remediation_plan", {"report_id": rid}))
+    res = _mcp(lambda c: c.get_prompt("access_insight", {"report_id": rid}))
     text = _prompt_text(res)
     assert "judge-root-owner" in text, "judge: the prompt has not the principal"
     assert not _TENANT_RE.search(text), "J18: the MCP prompt holds the tenant ID"
@@ -504,7 +505,7 @@ def test_j23_gui_masks_a_guid_group_name(ctx) -> None:
 
 
 # ===========================================================================
-# J25. MCP: remediation_plan and azure_rbac_enrich refuse an old report
+# J25. MCP: access_insight and azure_rbac_enrich refuse an old report
 # ===========================================================================
 
 _OLD_ID = "rbac_risk_20261201_100000"
@@ -522,13 +523,13 @@ def old_report(monkeypatch, tmp_path):
 def test_j25_prompt_refuses_an_old_report(old_report) -> None:
     async def go(c):
         try:
-            res = await c.get_prompt("remediation_plan", {"report_id": _OLD_ID})
+            res = await c.get_prompt("access_insight", {"report_id": _OLD_ID})
         except Exception as exc:  # noqa: BLE001  (the client raises on a prompt error)
             return str(exc)
         return "NO ERROR: " + _prompt_text(res)
 
     text = _mcp(go)
-    assert not text.startswith("NO ERROR"), "J25: remediation_plan made a prompt from an old report"
+    assert not text.startswith("NO ERROR"), "J25: access_insight made a prompt from an old report"
     assert js.OLD_REPORT_TEXT in text, f"J25: the error is {text[:300]!r}"
 
 

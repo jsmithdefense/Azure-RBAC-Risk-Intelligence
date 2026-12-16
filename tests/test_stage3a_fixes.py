@@ -197,7 +197,7 @@ def test_f1_prompt_works_in_default_install(iso) -> None:
     iso.mp.delenv("ARRI_LLM_CONFIG", raising=False)
     http = _NoHttp(iso.mp)
     text = mt._prompt_text(mt._prompt({"report_id": path.stem}))
-    assert mt.SYSTEM_PROMPT in text
+    assert mt.INSIGHT_PROMPT in text
     assert http.calls == []
 
 

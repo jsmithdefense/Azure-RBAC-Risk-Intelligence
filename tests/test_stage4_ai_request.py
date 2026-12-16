@@ -477,8 +477,8 @@ def iso(monkeypatch, tmp_path):
 
 def test_t1f_cli_ai_step_follows_no_redirect() -> None:
     # The input selects all subscriptions and the first principal. It says
-    # yes to the AI step with the loopback endpoint, and no to the PDF and to
-    # the remediation.
+    # yes to the AI step with the loopback endpoint, and no to the PDF. The
+    # last N was for the remediation question (removed in CR-18).
     stdin = js.SUBS_ALL + "1\ny\nN\nN\n"
     with _new_address_server() as target, _Server() as first:
         _redirect(first, 302, _location("query", target.port))

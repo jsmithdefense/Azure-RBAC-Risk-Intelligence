@@ -1802,7 +1802,8 @@ def test_z3e_explain_plan_matches_engine_plan(ex, monkeypatch, url) -> None:
     assert calls, "explain_plan() does not use engine.enrichment_plan"
     cfg = _expected_cfg()
     # CR-15 (I4): the GUI plan is the plan of the insight mode.
-    want = real_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], cfg, mode="insight")
+    # CR-18 K1: one mode only. The call gives no mode.
+    want = real_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], cfg)
     assert result["endpoint"] == cfg.describe_endpoint() == want["endpoint"], result["endpoint"]
     assert result["is_local"] is want["is_local"], result
     assert result["data_leaves_machine"] is want["data_leaves_machine"], result
@@ -1822,7 +1823,7 @@ def test_z3e_estimated_cost_with_a_price(ex) -> None:
     result = api.explain_plan(DEMO_OWNER)
     _assert_ok(result, "explain_plan()")
     # CR-15 (I4): the GUI plan is the plan of the insight mode.
-    want = engine.enrichment_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], _expected_cfg(), mode="insight")
+    want = engine.enrichment_plan(engine.load_report(ex.report_path()), [DEMO_OWNER], _expected_cfg())
     assert isinstance(result["estimated_cost_usd"], float), result
     assert math.isclose(result["estimated_cost_usd"], want["estimated_cost_usd"]), (result, want)
 
@@ -2248,7 +2249,7 @@ def test_z4c_result_is_saved_in_the_report_file(ex) -> None:
         assert f"- {bullet}" in summary, f"the summary is not in the report: {summary!r}"
     assert "If Compromised:\n" in summary and "- No if-compromised analysis was returned." in summary, summary
     assert "Recommended Actions:" not in summary, "the GUI saved the recommended actions"
-    assert owner.get("remediation_actions") == [], "the GUI saved remediation actions (CR-15 I3)"
+    assert "remediation_actions" not in owner, "the GUI saved remediation actions (CR-18 K2)"
     assert owner.get("ai_model") == MODEL, f"ai_model: {owner.get('ai_model')!r}"
     others = [p for p in report["principals"] if p["id"] != DEMO_OWNER]
     assert all(not p.get("capability_summary") for p in others), "explain changed other principals"
@@ -2282,21 +2283,6 @@ def test_z4d_principal_ai_is_null_before_and_set_after(ex) -> None:
     assert after["ai"]["summary"] == owner["capability_summary"], "ai.summary is not the saved summary"
     assert after["ai"]["model"] == MODEL
     assert api.principal(DEMO_STACKER).get("ai") is None, "a principal that was not explained has ai"
-
-
-def test_z4d_ai_actions_are_sanitized_for_a_service_principal(ex) -> None:
-    # CR-15 (I4, I7): the GUI gives no actions. The CLI and MCP mode of the
-    # engine still sanitize the actions of a service principal.
-    report = _demo_report(ex)
-    cfg = llm_client.LLMConfig(base_url=LOCAL_URL, model=MODEL)
-    out = engine.enrich_report(report, [DEMO_CI], cfg)
-    assert out["enriched"] == [DEMO_CI], out
-    entry = next(p for p in engine.load_report(report)["principals"] if p["id"] == DEMO_CI)
-    actions = entry["remediation_actions"]
-    kinds = [a.get("action_type") for a in actions]
-    assert "convert_to_pim_eligible" not in kinds, f"a service principal got PIM advice: {kinds}"
-    assert "manual_review_required" in kinds, kinds
-    assert not any(isinstance(a, str) for a in actions), "a non-dict action is kept"
 
 
 def test_z4d_results_have_explained_flags(ex) -> None:

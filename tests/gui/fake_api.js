@@ -719,8 +719,8 @@
     return /[\u0000-\u001f\u007f]/.test(text);
   }
 
-  // The insight of CR-15 (I3, I4): the text layout of the report, with no
-  // recommended actions and no remediation actions.
+  // The insight of CR-15 (I3, I4): the text layout of the report. It has
+  // the two insight parts only, and no action.
   function fakeAi(p) {
     var a = p.assignments[0];
     var extra = htmlText ? " <img src=x onerror=alert(1)><b>bold</b>" : "";

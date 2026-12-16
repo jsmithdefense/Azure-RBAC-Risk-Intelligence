@@ -45,7 +45,7 @@ How the judge reads the contract:
   not in the text.
 - U: the server has exactly five tools: the three of stage 2,
   azure_rbac_enrich and azure_rbac_export_pdf. It has exactly one prompt,
-  remediation_plan. The input schemas of azure_rbac_most_access (the
+  access_insight (CR-18 K6 replaced remediation_plan). The input schemas of azure_rbac_most_access (the
   renamed azure_rbac_get_high_risk, v0.3.0 CR-17 M1) and
   azure_rbac_explain_role equal today's (literals below). These two tools
   write no report file.
@@ -76,14 +76,14 @@ _spec = importlib.util.spec_from_file_location("_arri_judge_support_3a_mcp", _SU
 js = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(js)
 
-from arri.ai_enrichment import SYSTEM_PROMPT  # noqa: E402
+from arri.engine import INSIGHT_PROMPT  # noqa: E402
 
 _ANALYZE = "azure_rbac_analyze"
 _ENRICH = "azure_rbac_enrich"
 _EXPORT = "azure_rbac_export_pdf"
 _HIGH = "azure_rbac_most_access"
 _EXPLAIN = "azure_rbac_explain_role"
-_PROMPT = "remediation_plan"
+_PROMPT = "access_insight"
 _TOOLS = {_ANALYZE, _ENRICH, _EXPORT, _HIGH, _EXPLAIN}
 _UNKNOWN_ID = "00000000-0000-0000-0000-0000000000ff"
 
@@ -458,7 +458,7 @@ def test_m2_enrich_run(iso) -> None:
         payload = js.expected_payload(by_id[pid], names)
         assert data["summaries"][pid] == js.expected_summary_text(payload)
         assert after[pid]["capability_summary"] == js.expected_summary_text(payload)
-        assert after[pid]["remediation_actions"] == js.expected_actions(payload)
+        assert "remediation_actions" not in after[pid], "CR-18 K2: the record has remediation_actions"
 
 
 def test_m2_enrich_run_error_per_principal(iso) -> None:
@@ -738,7 +738,7 @@ def test_m3_generate_pdf_reads_only_report_json() -> None:
 
 
 # ---------------------------------------------------------------------------
-# M4: remediation_plan prompt
+# M4: the prompt access_insight (CR-18 K6 replaced remediation_plan)
 # ---------------------------------------------------------------------------
 
 
@@ -784,7 +784,7 @@ def test_m4_prompt_all_principals(iso) -> None:
         assert fake.requests == [], "the prompt called the model"
     assert js.snapshot(iso.reports) == before, "the prompt wrote or changed a file"
     text = _prompt_text(result)
-    assert SYSTEM_PROMPT in text, "the prompt text does not hold SYSTEM_PROMPT verbatim"
+    assert INSIGHT_PROMPT in text, "the prompt text does not hold INSIGHT_PROMPT verbatim"
     found = js.parse_json_objects(text)
     engine = importlib.import_module("arri.engine")
     names = js.sub_names(report)
@@ -797,7 +797,7 @@ def test_m4_prompt_all_principals(iso) -> None:
 def test_m4_prompt_one_principal(iso) -> None:
     path, report = _report(iso)
     text = _prompt_text(_prompt({"report_id": path.stem, "principal_id": js.DEMO_CI_ID}))
-    assert SYSTEM_PROMPT in text
+    assert INSIGHT_PROMPT in text
     found = js.parse_json_objects(text)
     names = js.sub_names(report)
     for p in report["principals"]:

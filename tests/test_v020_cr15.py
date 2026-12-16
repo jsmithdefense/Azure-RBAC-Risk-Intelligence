@@ -12,14 +12,11 @@ raises. The tests call no real model, no provider, no Azure and no real
 key store. They never run `arri login`, `arri logout` or `az`. They read no
 real LLM_API_KEY: the fake keys are judge values.
 
-I6 and I7 compare with the output of the code at 2ce241c3, before CR-15:
-tests/fixtures/v020_cr15/cli_section5.json holds the AI text that
-engine.enrich_report (CLI and MCP mode) saved for two demo principals with
-the fixed fake reply js.model_reply(), and the Section 5 text of the PDF of
-that report. It holds no actions, because the actions have scope paths
-(tests/test_fixture_hygiene.py). The tests make the expected actions with
-the sanitizer from the same fake reply. The judge made the file with the code at
-2ce241c3.
+CR-18 (K1, K2, K7) removed the full mode, SYSTEM_PROMPT, the actions and
+the I7 rule (the CLI and the MCP server now use the insight mode too). The
+tests of the full mode and of I7 are removed. The calls give no mode,
+because CR-18 K1 lets the builder remove the mode parameter. The record has
+no remediation_actions key (K2).
 
 How the judge reads the contract (assumptions where a ruling is silent):
 - I1: the prompt rules are checked by their words: the two keys, "3 to 5",
@@ -41,10 +38,7 @@ How the judge reads the contract (assumptions where a ruling is silent):
 
 from __future__ import annotations
 
-import ast
-import hashlib
 import importlib.util
-import inspect
 import json
 import re
 import sys
@@ -53,10 +47,9 @@ from pathlib import Path
 
 import pytest
 
-from arri import ai_enrichment, engine, llm_client
+from arri import engine, llm_client
 
 _ROOT = Path(__file__).resolve().parent.parent
-_FIXTURE = _ROOT / "tests" / "fixtures" / "v020_cr15" / "cli_section5.json"
 
 # Load the CR-13 judge module by its path, under the name that the other
 # v0.2.0 judge files use. Thus the files share one copy.
@@ -90,9 +83,6 @@ DEMO_CI = base.DEMO_CI
 LOCAL_URL = base.LOCAL_URL
 MODEL = base.MODEL
 
-# The SYSTEM_PROMPT at 2ce241c3 (I1: it does not change).
-SYSTEM_PROMPT_SHA256 = "8b76f8a80e3a0b123c53795a79ea69159a1791e5c4fdff52c974045d063ede2a"
-FULL_OUTPUT_TOKENS = 900
 
 NO_ANALYSIS_LINE = "- No if-compromised analysis was returned."
 FAKE_KEY = "judge-fake-cr15-key-987"
@@ -103,10 +93,6 @@ REMEDIATION_TITLE = "Judge remediation that must not show"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _fixture() -> dict:
-    return json.loads(_FIXTURE.read_text(encoding="utf-8"))
 
 
 def _insight_prompt() -> str:
@@ -193,16 +179,14 @@ def _entry(report_path: Path, pid: str) -> dict:
     return next(p for p in engine.load_report(report_path)["principals"] if p["id"] == pid)
 
 
-def _want_actions(report_path: Path, pid: str) -> list:
-    """The actions of the full mode of today for the fixed fake reply."""
-    report = engine.load_report(report_path)
-    entry = next(p for p in report["principals"] if p["id"] == pid)
-    payload = engine.build_principal_payload(entry, engine.subscription_names(report))
-    return engine.sanitize_remediation_actions(js.model_reply(payload)["remediation_actions"], entry["type"])
-
-
-# A remediation action for a saved CLI entry. The PDF does not print it.
-_PLACEHOLDER_ACTIONS = [{"action_type": "manual_review_required", "title": "Judge placeholder", "description": "Judge."}]
+def _save_text(report_path: Path, pid: str, text: str) -> None:
+    """Write an AI text into the report file. The test uses no engine call."""
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    for p in data["principals"]:
+        if p["id"] == pid:
+            p["capability_summary"] = text
+            p["ai_model"] = MODEL
+    report_path.write_text(json.dumps(data), encoding="utf-8")
 
 
 def _assert_insight_text(text: str, caps: list[str], items: list[str], label: str) -> None:
@@ -245,7 +229,6 @@ def test_i1_insight_prompt_asks_for_exactly_the_two_keys() -> None:
         "I1: INSIGHT_PROMPT does not say that each item names a role and a scope"
     )
     assert re.search(r"(?i)\battacker\b", prompt), "I1: INSIGHT_PROMPT does not say what an attacker could do"
-    assert prompt != engine.SYSTEM_PROMPT, "I1: INSIGHT_PROMPT is the SYSTEM_PROMPT"
 
 
 @pytest.mark.parametrize(
@@ -277,22 +260,9 @@ def test_i1_insight_prompt_asks_for_no_action_keys() -> None:
             )
 
 
-def test_i1_system_prompt_is_unchanged() -> None:
-    digest = hashlib.sha256(engine.SYSTEM_PROMPT.encode("utf-8")).hexdigest()
-    assert digest == SYSTEM_PROMPT_SHA256, "I1/I7: engine.SYSTEM_PROMPT changed"
-    assert engine.OUTPUT_TOKENS_PER_PRINCIPAL == FULL_OUTPUT_TOKENS, "I2: OUTPUT_TOKENS_PER_PRINCIPAL changed"
-
-
 # ===========================================================================
 # I2. enrichment_plan(..., mode)
 # ===========================================================================
-
-
-def test_i2_signatures_have_mode_with_full_as_default() -> None:
-    for fn in (engine.enrichment_plan, engine.enrich_report):
-        params = inspect.signature(fn).parameters
-        assert "mode" in params, f"I2/I3: {fn.__name__} has no parameter mode"
-        assert params["mode"].default == "full", f"I2/I3: the default mode of {fn.__name__} is {params['mode'].default!r}"
 
 
 def test_i2_output_tokens_per_insight_is_at_most_500() -> None:
@@ -304,7 +274,7 @@ def test_i2_insight_plan_uses_the_insight_prompt_and_constant(ex) -> None:
     report_path = _demo_report(ex)
     report = engine.load_report(report_path)
     ids = [DEMO_OWNER, DEMO_CI]
-    plan = engine.enrichment_plan(report, ids, _cfg(), mode="insight")
+    plan = engine.enrichment_plan(report, ids, _cfg())
     names = engine.subscription_names(report)
     by_id = {p["id"]: p for p in report["principals"]}
     prompt_tokens = llm_client.estimate_tokens(_insight_prompt())
@@ -319,23 +289,8 @@ def test_i2_insight_plan_uses_the_insight_prompt_and_constant(ex) -> None:
     assert not ex.model.calls, "I2: the plan called the model"
 
 
-def test_i2_default_and_full_plan_are_as_now(ex) -> None:
-    report_path = _demo_report(ex)
-    report = engine.load_report(report_path)
-    names = engine.subscription_names(report)
-    by_id = {p["id"]: p for p in report["principals"]}
-    default = engine.enrichment_plan(report, [DEMO_OWNER], _cfg())
-    full = engine.enrichment_plan(report, [DEMO_OWNER], _cfg(), mode="full")
-    assert default == full, "I2: mode='full' does not give the default plan"
-    payload = json.dumps(engine.build_principal_payload(by_id[DEMO_OWNER], names), ensure_ascii=True)
-    item = default["principals"][0]
-    assert item["input_tokens"] == llm_client.estimate_tokens(engine.SYSTEM_PROMPT) + llm_client.estimate_tokens(payload), item
-    assert item["output_tokens"] == FULL_OUTPUT_TOKENS, item
-    assert set(default) == {"endpoint", "model", "is_local", "data_leaves_machine", "principals", "estimated_cost_usd"}, sorted(default)
-
-
 # ===========================================================================
-# I3. enrich_report(..., mode="insight")
+# I3. enrich_report(...)
 # ===========================================================================
 
 
@@ -343,7 +298,7 @@ def test_i3_one_call_per_principal_with_the_insight_prompt(ex) -> None:
     report_path = _demo_report(ex)
     model = InsightModel()
     _use_model(ex, model)
-    out = engine.enrich_report(report_path, [DEMO_OWNER, DEMO_CI], _cfg(), mode="insight")
+    out = engine.enrich_report(report_path, [DEMO_OWNER, DEMO_CI], _cfg())
     assert out["enriched"] == [DEMO_OWNER, DEMO_CI] and not out["errors"], out
     assert len(model.calls) == 2, f"I3: {len(model.calls)} model calls for 2 principals"
     assert [c["payload"]["principal_id"] for c in model.calls] == [DEMO_OWNER, DEMO_CI]
@@ -355,20 +310,20 @@ def test_i3_insight_text_layout_and_empty_actions(ex) -> None:
     report_path = _demo_report(ex)
     model = InsightModel()
     _use_model(ex, model)
-    out = engine.enrich_report(report_path, [DEMO_OWNER], _cfg(), mode="insight")
+    out = engine.enrich_report(report_path, [DEMO_OWNER], _cfg())
     assert out["enriched"] == [DEMO_OWNER], out
     payload = model.calls[0]["payload"]
     entry = _entry(report_path, DEMO_OWNER)
     _assert_insight_text(entry["capability_summary"], _caps(payload), _items(payload), "I3")
     assert out["summaries"][DEMO_OWNER] == entry["capability_summary"], "I3: the returned summary is not the saved text"
-    assert entry.get("remediation_actions") == [], f"I3: remediation_actions is not []: {entry.get('remediation_actions')!r}"
+    assert "remediation_actions" not in entry, f"CR-18 K2: the record has remediation_actions: {entry.get('remediation_actions')!r}"
     assert entry.get("ai_model") == MODEL, f"I3: ai_model is {entry.get('ai_model')!r}"
 
 
 def test_i3_action_keys_of_the_reply_are_ignored(ex) -> None:
     report_path = _demo_report(ex)
     _use_model(ex, InsightModel())
-    engine.enrich_report(report_path, [DEMO_OWNER], _cfg(), mode="insight")
+    engine.enrich_report(report_path, [DEMO_OWNER], _cfg())
     entry = _entry(report_path, DEMO_OWNER)
     text = json.dumps(entry)
     for bad in (ACTION_TITLE, REMEDIATION_TITLE, "Recommended Actions", "Judge step"):
@@ -380,7 +335,7 @@ def test_i3_no_if_compromised_gives_the_fixed_line(ex, value) -> None:
     report_path = _demo_report(ex)
     model = InsightModel(if_compromised=value)
     _use_model(ex, model)
-    out = engine.enrich_report(report_path, [DEMO_OWNER], _cfg(), mode="insight")
+    out = engine.enrich_report(report_path, [DEMO_OWNER], _cfg())
     assert out["enriched"] == [DEMO_OWNER] and not out["errors"], out
     text = _entry(report_path, DEMO_OWNER)["capability_summary"]
     _assert_insight_text(text, _caps(model.calls[0]["payload"]), [NO_ANALYSIS_LINE[2:]], f"I3 ({value!r})")
@@ -390,7 +345,7 @@ def test_i3_insight_text_has_no_key(ex) -> None:
     report_path = _demo_report(ex)
     model = InsightModel(key=FAKE_KEY)
     _use_model(ex, model)
-    out = engine.enrich_report(report_path, [DEMO_OWNER], _cfg(api_key=FAKE_KEY), mode="insight")
+    out = engine.enrich_report(report_path, [DEMO_OWNER], _cfg(api_key=FAKE_KEY))
     assert out["enriched"] == [DEMO_OWNER], out
     raw = report_path.read_text(encoding="utf-8")
     assert FAKE_KEY not in raw, "I3 (E17): the saved report holds the API key"
@@ -404,32 +359,10 @@ def test_i3_insight_text_has_no_key(ex) -> None:
 def test_i3_one_failed_principal_does_not_stop_the_others(ex) -> None:
     report_path = _demo_report(ex)
     _use_model(ex, InsightModel(fail_for=DEMO_OWNER))
-    out = engine.enrich_report(report_path, [DEMO_OWNER, DEMO_CI], _cfg(), mode="insight")
+    out = engine.enrich_report(report_path, [DEMO_OWNER, DEMO_CI], _cfg())
     assert out["enriched"] == [DEMO_CI], out
     assert "judge insight model failure" in out["errors"].get(DEMO_OWNER, ""), out
     assert not _entry(report_path, DEMO_OWNER).get("capability_summary"), "I3: the failed principal changed the file"
-
-
-def test_i3_i7_default_mode_saves_the_text_and_actions_of_today(ex) -> None:
-    fx = _fixture()
-    report_path = _demo_report(ex)
-    seen: list[str] = []
-    real = ex.model
-
-    def recording(cfg, system_prompt, user_content):
-        seen.append(system_prompt)
-        return real(cfg, system_prompt, user_content)
-
-    _use_model(ex, recording)
-    out = engine.enrich_report(report_path, fx["principals"], _cfg())
-    assert out["enriched"] == fx["principals"], out
-    assert seen and all(s == engine.SYSTEM_PROMPT for s in seen), "I3/I7: the default mode does not use SYSTEM_PROMPT"
-    for pid in fx["principals"]:
-        entry = _entry(report_path, pid)
-        want = fx["ai"][pid]
-        assert entry["capability_summary"] == want["capability_summary"], f"I3/I7: the full text of {pid} changed"
-        assert entry["remediation_actions"] == _want_actions(report_path, pid), f"I3/I7: the actions of {pid} changed"
-        assert entry["ai_model"] == want["ai_model"]
 
 
 # ===========================================================================
@@ -443,7 +376,7 @@ def test_i4_explain_plan_gives_the_insight_estimate(ex) -> None:
     plan = api.explain_plan(DEMO_OWNER)
     _assert_ok(plan, "explain_plan()")
     report = engine.load_report(ex.report_path())
-    want = engine.enrichment_plan(report, [DEMO_OWNER], _expected_cfg(), mode="insight")
+    want = engine.enrichment_plan(report, [DEMO_OWNER], _expected_cfg())
     assert plan["output_tokens"] == _insight_output_tokens() == want["principals"][0]["output_tokens"], plan
     assert plan["input_tokens"] == want["principals"][0]["input_tokens"], (
         f"I4: explain_plan() does not give the insight input estimate: {plan['input_tokens']} != "
@@ -461,7 +394,7 @@ def test_i4_explain_sends_the_insight_prompt_and_saves_no_actions(ex) -> None:
     assert len(model.calls) == 1, f"I4: {len(model.calls)} model calls"
     assert model.calls[0]["system"] == _insight_prompt(), "I4: the GUI Explain does not use INSIGHT_PROMPT"
     entry = _entry(ex.report_path(), DEMO_OWNER)
-    assert entry.get("remediation_actions") == [], f"I4: the GUI saved actions: {entry.get('remediation_actions')!r}"
+    assert "remediation_actions" not in entry, f"CR-18 K2: the GUI saved actions: {entry.get('remediation_actions')!r}"
     payload = model.calls[0]["payload"]
     _assert_insight_text(entry["capability_summary"], _caps(payload), _items(payload), "I4")
 
@@ -497,24 +430,11 @@ def test_i4_ai_has_no_actions_key_with_a_full_reply(ex) -> None:
 # ===========================================================================
 
 
-def test_i6_cli_report_with_actions_gives_the_section5_of_today(ex, monkeypatch) -> None:
-    fx = _fixture()
-    report_path = _demo_report(ex)
-    for pid in fx["principals"]:
-        item = fx["ai"][pid]
-        engine.save_enrichment(report_path, {pid: (item["capability_summary"], _PLACEHOLDER_ACTIONS)}, model=item["ai_model"])
-    texts, pdf = _pdf_texts(monkeypatch, report_path)
-    assert pdf.read_bytes()[:5] == b"%PDF-"
-    assert _section5(texts) == fx["section5"], (
-        "I6: Section 5 of a CLI report with actions is not the text of today:\n" + "\n".join(_section5(texts))
-    )
-
-
 def test_i6_insight_report_section5_has_the_two_sub_headings(ex, monkeypatch) -> None:
     report_path = _demo_report(ex)
     model = InsightModel()
     _use_model(ex, model)
-    engine.enrich_report(report_path, [DEMO_OWNER], _cfg(), mode="insight")
+    engine.enrich_report(report_path, [DEMO_OWNER], _cfg())
     payload = model.calls[0]["payload"]
     texts, _ = _pdf_texts(monkeypatch, report_path)
     section = _section5(texts)
@@ -540,8 +460,8 @@ def test_i6_sub_headings_only_with_lines_and_in_order(ex, monkeypatch) -> None:
         "Recommended Actions:\n\n1. [HIGH | Effort: Low] Judge rec line\n\n"
         "If Compromised:\n- Judge comp line."
     )
-    engine.save_enrichment(report_path, {DEMO_OWNER: (only_cap, [])}, model=MODEL)
-    engine.save_enrichment(report_path, {DEMO_CI: (all_three, [])}, model=MODEL)
+    _save_text(report_path, DEMO_OWNER, only_cap)
+    _save_text(report_path, DEMO_CI, all_three)
     texts, _ = _pdf_texts(monkeypatch, report_path)
     section = _section5(texts)
     owner = section.index("demo-owner")
@@ -551,10 +471,11 @@ def test_i6_sub_headings_only_with_lines_and_in_order(ex, monkeypatch) -> None:
     assert "Recommended Actions" not in first and "If Compromised" not in first, (
         f"I6: an empty sub-heading prints for a text with capability lines only: {first}"
     )
+    # CR-18 K7: Section 5 shows no "Recommended Actions" and no action line.
     heads = [t for t in second if t in ("Capability Summary", "If Compromised", "Recommended Actions")]
-    assert heads == ["Capability Summary", "If Compromised", "Recommended Actions"], f"I6: the order of the sub-headings: {heads}"
-    for head, line in (("Capability Summary", "- Judge cap line."), ("If Compromised", "- Judge comp line."),
-                       ("Recommended Actions", "1. [HIGH | Effort: Low] Judge rec line")):
+    assert heads == ["Capability Summary", "If Compromised"], f"I6: the sub-headings: {heads}"
+    assert not any("Judge rec line" in t for t in second), f"CR-18 K7: Section 5 shows an action: {second}"
+    for head, line in (("Capability Summary", "- Judge cap line."), ("If Compromised", "- Judge comp line.")):
         start = second.index(head)
         nxt = [second.index(h) for h in heads if second.index(h) > start]
         part = second[start:min(nxt) if nxt else len(second)]
@@ -564,68 +485,6 @@ def test_i6_sub_headings_only_with_lines_and_in_order(ex, monkeypatch) -> None:
 # ===========================================================================
 # I7. The CLI and the MCP server do not change
 # ===========================================================================
-
-
-def test_i7_cli_and_mcp_modules_do_not_use_the_insight_mode() -> None:
-    for path in (_ROOT / "src" / "arri" / "ai_enrichment.py", _ROOT / "src" / "arri" / "mcp_server.py",
-                 _ROOT / "src" / "arri" / "main.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr in ("INSIGHT_PROMPT", "OUTPUT_TOKENS_PER_INSIGHT"):
-                pytest.fail(f"I7: {path.name} uses engine.{node.attr}")
-            if isinstance(node, ast.Call):
-                for kw in node.keywords:
-                    if kw.arg == "mode" and isinstance(kw.value, ast.Constant) and kw.value.value != "full":
-                        pytest.fail(f"I7: {path.name} calls with mode={kw.value.value!r} (line {node.lineno})")
-                for arg in node.args:
-                    if isinstance(arg, ast.Constant) and arg.value == "insight":
-                        pytest.fail(f"I7: {path.name} passes 'insight' (line {node.lineno})")
-
-
-def test_i7_cli_enrich_principal_uses_the_full_prompt(ex) -> None:
-    report_path = _demo_report(ex)
-    report = engine.load_report(report_path)
-    seen: list[str] = []
-    real = ex.model
-
-    def recording(cfg, system_prompt, user_content):
-        seen.append(system_prompt)
-        return real(cfg, system_prompt, user_content)
-
-    _use_model(ex, recording)
-    owner = next(p for p in report["principals"] if p["id"] == DEMO_OWNER)
-    summary, actions = engine.enrich_principal(owner, engine.subscription_names(report), _cfg())
-    assert seen == [engine.SYSTEM_PROMPT], "I7: the CLI call does not use SYSTEM_PROMPT"
-    assert summary == _fixture()["ai"][DEMO_OWNER]["capability_summary"], "I7: the CLI text changed"
-    assert actions, "I7: the CLI lost its remediation actions"
-
-
-def test_i7_mcp_enrich_uses_the_full_prompt_and_keeps_the_actions(ex) -> None:
-    mcp_server = pytest.importorskip("arri.mcp_server")
-    report_path = _demo_report(ex)
-    ex.use_env_endpoint()
-    seen: list[str] = []
-    real = ex.model
-
-    def recording(cfg, system_prompt, user_content):
-        seen.append(system_prompt)
-        return real(cfg, system_prompt, user_content)
-
-    _use_model(ex, recording)
-    out = mcp_server._enrich(report_path.stem, [DEMO_OWNER], False)
-    assert out["enriched"] == [DEMO_OWNER], out
-    assert seen == [engine.SYSTEM_PROMPT], "I7: the MCP enrich does not use SYSTEM_PROMPT"
-    entry = _entry(report_path, DEMO_OWNER)
-    assert entry["remediation_actions"] == _want_actions(report_path, DEMO_OWNER), "I7: the MCP actions changed"
-    plan = mcp_server._enrich(report_path.stem, [DEMO_OWNER], True)
-    assert plan["principals"][0]["output_tokens"] == FULL_OUTPUT_TOKENS, f"I7: the MCP plan changed: {plan}"
-
-
-def test_i7_cli_ai_step_source_names_no_insight_mode() -> None:
-    """The CLI AI step calls enrichment_plan and enrich_principal with no insight mode."""
-    src = inspect.getsource(ai_enrichment.run_ai_enrichment)
-    assert "enrichment_plan(" in src and "enrich_principal(" in src, "I7: the CLI AI step no longer uses the engine"
-    assert "insight" not in src.lower(), "I7: the CLI AI step names the insight mode"
 
 
 # ===========================================================================
@@ -650,16 +509,8 @@ def test_i8_readme_gui_explain_gives_insight_only() -> None:
     assert re.search(r"(?i)\battacker\b", section) or re.search(r"(?i)if compromised", section), (
         "I8: the GUI section does not say how an attacker could use the access"
     )
-    assert any(
-        re.search(r"(?i)recommendations?", s) and re.search(r"(?i)later release|later version|future release", s)
-        for s in sentences
-    ), "I8: the GUI section does not say that recommendations may come in a later release"
-    assert any(
-        re.search(r"(?i)recommendations?", s) and re.search(r"(?i)\brisk\b", s) for s in sentences
-    ), "I8: the GUI section does not tie the later recommendations to a measured reduction of risk"
-    assert any(
-        re.search(r"\bCLI\b", s) and re.search(r"(?i)\bactions?\b", s) for s in sentences
-    ), "I8: the GUI section does not say that the CLI AI step keeps its actions"
+    # CR-18 removed the I8 sentences about later recommendations and about
+    # the actions of the CLI AI step. ARRI describes and never recommends.
 
 
 def test_i8_readme_gui_no_longer_shows_actions_in_the_panel() -> None:

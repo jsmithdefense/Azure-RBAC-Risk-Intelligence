@@ -81,8 +81,13 @@ def _tenant_file() -> dict[str, Any]:
 
     for sub in data["subscriptions"]:
         _check_placeholder(sub["id"], "subscription")
+    for mg in data.get("management_groups", []):
+        for sub_id in mg.get("subscriptions", []):
+            _check_placeholder(sub_id, "subscription")
     for principal in data["principals"]:
         _check_placeholder(principal["id"], "principal")
+        if principal.get("status", "resolved") not in ("resolved", "not_found", "unresolved"):
+            raise ValueError(f"demo tenant: principal {principal['id']!r} has a bad status")
     for ra in data["role_assignments"]:
         _check_placeholder(ra["name"], "role assignment")
         _check_placeholder(ra["principal_id"], "principal")
@@ -103,6 +108,11 @@ class _DemoTenant:
     def __init__(self, data: dict[str, Any]):
         self.subscriptions = [dict(s) for s in data["subscriptions"]]
         self.principals = {p["id"]: dict(p) for p in data["principals"]}
+        # management group name (lower case) -> the subscription IDs below it.
+        self.mg_subscriptions = {
+            str(mg["name"]).lower(): [str(s).lower() for s in mg.get("subscriptions", [])]
+            for mg in data.get("management_groups", [])
+        }
         self.assignments = []
         for ra in data["role_assignments"]:
             principal = self.principals[ra["principal_id"]]
@@ -121,6 +131,24 @@ class _DemoTenant:
         parts = scope.strip("/").split("/")
         return parts[1].lower() if len(parts) > 1 and parts[0].lower() == "subscriptions" else ""
 
+    def visible_in(self, scope: str) -> list[str]:
+        """
+        Give the subscriptions whose list gives an assignment at this scope.
+
+        Azure gives an assignment at a management group or at root in the
+        list of each subscription below it (CR-17 S4). The demo does the same.
+        """
+        sub = self.subscription_of(scope)
+        if sub:
+            return [sub]
+        norm = _norm_scope(scope)
+        if norm in ("", "/"):
+            return [s["id"].lower() for s in self.subscriptions]
+        name = norm.rsplit("/", 1)[-1]
+        if "/providers/microsoft.management/managementgroups/" in norm + "/":
+            return list(self.mg_subscriptions.get(name, []))
+        return []
+
 
 @lru_cache(maxsize=1)
 def tenant() -> _DemoTenant:
@@ -138,16 +166,40 @@ def enumerate_subscriptions(credential: Any = None) -> list[dict[str, str]]:
     return [dict(s) for s in tenant().subscriptions]
 
 
+# The texts of main.resolve_principal. The demo gives the same results.
+_NOT_FOUND_NAME = "Identity not found"
+
+
+def resolve_principal(credential: Any, principal_id: str, principal_type: Any) -> dict[str, str]:
+    """
+    Give the demo result of a Graph check. This replaces main.resolve_principal.
+
+    The "status" of the principal in tenant.json gives the result (CR-17 D1):
+    "not_found" or "unresolved". A principal without a status is resolved.
+    The demo makes no Graph call.
+    """
+    principal = tenant().principals.get(principal_id)
+    status = principal.get("status", "resolved") if principal else "unresolved"
+    if status == "not_found":
+        return {"resolution": "not_found", "name": _NOT_FOUND_NAME}
+    if status != "resolved":
+        return {"resolution": "unresolved", "name": principal_id}
+    return {"resolution": "resolved", "name": principal["name"]}
+
+
 def principal_name(credential: Any, principal_id: str, principal_type: str) -> str:
     """Return the demo display name. This replaces main.resolve_principal_name."""
-    principal = tenant().principals.get(principal_id)
-    return principal["name"] if principal else principal_id
+    return resolve_principal(credential, principal_id, principal_type)["name"]
 
 
-def group_member_count(credential: Any, group_id: str) -> int:
-    """Return the demo member count. This replaces main.get_group_member_count."""
+def group_member_count(credential: Any, group_id: str) -> int | None:
+    """
+    Return the demo member count, or None when tenant.json has no count.
+    This replaces main.get_group_member_count.
+    """
     principal = tenant().principals.get(group_id)
-    return int(principal.get("member_count") or 0) if principal else 0
+    count = principal.get("member_count") if principal else None
+    return count if isinstance(count, int) and not isinstance(count, bool) else None
 
 
 def _norm_scope(scope: str) -> str:
@@ -213,10 +265,33 @@ class _DemoRoleAssignments:
 
     def _in_subscription(self) -> list:
         t = tenant()
-        return [a for a in t.assignments if t.subscription_of(a.scope) == self._sub]
+        out = []
+        for a in t.assignments:
+            if self._sub not in t.visible_in(a.scope):
+                continue
+            if t.subscription_of(a.scope):
+                out.append(a)
+                continue
+            # Azure gives the role definition ID of an inherited assignment
+            # in the form of the listed subscription. The demo does the same.
+            guid = a.role_definition_id.rstrip("/").rsplit("/", 1)[-1]
+            out.append(
+                SimpleNamespace(
+                    **{
+                        **vars(a),
+                        "role_definition_id": (
+                            f"/subscriptions/{self._sub}/providers/Microsoft.Authorization/roleDefinitions/{guid}"
+                        ),
+                    }
+                )
+            )
+        return out
 
     def list_for_scope(self, scope: str, filter: str | None = None, **kwargs: Any) -> Iterator[Any]:
-        items = [a for a in self._in_subscription() if _related(a.scope, scope)]
+        # An assignment above the subscription (a management group or root)
+        # applies at each scope of the subscription.
+        t = tenant()
+        items = [a for a in self._in_subscription() if not t.subscription_of(a.scope) or _related(a.scope, scope)]
         return iter(_principal_filter(items, filter))
 
     def list_for_subscription(self, filter: str | None = None, **kwargs: Any) -> Iterator[Any]:

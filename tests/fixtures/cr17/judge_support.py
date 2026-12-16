@@ -669,6 +669,71 @@ def run_cli_demo(monkeypatch, tmp_path: Path, capsys, *, model: bool = False, en
     return CliRun(code, out, err, found)
 
 
+def run_cli_fake(monkeypatch, tmp_path: Path, capsys, tenant: FakeTenant, graph: FakeGraph) -> CliRun:
+    """
+    Run `arri` (not demo mode) in this process on the fakes. The answers are
+    the same as in run_cli_demo. The sign-in, the subscription list, the
+    authorization client and Microsoft Graph are fakes. No browser opens, and
+    no test reads the Keychain.
+    """
+    from arri import engine
+    from arri import main as main_mod
+
+    reports = clean_env(monkeypatch, tmp_path)
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(sys, "argv", ["arri"])
+    cred = FakeCredential()
+    monkeypatch.setattr(
+        main_mod.signin,
+        "status",
+        lambda *a, **k: {"signed_in": True, "username": cred.username, "tenant_id": cred.tenant_id, "signed_in_at": None},
+    )
+    monkeypatch.setattr(main_mod.signin, "get_credential", lambda *a, **k: cred)
+    monkeypatch.setattr(main_mod, "enumerate_subscriptions", lambda *a, **k: tenant.subscription_list())
+    monkeypatch.setattr(main_mod, "AuthorizationManagementClient", tenant.client_class())
+
+    def fake_input(prompt: str = "") -> str:
+        text = str(prompt).lower()
+        if "pdf" in text or "remediation" in text:
+            return "N"
+        if "subscription" in text:
+            return "0"
+        if "without a key" in text:
+            return "n"
+        return "S"
+
+    def no_model(*args: Any, **kwargs: Any):
+        raise AssertionError("judge: the CLI called the model")
+
+    monkeypatch.setattr(builtins, "input", fake_input)
+    monkeypatch.setattr(engine, "complete_json_with_usage", no_model)
+    install_graph(monkeypatch, graph)
+    capsys.readouterr()
+    code = None
+    try:
+        main_mod.main()
+    except SystemExit as exc:
+        code = exc.code
+    out, err = capsys.readouterr()
+    found = sorted(reports.glob("*.json")) if reports.is_dir() else []
+    return CliRun(code, out, err, found)
+
+
+# ---------------------------------------------------------------------------
+# J12: the tenant ID part of a scope or an assignment ID
+# ---------------------------------------------------------------------------
+
+TENANT_MASK = "<tenant-id>"
+TENANT_ID_IN_REPORT_TEXT = "The full assignment ID is in the report file. It holds your tenant ID."
+
+
+def mask_tenant(text: str, tenant: str = TENANT) -> str:
+    """Put <tenant-id> in place of the tenant ID (case is not important)."""
+    return re.sub(re.escape(tenant), TENANT_MASK, text, flags=re.IGNORECASE)
+
+
 # ---------------------------------------------------------------------------
 # PDF text
 # ---------------------------------------------------------------------------
@@ -705,6 +770,52 @@ def pdf_texts(monkeypatch, report_path: Path) -> list[str]:
     out = Path(pdf_report.generate_pdf_report(str(report_path)))
     assert out.read_bytes()[:5] == b"%PDF-", "judge: the export made no PDF file"
     return captured
+
+
+def _is_heading_style(style: Any) -> bool:
+    """True when the style or one of its parents is Title or HeadingN."""
+    seen = 0
+    while style is not None and seen < 20:
+        name = str(getattr(style, "name", ""))
+        if name == "Title" or re.fullmatch(r"Heading\d", name):
+            return True
+        style = getattr(style, "parent", None)
+        seen += 1
+    return False
+
+
+def _flow_headings(flowables) -> list[str]:
+    out: list[str] = []
+    for item in flowables or []:
+        if isinstance(item, (list, tuple)):
+            out.extend(_flow_headings(item))
+        elif hasattr(item, "_content"):
+            out.extend(_flow_headings(item._content))
+        elif hasattr(item, "getPlainText") and _is_heading_style(getattr(item, "style", None)):
+            out.append(" ".join(item.getPlainText().split()))
+    return out
+
+
+def pdf_headings(monkeypatch, report_path: Path) -> list[str]:
+    """Export the PDF of one report. Give the text of each title and section title."""
+    from arri import pdf_report
+
+    captured: list[str] = []
+    real = pdf_report.SimpleDocTemplate
+
+    class Recording(real):
+        def build(self, flowables, *args, **kwargs):
+            captured.extend(_flow_headings(flowables))
+            return super().build(flowables, *args, **kwargs)
+
+    monkeypatch.setattr(pdf_report, "SimpleDocTemplate", Recording)
+    out = Path(pdf_report.generate_pdf_report(str(report_path)))
+    assert out.read_bytes()[:5] == b"%PDF-", "judge: the export made no PDF file"
+    return captured
+
+
+# J13: the product name and the report file name keep the word "risk".
+PRODUCT_NAME = "Azure RBAC Risk Intelligence"
 
 
 def joined(texts: list[str]) -> str:

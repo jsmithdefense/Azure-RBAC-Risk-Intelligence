@@ -4,7 +4,7 @@ Status: early release (v0.3.0). Not stable. See [What is validated](#what-is-val
 
 ARRI reads the role assignments of your Azure subscriptions. It puts each assigned role in a class by its permissions, and it ranks the principals (users, groups, service principals and managed identities) by their access: first the principals that can change access, then the principals with full control, then the rest. Inside each tier, a wider scope ranks higher. The result is one ranked list of who holds the most access across the subscriptions that you select. ARRI also lists the assignments of deleted principals ("Identity not found") and flags subscriptions with one owner or more than three owners. Where Microsoft documents a rule, the report gives the Microsoft Learn page.
 
-The scan needs no AI model. An optional AI step writes a summary and remediation actions for the principals that you select.
+The scan needs no AI model. An optional AI step describes what each principal that you select can do, and what an attacker who controls it could do. ARRI describes access. It does not recommend changes, and it does not change Azure.
 
 v0.3.0 changes the output. See [Breaking change in v0.3.0](#breaking-change-in-v030).
 
@@ -40,7 +40,6 @@ A run has these steps:
 2. ARRI scans them, prints the results and saves a JSON report.
 3. If you set an AI model, ARRI asks about the AI step.
 4. ARRI asks `Export report as PDF? [y/N]`.
-5. ARRI asks `Run remediation engine? [y/N]`.
 
 For a real tenant:
 
@@ -50,7 +49,7 @@ arri            # scan the subscriptions that you select
 arri logout     # remove the saved sign-in
 ```
 
-- Sign in with an account that has the `Reader` role on the subscriptions. For the names of principals, ARRI also uses the directory read permissions that a member user has by default. A guest account sees IDs in place of names. Use an account that can delete role assignments only if you plan to remove assignments.
+- Sign in with an account that has the `Reader` role on the subscriptions. For the names of principals, ARRI also uses the directory read permissions that a member user has by default. A guest account sees IDs in place of names. ARRI needs no write permission.
 - ARRI keeps the tokens in the encrypted store of the operating system. Later scans open no browser, unless Microsoft asks for a new sign-in.
 - `~/.arri/signin.json` holds who signed in and when. It holds no token.
 - If your account is in more than one tenant, or a scan finds no subscriptions, use `arri login --tenant TENANT`. `TENANT` is the tenant ID or the domain name.
@@ -82,7 +81,7 @@ The window walks you through six steps. A step bar at the top shows the six step
 
 A move between the steps keeps the results and the insight. When results exist, a click on **Scan** asks first: a new scan makes a new report. Export the PDF first if you want to keep the insight. While a job, a run or the PDF export runs, the AI model settings are locked.
 
-**Sign out** shows in each step after a sign-in. It returns to step 1. **Sign out** in the window also signs out the arri CLI and the MCP server on this computer, because they use the same saved sign-in (it does the same as `arri logout`). It clears the results in the window. The GUI does not run remediation.
+**Sign out** shows in each step after a sign-in. It returns to step 1. **Sign out** in the window also signs out the arri CLI and the MCP server on this computer, because they use the same saved sign-in (it does the same as `arri logout`). It clears the results in the window. The GUI does not change Azure.
 
 Limits:
 
@@ -95,7 +94,7 @@ Limits:
 
 ### Explain
 
-**Explain** sends the data of one principal to your AI model. This is the same data as the AI step of the CLI. In the GUI, Explain gives insight only: what the principal can do across the environment, and how an attacker who controls the principal could use each role at its scope (under the headings "Capability summary" and "If compromised"). The GUI gives no recommendations and no remediation actions. Recommendations tied to a measured reduction of risk may come in a later release. The CLI AI step keeps its recommended actions and remediation actions. The AI text has the label "AI output from <model>. Check it before you act." Explain does not tell why a principal matters to your business. Business context is not in this version.
+**Explain** sends the data of one principal to your AI model. This is the same data as the AI step of the CLI. In the GUI, Explain gives insight only: what the principal can do across the environment, and how an attacker who controls the principal could use each role at its scope (under the headings "Capability summary" and "If compromised"). The GUI, the CLI and the MCP server use the same instructions for the model, and none of them gives recommendations. The AI text has the label "AI output from <model>. Check it before you act." Explain does not tell why a principal matters to your business. Business context is not in this version.
 
 - **Explain the ticked principals:** the Insight step explains the ticked principals one at a time. First a confirm step shows the endpoint, whether it has a local address or is remote, whether the data leaves this machine, where the API key goes (or that no key is sent), the number of principals, the summed estimated tokens and the summed estimated cost (or "no cost estimate"). A local model can take a minute or more for each principal. Click **Send** to start, or **Cancel** to send nothing. The confirm step shows for each run. The progress line shows "Explaining k of N: <name>". **Stop** ends the run after the current principal. A principal that fails does not stop the run; the Report step shows its error.
 - **Explain one principal:** click **Explain** in the principal detail. The first Explain to an endpoint in a window shows the confirm step. Later Explain calls of one principal to the same endpoint run at once until you close the window.
@@ -149,7 +148,7 @@ Assignments of deleted principals (Identity not found)
   az role assignment delete --ids /subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-000000000055
 ```
 
-`Action` is the permission that put the role in its class. The resolution is `Resolved`, `Identity not found` (Microsoft Graph did not find the principal) or `Could not check`. With an AI model, the report and the PDF also get a summary and recommended actions for each principal that you select. [How ARRI ranks](#how-arri-ranks) tells how ARRI orders the principals.
+`Action` is the permission that put the role in its class. The resolution is `Resolved`, `Identity not found` (Microsoft Graph did not find the principal) or `Could not check`. With an AI model, the report and the PDF also get a capability summary and an if-compromised analysis for each principal that you select. [How ARRI ranks](#how-arri-ranks) tells how ARRI orders the principals.
 
 ## AI model (optional)
 
@@ -191,24 +190,6 @@ Each other address and each other host name is remote. ARRI judges only the addr
 
 ARRI sends a request for a local endpoint directly, never through a proxy. Thus a proxy setting cannot send the data for a local endpoint to a different server. A request for a remote endpoint uses your proxy settings. ARRI follows no redirect of the AI endpoint: if the endpoint answers with a redirect, that request fails with an error, and ARRI sends nothing to the new address. Set the final URL of the endpoint.
 
-## Remediation
-
-To start remediation, answer `y` to `Run remediation engine? [y/N]` at the end of a scan. ARRI then lists the actions that the AI step wrote into the report. Select them by number (`0` is all, `S` skips).
-
-| Action type | What ARRI does |
-|---|---|
-| `remove_role_assignment` | Deletes the role assignment, then checks that it is gone. |
-| `convert_to_pim_eligible` | Prints the PIM steps for the Azure portal. It changes nothing. |
-| `manual_review_required` | Prints the description. It changes nothing. |
-
-- Each action asks `Execute this remediation? [y/N]`, unless it is blocked.
-- A remove action runs only when you start the scan with `arri --allow-remove-assignments`. Its principal, role and scope must also agree with an assignment in the report.
-- ARRI shows each other remove action with a `blocked:` line and does not run it.
-- After a delete, ARRI reads the assignments again to make sure that the assignment is gone. If this second read fails, ARRI shows the result as `UNVERIFIED`. Then examine the assignment in the Azure portal.
-- Each action that runs or is blocked goes into `remediation_audit_<time>.json` in the reports folder.
-
-> **Disclaimer.** An AI model writes the remediation actions. Nobody has verified them. A change to a role assignment can break production access. Before you approve an action, make sure that the principal, the role and the scope are correct, and that your organization approves the change. The author accepts no liability for changes that you make to your Azure environment.
-
 ## MCP server
 
 `arri-mcp` is an MCP server over stdio. No tool changes Azure.
@@ -218,9 +199,9 @@ To start remediation, answer `y` to `Run remediation engine? [y/N]` at the end o
 | `azure_rbac_analyze` | tool | Full analysis. Saves a report file and returns its `report_id`. |
 | `azure_rbac_most_access` | tool | The first principals in the ranking (tier, then breadth, then spread). |
 | `azure_rbac_explain_role` | tool | The class and the permissions of one role. |
-| `azure_rbac_enrich` | tool | The AI step for a saved report. By default (`dry_run` true), it only shows the plan and sends nothing. |
+| `azure_rbac_enrich` | tool | The AI step for a saved report: capability summaries and if-compromised analysis. By default (`dry_run` true), it only shows the plan and sends nothing. |
 | `azure_rbac_export_pdf` | tool | A PDF of a saved report. |
-| `remediation_plan` | prompt | Gives the AI instructions and the report data to the client's own model. |
+| `access_insight` | prompt | Gives the AI insight instructions and the report data to the client's own model. |
 | `azure-rbac://taxonomy` | resource | The classes, with the meaning and the tier of each one. |
 
 - The server never opens a browser. It uses the sign-in that `arri login` saved.
@@ -269,6 +250,8 @@ Principals with the same three keys have the same rank (1, 1, 3). Equal rank mea
 
 **Deleted principals.** ARRI checks each principal of the scan in Microsoft Graph, not only the first 10. Each principal needs one to three Graph requests, one for each lookup: the endpoint of its type first, then the other endpoints (users, groups, service principals). A retry after a 429 answer adds one request (see Known limits). ARRI follows no redirect of Graph. When all three answer "not found", the principal shows as "Identity not found", and each of its assignments goes into the orphan list with a command to remove it: `az role assignment delete --ids <assignment ID>`. ARRI never runs this command. Microsoft does not remove these assignments automatically ([Learn](https://learn.microsoft.com/azure/role-based-access-control/role-assignments#role-assignments-with-identity-not-found)). Any other answer (for example no permission, a second 429 after the retry, or a time-out) shows as "Could not check", and ARRI does not list that principal as an orphan.
 
+"Identity not found" also shows for a new principal while Microsoft Entra ID replicates it. If the principal is new, wait some minutes and scan again. Source: Microsoft Learn, "Troubleshoot Azure RBAC", the symptom "Role assignments with identity not found".
+
 ### Known limits
 
 - ARRI reads Azure RBAC role assignments as assigned. It does not expand group members: a group is one principal.
@@ -277,7 +260,7 @@ Principals with the same three keys have the same rank (1, 1, 3). Equal rank mea
 - The check for deleted principals needs Graph read access. A guest account gets "Could not check".
 - The check costs one to three Graph lookups for each principal. Each lookup that gets a 429 answer is retried one time, so one principal needs at most 6 Graph requests. A group needs one more request for its member count (and one retry of it after a 429). A large tenant needs many requests.
 - `credential_access` counts only the operations in ARRI's own list. A credential operation that is not in the list gets a different class.
-- ARRI does not find privilege escalation paths, and it does not compare the tenant before and after a remediation.
+- ARRI does not find privilege escalation paths, and it does not compare the tenant before and after a change.
 
 ### See an orphan in your lab
 
@@ -298,6 +281,9 @@ Use a test tenant, not a production tenant.
 - The MCP tool `azure_rbac_get_high_risk` is now `azure_rbac_most_access`.
 - v0.3.0 removed the weights file and `ARRI_RISK_WEIGHTS`. ARRI prints one line when the variable is set, and continues.
 - The PDF title is now "Azure RBAC Access Report".
+- `--allow-remove-assignments` was removed, with the remediation engine. ARRI does not change Azure. With the flag, `arri` prints one line and stops with exit code 2.
+- The AI step no longer gives recommended actions. Each AI call (CLI, GUI and MCP) gives a capability summary and an if-compromised analysis. A report keeps no action list.
+- The MCP prompt `remediation_plan` was removed. `access_insight` replaces `remediation_plan`.
 
 ## Potential additions
 
@@ -323,7 +309,6 @@ ARRI does not do these things. They are ideas for whoever builds on ARRI, with n
 - [ ] A hosted AI endpoint on this version
 - [ ] The API key store of the GUI on a real system (the tests use fakes; a live check is planned on macOS only)
 - [ ] The accuracy of the AI text (one summary from the local run had a wrong claim)
-- [ ] The remediation engine on a live tenant
 - [ ] A comparison of models (ARRI recommends none)
 - [ ] Large tenants
 

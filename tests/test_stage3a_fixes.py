@@ -618,4 +618,14 @@ def test_f7_member_count_matches_tool_result(iso, resolve) -> None:
         if not resolve:
             assert g["member_count"] is None, f"{g['name']}: member_count {g['member_count']!r}"
         else:
-            assert isinstance(g["member_count"], int)
+            # CR-17 P5, D1 (J11): a count that is not known is null, never 0.
+            count = g["member_count"]
+            assert count is None or (isinstance(count, int) and not isinstance(count, bool)), (
+                f"{g['name']}: member_count {count!r}"
+            )
+    if resolve:
+        # CR-17 D1: the demo has a group with a known count and a group with
+        # an unknown count.
+        counts = [g["member_count"] for g in groups]
+        assert any(isinstance(c, int) for c in counts), counts
+        assert any(c is None for c in counts), counts

@@ -107,7 +107,8 @@ _BODY_KEYS = {"model", "max_tokens", "temperature", "messages", "response_format
 # The prices of UsageModel.llm_config(pricing=True) with DEFAULT_USAGE:
 # 1234 / 1e6 * 1.5 + 321 / 1e6 * 4.0.
 _COST_WITH_USAGE = 0.003135
-_TOP3 = [js.DEMO_OWNER_ID, js.DEMO_STACKER_ID, js.DEMO_CI_ID]
+# The demo top 3 by CR-17 A3 (J11). See DEMO_TOP3 in the stage 3a support.
+_TOP3 = list(js.DEMO_TOP3)
 _NO_MODEL = "No AI model is configured"
 # This value is a dummy. It is not a key of a real service.
 _DUMMY_KEY = "judge-dummy-key-not-a-secret-3b"
@@ -651,7 +652,7 @@ def test_r2_one_model_error_does_not_stop_the_run() -> None:
         assert p["error"] is None and p["kept_action_count"] == 3, p
     # The sample is the first good summary: the second principal.
     report = _demo_report()
-    payload = js.expected_payload(_principal(report, js.DEMO_STACKER_ID), js.sub_names(report))
+    payload = js.expected_payload(_principal(report, _TOP3[1]), js.sub_names(report))
     assert out["sample_summary"] == js.expected_summary_text(payload)
     assert "Traceback" not in result.run.text
 

@@ -150,6 +150,18 @@ SYSTEM_PROMPT_SHA256 = "8b76f8a80e3a0b123c53795a79ea69159a1791e5c4fdff52c974045d
 DEMO_OWNER_ID = "00000000-0000-0000-0000-000000000011"
 DEMO_STACKER_ID = "00000000-0000-0000-0000-000000000017"
 DEMO_CI_ID = "00000000-0000-0000-0000-000000000018"
+DEMO_CONTRIBUTOR_ID = "00000000-0000-0000-0000-000000000012"
+
+# The demo top 3 in list order by CR-17 A3 (J11). The judge sets it from the
+# contract, not from the code:
+#   1. demo-owner: change_access (Owner, User Access Administrator) at
+#      subscription scope, spread 2. Rank 1.
+#   2. demo-ci-pipeline: change_access (Role Based Access Control
+#      Administrator) at resource-group scope, spread 1. Rank 2.
+#   3. demo-contributor: full_control (Contributor) at subscription scope,
+#      spread 1. Rank 3. demo-group has the same keys (rank 3), but A3 key 4
+#      (the display name) puts demo-contributor first.
+DEMO_TOP3 = [DEMO_OWNER_ID, DEMO_CI_ID, DEMO_CONTRIBUTOR_ID]
 
 
 # ---------------------------------------------------------------------------

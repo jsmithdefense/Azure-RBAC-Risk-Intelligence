@@ -724,7 +724,8 @@ def test_w5_graph_request_still_uses_the_proxy_after_a_local_request(guard, monk
         # proxy refuses it. Nothing goes out of the machine.
         tunnels = [r["target"] for r in proxy.requests if r["method"] == "CONNECT"]
         assert tunnels == ["graph.microsoft.com:443"], proxy.seen()
-    assert count == 0, count
+    # CR-17 P5 (J11): a failed count is None (unknown), not 0.
+    assert count is None, count
     assert guard.blocked == [], f"the Graph request did not use the proxy: {guard.blocked}"
 
 

@@ -102,10 +102,11 @@ _PERMISSION_NAMES = (
     ("notDataActions", "not_data_actions"),
 )
 
-# The keys of the tool result today (section M: they do not change).
+# The keys of the tool result (section M). CR-17 X1 (J11) removes the role
+# weight, so the result has no "role_weight".
 _RESULT_KEYS = {
     "role_name", "classification", "classification_source", "basis", "source", "summary",
-    "triggering_action", "role_weight", "is_builtin", "description", "permissions",
+    "triggering_action", "is_builtin", "description", "permissions",
     "evaluated_in_subscription",
 }
 _PERMISSION_KEYS = {"actions", "not_actions", "data_actions", "not_data_actions"}

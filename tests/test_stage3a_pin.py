@@ -61,8 +61,8 @@ from arri.ai_enrichment import SYSTEM_PROMPT  # noqa: E402
 
 _RULE = "=" * 90
 
-# Selection 1,2,3: demo-owner (User), demo-stacker (User, the fake model
-# fails for it), demo-ci-pipeline (ServicePrincipal).
+# Selection 1,2,3 (CR-17 A3, J11): demo-owner (User), demo-ci-pipeline
+# (ServicePrincipal), demo-contributor (User, the fake model fails for it).
 _FULL_INPUT = js.SUBS_ALL + "1,2,3\ny\nN\nN\n"
 
 
@@ -81,7 +81,7 @@ def _saved_path(stdout: str) -> str:
 @lru_cache(maxsize=1)
 def _full_run():
     """Run the full AI step once. Return the run and the fake model."""
-    fake = js.FakeModel(fail_ids={js.DEMO_STACKER_ID})
+    fake = js.FakeModel(fail_ids={js.DEMO_CONTRIBUTOR_ID})
     with fake:
         run = js.run_demo(_FULL_INPUT, llm_config=fake.llm_config(pricing=True))
     return run, fake
@@ -102,7 +102,7 @@ def test_pin_one_request_per_selected_principal() -> None:
     run, fake = _full_run()
     _assert_clean(run, fake)
     ids = [r["payload"]["principal_id"] for r in fake.requests]
-    assert ids == [js.DEMO_OWNER_ID, js.DEMO_STACKER_ID, js.DEMO_CI_ID], ids
+    assert ids == js.DEMO_TOP3, ids
     for r in fake.requests:
         assert r["path"] == "/v1/chat/completions", r["path"]
         assert r["has_authorization"] is False, "an Authorization header was sent with no key set"
@@ -197,7 +197,7 @@ def test_pin_failed_principal_and_others_unchanged() -> None:
             continue
         assert "capability_summary" not in p, f"{p['name']} got a capability_summary"
         assert "remediation_actions" not in p, f"{p['name']} got remediation_actions"
-    assert "  Error enriching demo-stacker: " in run.stdout
+    assert "  Error enriching demo-contributor: " in run.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -215,8 +215,8 @@ def test_pin_full_ai_block_lines() -> None:
     report = run.report()
     by_id = {p["id"]: p for p in report["principals"]}
     names = js.sub_names(report)
-    payloads = [js.expected_payload(by_id[i], names) for i in (js.DEMO_OWNER_ID, js.DEMO_STACKER_ID, js.DEMO_CI_ID)]
-    owner, stacker, ci = payloads
+    payloads = [js.expected_payload(by_id[i], names) for i in js.DEMO_TOP3]
+    owner, ci, contributor = payloads
 
     total_in = sum(_input_tokens(p) for p in payloads)
     cost = total_in / 1_000_000 * 1.5 + 3 * 900 / 1_000_000 * 4.0
@@ -255,13 +255,13 @@ def test_pin_full_ai_block_lines() -> None:
     ] + _summary_lines(owner) + [
         "  -> Generated 3 structured remediation action(s).",
         "",
-        "[2/3] Enriching demo-stacker ...",
-        f"  Error enriching demo-stacker: {url}/chat/completions gave the answer HTTP 500. "
-        'The endpoint says: {"error": {"message": "judge fake failure"}}',
-        "[3/3] Enriching demo-ci-pipeline ...",
+        "[2/3] Enriching demo-ci-pipeline ...",
     ] + _summary_lines(ci) + [
         "  -> Generated 3 structured remediation action(s).",
         "",
+        "[3/3] Enriching demo-contributor ...",
+        f"  Error enriching demo-contributor: {url}/chat/completions gave the answer HTTP 500. "
+        'The endpoint says: {"error": {"message": "judge fake failure"}}',
         f"Updated report with capability summaries: {_saved_path(run.stdout)}",
         "",
     ]
@@ -323,14 +323,15 @@ def test_pin_remote_endpoint_lines_and_n_sends_nothing() -> None:
     report = run.report()
     by_id = {p["id"]: p for p in report["principals"]}
     names = js.sub_names(report)
-    total_in = sum(_input_tokens(js.expected_payload(by_id[i], names)) for i in (js.DEMO_OWNER_ID, js.DEMO_CI_ID))
+    # Selection 1,3 is demo-owner and demo-contributor (CR-17 A3, J11).
+    total_in = sum(_input_tokens(js.expected_payload(by_id[i], names)) for i in (js.DEMO_OWNER_ID, js.DEMO_CONTRIBUTOR_ID))
     cost = total_in / 1_000_000 * 1.5 + 2 * 900 / 1_000_000 * 4.0
     _consent_screen_lines(
         run,
         f"  {js.FAKE_MODEL_NAME} via {url} (remote)",
         True,
         f"Total estimated cost ({js.FAKE_MODEL_NAME}, 2 principal(s)): ${cost:.6f}",
-        [js.DEMO_OWNER_ID, js.DEMO_CI_ID],
+        [js.DEMO_OWNER_ID, js.DEMO_CONTRIBUTOR_ID],
     )
 
 

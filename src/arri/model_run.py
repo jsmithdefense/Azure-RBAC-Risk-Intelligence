@@ -6,8 +6,8 @@ Usage:
 
 The tool answers one question: how does one model do the AI step? It sends
 the top N principals of the demo tenant to the configured model, one request
-for each. Then it writes one JSON file with the time, the action counts, the
-token usage and the estimated cost of each request.
+for each. Then it writes one JSON file with the time, the token usage and the
+estimated cost of each request. The AI step gives no actions (CR-18 K1).
 
 These are the rules:
 - The tool always uses the demo tenant of the package. It builds no Azure
@@ -183,9 +183,6 @@ def run(cfg: LLMConfig, count: int, secrets: Optional[list[str]] = None) -> dict
                     "ok": False,
                     "error": _scrub(message or type(exc).__name__, secrets),
                     "seconds": round(time.perf_counter() - started, 3),
-                    "raw_action_count": 0,
-                    "kept_action_count": 0,
-                    "changed_action_count": 0,
                     "usage": None,
                     # The cost of a request that failed is not known.
                     "estimated_cost_usd": None,
@@ -206,9 +203,6 @@ def run(cfg: LLMConfig, count: int, secrets: Optional[list[str]] = None) -> dict
                 "ok": True,
                 "error": None,
                 "seconds": round(detail["seconds"], 3),
-                "raw_action_count": detail["raw_action_count"],
-                "kept_action_count": detail["kept_action_count"],
-                "changed_action_count": detail["changed_action_count"],
                 "usage": usage,
                 "estimated_cost_usd": cost,
             }
@@ -255,22 +249,19 @@ def _print_table(data: dict[str, Any]) -> None:
     place = "loopback" if data["is_loopback"] else ("local network" if data["is_local"] else "remote")
     print(f"Model: {data['model']} at {data['endpoint_host']} ({place})")
     print()
-    print(f"{'Principal':<28} {'Result':<7} {'Seconds':>8} {'Raw':>4} {'Kept':>5} {'Changed':>8} {'Est. cost':>12}")
-    print("-" * 78)
+    print(f"{'Principal':<28} {'Result':<7} {'Seconds':>8} {'Est. cost':>12}")
+    print("-" * 58)
     for row in data["principals"]:
         print(
             f"{row['name']:<28} "
             f"{'ok' if row['ok'] else 'error':<7} "
             f"{row['seconds']:>8.3f} "
-            f"{row['raw_action_count']:>4} "
-            f"{row['kept_action_count']:>5} "
-            f"{row['changed_action_count']:>8} "
             f"{_cost_text(row['estimated_cost_usd']):>12}"
         )
         if not row["ok"]:
             print(f"  Error: {row['error']}")
     totals = data["totals"]
-    print("-" * 78)
+    print("-" * 58)
     print(
         f"{totals['ok']} of {totals['principals']} principal(s) gave a result in "
         f"{totals['seconds']:.3f} seconds. Estimated cost: {_cost_text(totals['estimated_cost_usd'])}."
@@ -335,7 +326,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         prog="python -m arri.model_run",
         description=(
             "Developer tool. Run the AI step on the demo tenant with the configured "
-            "model, and write the time, the counts, the usage and the estimated "
+            "model, and write the time, the usage and the estimated "
             "cost to a JSON file. It makes no Azure call."
         ),
     )

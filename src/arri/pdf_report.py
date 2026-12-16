@@ -63,23 +63,23 @@ def _p(text: str, style: ParagraphStyle) -> Paragraph:
     return Paragraph(xml, style)
 
 
-# The headings of the AI text (see engine._render_summary_text and
-# engine._render_insight_text). "If Compromised:" comes from the insight
-# mode of the GUI (CR-15, I6).
+# The headings of the AI text (see engine._render_insight_text, CR-15 I6).
+# A report of an earlier ARRI build can also have an action part. The PDF
+# shows no action (CR-18 K7). Thus the lines of that part go into "skip".
 _AI_HEADINGS = {
     "Capability Summary:": "cap",
     "If Compromised:": "comp",
-    "Recommended Actions:": "rec",
+    "Recommended Actions:": "skip",
 }
 
 
-def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str], list[str]]:
+def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str]]:
     """
     Divide the AI text at its headings. Return (capability lines,
-    if-compromised lines, recommended-action lines). Empty lines and the
-    heading lines are not in the result.
+    if-compromised lines). Empty lines, the heading lines and the lines of
+    an old action part are not in the result (CR-18 K7).
     """
-    parts: dict[str, list[str]] = {"cap": [], "comp": [], "rec": []}
+    parts: dict[str, list[str]] = {"cap": [], "comp": [], "skip": []}
     section = ""
     for line in summary_text.splitlines():
         stripped = line.strip()
@@ -90,7 +90,7 @@ def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str], list[st
             continue
         if section:
             parts[section].append(stripped)
-    return parts["cap"], parts["comp"], parts["rec"]
+    return parts["cap"], parts["comp"]
 
 
 _HEADER_BG = colors.HexColor("#E8EEF8")
@@ -417,13 +417,12 @@ def generate_pdf_report(report_path: str) -> str:
             model = principal.get("ai_model")
             if isinstance(model, str) and model.strip():
                 story.append(_p(f"Model: {model.strip()}", body))
-            cap_lines, comp_lines, rec_lines = _split_ai_sections(principal["capability_summary"])
+            cap_lines, comp_lines = _split_ai_sections(principal["capability_summary"])
             # Print a sub-heading only when it has lines, in this fixed
             # order (CR-15, I6).
             parts = [
                 ("Capability Summary", cap_lines),
                 ("If Compromised", comp_lines),
-                ("Recommended Actions", rec_lines),
             ]
             parts = [(head, lines) for head, lines in parts if lines]
             for n, (head, lines) in enumerate(parts):

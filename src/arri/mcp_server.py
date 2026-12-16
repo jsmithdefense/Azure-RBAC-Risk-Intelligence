@@ -9,11 +9,11 @@ directly. There are three reasons:
 2. `Context.report_progress(progress, total, message)` is available. The
    analysis tool needs it, because the analysis can take 120 seconds. A tool
    that returns a dict also gets structuredContent automatically.
-3. `Context.elicit` is available. Version 1.1 needs it for the remediation tool,
-   because that tool must ask the user to agree.
+3. `Context.elicit` is available, for a later tool that must ask the user to
+   agree.
 
-No tool changes Azure. That is intentional. The server does not import the
-remediation engine, and it never builds an AuthorizationManagementClient. Three
+No tool changes Azure. That is intentional. ARRI has no code that writes to
+Azure (CR-18), and the server never builds an AuthorizationManagementClient. Three
 tools write local files only:
 - azure_rbac_analyze saves a report file. It uses the same writer as the CLI.
 - azure_rbac_enrich sends report data to the configured AI model, and writes
@@ -28,8 +28,8 @@ The server never opens a browser. The tools that read Azure use the sign-in
 that `arri login` saved (see signin.py). With no valid sign-in, they return a
 tool error that tells the user to do `arri login`.
 
-The prompt remediation_plan gives the AI instructions and the data of a
-report to the client's own model. It makes no model call.
+The prompt access_insight gives the AI insight instructions and the data of
+a report to the client's own model. It makes no model call (CR-18 K6).
 
 The server sends the list of classifications in three places: the server
 instructions, the description of each tool, and the resource
@@ -136,7 +136,7 @@ mcp = FastMCP(
         "report_id), and azure_rbac_explain_role to understand a single role. "
         "With a report_id, azure_rbac_enrich adds AI summaries (call it with "
         "dry_run=true first and show the plan to the user), "
-        "azure_rbac_export_pdf makes a PDF, and the remediation_plan prompt "
+        "azure_rbac_export_pdf makes a PDF, and the access_insight prompt "
         "gives the data to your own model. These tools never modify Azure; "
         "they only read it and write local report files.\n\n"
         + _VOCABULARY_NOTE
@@ -226,7 +226,7 @@ def _progress_reporter(ctx: Context):
         "ranked principals and the assignments of deleted principals. It also saves a local "
         "report file with the returned principals and returns its report_id "
         "and report_path. Use the report_id with azure_rbac_enrich, "
-        "azure_rbac_export_pdf and the remediation_plan prompt. Takes 30-120 "
+        "azure_rbac_export_pdf and the access_insight prompt. Takes 30-120 "
         "seconds. "
         + _VOCABULARY_NOTE
     ),
@@ -446,7 +446,7 @@ def _enrich(report_id: str, principal_ids: Optional[list[str]], dry_run: bool) -
     name="azure_rbac_enrich",
     annotations=_ENRICH_TOOL,
     description=(
-        "Add AI capability summaries and remediation actions to the principals "
+        "Add AI capability summaries and if-compromised analysis to the principals "
         "of a saved report (report_id from azure_rbac_analyze). This sends "
         "principal names, role names and scope paths to the configured AI "
         "model endpoint. Always call it first with dry_run=true (the default): "
@@ -509,16 +509,24 @@ async def azure_rbac_export_pdf(
     return await asyncio.to_thread(_export_pdf, report_id)
 
 
+# The first line of the prompt access_insight (CR-18 K6).
+_ACCESS_INSIGHT_LINE = (
+    "Describe what each Azure principal below can do. Use these instructions. "
+    "Do the task one time for each principal, and give one JSON object for "
+    "each principal. Do not change Azure."
+)
+
+
 @mcp.prompt(
-    name="remediation_plan",
+    name="access_insight",
     description=(
-        "Give the ARRI AI instructions and the data of a saved report to your "
-        "own model, so that it makes a remediation plan. It makes no model "
-        "call and writes no file. Omit principal_id to include every "
-        "principal in the report."
+        "Give the ARRI insight instructions and the data of a saved report to "
+        "your own model, so that it describes what each principal can do. It "
+        "makes no model call and writes no file. Omit principal_id to include "
+        "every principal in the report."
     ),
 )
-def remediation_plan(
+def access_insight(
     report_id: Annotated[
         str,
         Field(description="Report id from azure_rbac_analyze."),
@@ -529,9 +537,9 @@ def remediation_plan(
     ] = None,
 ) -> str:
     """
-    Make the prompt text: the system prompt of the AI step, then the payload
-    of each chosen principal. The payload is the same JSON that the AI step
-    sends to the model.
+    Make the prompt text: the K6 line, INSIGHT_PROMPT, then the payload of
+    each chosen principal (CR-18 K6). The payload is the same JSON that the
+    AI step sends to the model.
     """
     try:
         report = engine.load_report(engine.report_path_for(report_id))
@@ -543,16 +551,7 @@ def remediation_plan(
         raise PromptError(str(exc)) from exc
 
     sub_id_to_name = engine.subscription_names(report)
-    lines = [
-        "Make a remediation plan for the Azure principals below. Use these "
-        "instructions. Do the task one time for each principal, and give one "
-        "JSON object for each principal. Do not change Azure. Show the plan "
-        "to the user. The user decides which steps to do.",
-        "",
-        "Instructions:",
-        "",
-        engine.SYSTEM_PROMPT,
-    ]
+    lines = [_ACCESS_INSIGHT_LINE, "", "Instructions:", "", engine.INSIGHT_PROMPT]
     total = len(selected)
     # Each tenant ID that the scan knows becomes "<tenant-id>" (CR-17 J33).
     tenant_ids = report_mask_ids(report)

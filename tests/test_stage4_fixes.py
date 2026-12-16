@@ -85,7 +85,7 @@ mt = importlib.util.module_from_spec(_mspec)
 _mspec.loader.exec_module(mt)
 
 _EXPLAIN = "azure_rbac_explain_role"
-_STAGE2_TOOLS = {"azure_rbac_analyze", "azure_rbac_get_high_risk", _EXPLAIN}
+_STAGE2_TOOLS = {"azure_rbac_analyze", "azure_rbac_most_access", _EXPLAIN}  # v0.3.0: the renamed tool (CR-17 M1)
 _TIMEOUT = 60
 
 # The child gets no variable with one of these prefixes. FASTMCP_ variables

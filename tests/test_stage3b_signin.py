@@ -137,7 +137,7 @@ How the judge reads the contract:
   traceback (main() raises no exception other than SystemExit).
 - S6 "--tenant on a scan is not added": `arri --tenant X --demo` does not
   run a scan and does not exit with code 0.
-- S7, ruling L2: azure_rbac_get_high_risk gets no "summary". Outside demo
+- S7, ruling L2: azure_rbac_most_access (was get_high_risk) gets no "summary". Outside demo
   mode its result has exactly the keys principals and signed_in_as. In demo
   mode it has exactly the key principals.
 - S7 build_taxonomy: an AST check only. A run of its live path would write
@@ -175,7 +175,7 @@ mt = importlib.util.module_from_spec(_mspec)
 _mspec.loader.exec_module(mt)
 
 _ANALYZE = "azure_rbac_analyze"
-_HIGH = "azure_rbac_get_high_risk"
+_HIGH = "azure_rbac_most_access"  # v0.3.0: the renamed tool (CR-17 M1)
 _EXPLAIN = "azure_rbac_explain_role"
 _SUMMARY_KEYS = {"subscriptions_analyzed", "total_assignments", "unique_roles_assigned", "principals_found", "ai_enrichment"}
 _SIGNED_IN_AS = {"username": sb.USERNAME, "tenant_id": sb.TENANT_ID}

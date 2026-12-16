@@ -12,10 +12,10 @@ server on 127.0.0.1 takes the model calls. No test reads LLM_API_KEY.
 
 How the judge reads the contract:
 - M1 "keeps every key it has today and adds report_id and report_path": the
-  top-level keys are exactly today's five plus those two.
+  top-level keys are exactly the six of v0.3.0 (CR-17) plus those two.
 - M1 "the saved report's principal ids and cumulative scores equal those in
-  the CLI --demo report": same id set, and the same score for each id, with
-  top_n=10 (the CLI keeps 10).
+  the CLI --demo report": same id set, and the same rank for each id (v0.3.0,
+  CR-17: the rank replaces the score), with top_n=10 (the CLI keeps 10).
 - M1 "the same writer the CLI uses": the saved report has the same key sets
   (top level, metadata, principal, assignment, role_classifications) as a
   CLI demo report.
@@ -45,7 +45,8 @@ How the judge reads the contract:
   not in the text.
 - U: the server has exactly five tools: the three of stage 2,
   azure_rbac_enrich and azure_rbac_export_pdf. It has exactly one prompt,
-  remediation_plan. The input schemas of azure_rbac_get_high_risk and
+  remediation_plan. The input schemas of azure_rbac_most_access (the
+  renamed azure_rbac_get_high_risk, v0.3.0 CR-17 M1) and
   azure_rbac_explain_role equal today's (literals below). These two tools
   write no report file.
 - T: each test fails if the code builds an Azure credential or an
@@ -80,17 +81,24 @@ from arri.ai_enrichment import SYSTEM_PROMPT  # noqa: E402
 _ANALYZE = "azure_rbac_analyze"
 _ENRICH = "azure_rbac_enrich"
 _EXPORT = "azure_rbac_export_pdf"
-_HIGH = "azure_rbac_get_high_risk"
+_HIGH = "azure_rbac_most_access"
 _EXPLAIN = "azure_rbac_explain_role"
 _PROMPT = "remediation_plan"
 _TOOLS = {_ANALYZE, _ENRICH, _EXPORT, _HIGH, _EXPLAIN}
 _UNKNOWN_ID = "00000000-0000-0000-0000-0000000000ff"
 
-_ANALYZE_TODAY_KEYS = {"summary", "subscriptions", "subscription_risk_ranking", "role_classifications", "principals"}
+# v0.3.0 (CR-17 R2, O1, O3): no subscription_risk_ranking; the orphans and the
+# count of the unresolved principals are new.
+_ANALYZE_TODAY_KEYS = {
+    "summary", "subscriptions", "role_classifications", "principals",
+    "orphaned_assignments", "unresolved_principal_count",
+}
 _SUMMARY_KEYS = {"subscriptions_analyzed", "total_assignments", "unique_roles_assigned", "principals_found", "ai_enrichment"}
+# v0.3.0 (CR-17 R3): the access facts replace the score and the severity.
 _HIGH_PRINCIPAL_KEYS = {
-    "display_name", "principal_id", "principal_type", "cumulative_score", "severity",
-    "assignment_count", "riskiest_role", "group_member_count", "assignments",
+    "display_name", "principal_id", "principal_type", "rank", "resolution",
+    "group_member_count", "access_tier", "breadth", "spread", "assignment_count",
+    "access_summary", "capabilities", "assignments",
 }
 _PLAN_KEYS = {"endpoint", "model", "is_local", "data_leaves_machine", "principals", "estimated_cost_usd"}
 
@@ -296,36 +304,23 @@ def test_u_unchanged_tools_schema_and_annotations(iso) -> None:
 
 
 def test_u_unchanged_tools_results(iso) -> None:
-    from arri.analysis_api import explain_role, get_high_risk_principals
+    from arri.analysis_api import explain_role, run_analysis
 
     high = call_ok(_HIGH, {"limit": 5})
     assert set(high) == {"principals"}, sorted(high)
     for p in high["principals"]:
         assert set(p) == _HIGH_PRINCIPAL_KEYS, sorted(p)
-    assert high == {"principals": json.loads(json.dumps(get_high_risk_principals(5, None, resolve_names=True)))}
+    want = run_analysis(None, top_n=5, resolve_names=True)["principals"]
+    assert high == {"principals": json.loads(json.dumps(want))}
 
     owner = call_ok(_EXPLAIN, {"role_name": "Owner"})
     assert owner == json.loads(json.dumps(explain_role("Owner", None)))
     assert js.snapshot(iso.reports) == {}, "a read-only tool wrote a file"
 
 
-def test_u_taxonomy_resource(iso) -> None:
-    from arri.config_loader import load_risk_config
-    from arri.risk_model import CAPABILITY_BUCKETS
-
-    async def go(c):
-        return json.loads((await c.read_resource("azure-rbac://taxonomy"))[0].text)
-
-    data = _mcp(go)
-    weights = load_risk_config().role_weights
-    ordered = sorted(CAPABILITY_BUCKETS.items(), key=lambda item: -weights.get(item[0], 0))
-    assert data == {
-        "ordering": "most severe first, by risk_weight",
-        "weights_basis": "tool_judgment",
-        "classifications": [
-            {"name": b, "description": d, "risk_weight": weights.get(b)} for b, d in ordered
-        ],
-    }
+# test_u_taxonomy_resource is removed: it pinned the weights and the
+# "ordering" field. v0.3.0 removes both (CR-17 M2). tests/test_v030_cr17_mcp.py
+# pins the new resource.
 
 
 # ---------------------------------------------------------------------------
@@ -373,9 +368,9 @@ def test_m1_demo_report_matches_cli(iso) -> None:
     data = call_ok(_ANALYZE, {"top_n": 10})
     saved = json.loads(_resolve(data["report_path"]).read_text(encoding="utf-8"))
     cli_report = json.loads(js.demo_report_file()[1])
-    mcp_scores = {p["id"]: p["cumulative_score"] for p in saved["principals"]}
-    cli_scores = {p["id"]: p["cumulative_score"] for p in cli_report["principals"]}
-    assert mcp_scores == cli_scores
+    mcp_ranks = {p["id"]: p["rank"] for p in saved["principals"]}
+    cli_ranks = {p["id"]: p["rank"] for p in cli_report["principals"]}
+    assert mcp_ranks == cli_ranks
 
 
 def test_m1_two_calls_give_two_reports(iso) -> None:

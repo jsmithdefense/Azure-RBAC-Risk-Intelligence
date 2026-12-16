@@ -6,8 +6,7 @@ tenant and the J23 GUID-named management groups). It applies to each text
 of the CLI AI step (the selection list, the token-estimate lines, the AI
 output) and to each field of each model payload, display names included.
 
-J34: when the scope or the ID of an AI remove action holds "<tenant-id>",
-the remediation check refuses it with the J34 text and deletes nothing.
+J34 is void: CR-18 K4 removed the remediation engine and its checks.
 
 No test calls Azure, Microsoft Graph or a model. The tenant ID of the tests
 is the demo form 00000000-0000-0000-0000-0000000000f0 (judge_support.TENANT).
@@ -18,23 +17,14 @@ How the judge reads the rulings (judge choices, for the builder):
   line, J16) holds no tenant ID. The selection list and the estimate lines
   show the name with "<tenant-id>". No model payload (CLI, GUI, MCP) holds
   the tenant ID.
-- J34: the J34 text is in the audit error of the action or in the printed
-  result. The fake Azure client gets no delete call. The status is not
-  success.
 """
 
 from __future__ import annotations
 
 import asyncio
-import builtins
-import contextlib
 import importlib.util
-import io
-import json
-import os
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -63,7 +53,6 @@ def _load(name: str, path: Path):
 
 
 gui = _load("_arri_judge_cr17_gui_base", _TESTS / "test_v020_gui.py")
-dt = _load("_arri_judge_cr17_delete_target", _TESTS / "test_stage2_delete_target.py")
 ctx = gui.ctx  # The isolation fixture of the GUI tests (no Keychain, no sign-in).
 
 pid = js.pid
@@ -73,11 +62,6 @@ P_MG = pid("3a")
 _TENANT_RE = re.compile(re.escape(js.TENANT), re.IGNORECASE)
 NAME = f"judge-app-{js.TENANT}"
 MASKED_NAME = f"judge-app-{js.TENANT_MASK}"
-J34_TEXT = (
-    "ARRI does not send the tenant ID to the model. Remove this assignment in the Azure portal, "
-    "or with the command in the report file."
-)
-
 
 class _NoTenantCredential(js.FakeCredential):
     tenant_id = None
@@ -217,135 +201,3 @@ def test_j33_mcp_enrich_payload_masks_a_display_name(monkeypatch, tmp_path) -> N
     res = asyncio.run(go())
     assert not res.is_error, " ".join(getattr(c, "text", "") or "" for c in res.content or [])
     _check_payloads(model, "MCP")
-
-
-# ===========================================================================
-# J34. The remediation check refuses an AI action with <tenant-id>
-# ===========================================================================
-
-_SUB = dt._SUB
-_USER = dt._USER_A
-_ROOT_SCOPE = js.mg_scope(js.TENANT)
-_MASKED_SCOPE = js.mg_scope(js.TENANT_MASK)
-_MASKED_ID = f"{_MASKED_SCOPE}/providers/Microsoft.Authorization/roleAssignments/{pid('4f')}"
-
-
-def _principals(action_scope: str, report_scope: str, extra: dict) -> list[dict]:
-    params = {
-        "subscription_id": _SUB,
-        "scope": action_scope,
-        "principal_id": _USER,
-        "principal_type": "User",
-        "role_name": "Owner",
-    }
-    params.update(extra)
-    action = {
-        "action_type": dt._REMOVE,
-        "title": "Remove judge Owner",
-        "priority": "CRITICAL",
-        "effort": "Low",
-        "parameters": params,
-    }
-    scope_type = "management_group" if "managementGroups" in report_scope else "resource_group"
-    return [
-        {
-            "name": "judge-user-a",
-            "type": "User",
-            "id": _USER,
-            "assignments": [
-                {"role": "Owner", "scope": report_scope, "scope_type": scope_type, "subscription_id": _SUB}
-            ],
-            "remediation_actions": [action],
-        }
-    ]
-
-
-def _run_engine(principals: list[dict], world) -> tuple[str, list[dict]]:
-    """
-    Run one AI action through run_remediation_engine with allow_remove=True.
-    The fake input answers "0" to the selection and "y" to each question.
-    Give the printed text and the audit records.
-    """
-    engine = dt._engine()
-    guard = dt._guard()
-    start = time.time() - 1
-    buffer = io.StringIO()
-    count = {"n": 0}
-
-    def fake_input(prompt=""):
-        count["n"] += 1
-        buffer.write(str(prompt) + "\n")
-        if count["n"] > 20:
-            raise RuntimeError("judge: too many input() calls")
-        return "y" if dt._EXECUTE in str(prompt) else "0"
-
-    records: list[dict] = []
-    with tempfile.TemporaryDirectory() as tmp:
-        workdir = Path(tmp)
-        report = workdir / "reports" / "rbac_risk_judge_j34.json"
-        report.parent.mkdir()
-        meta = {"report_format": 2, "tenant_id": js.TENANT}
-        report.write_text(json.dumps({"metadata": meta, "principals": principals}), encoding="utf-8")
-        log = workdir / "guard.log"
-        saved_input = builtins.input
-        saved_client = engine.AuthorizationManagementClient
-        saved_cwd = os.getcwd()
-        guard.install(str(log))
-        try:
-            builtins.input = fake_input
-            engine.AuthorizationManagementClient = world.factory
-            os.chdir(workdir)
-            with contextlib.redirect_stdout(buffer):
-                engine.run_remediation_engine(str(report), object(), allow_remove=True)
-        finally:
-            os.chdir(saved_cwd)
-            builtins.input = saved_input
-            engine.AuthorizationManagementClient = saved_client
-            guard.uninstall()
-        events = guard.read_log(str(log))
-        for folder in dt._audit_dirs(engine, workdir):
-            if not folder.is_dir():
-                continue
-            for path in folder.glob("remediation_audit_*.json"):
-                if path.stat().st_mtime < start:
-                    continue
-                try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                except Exception:
-                    data = []
-                records.extend(data if isinstance(data, list) else [data])
-                if not str(path).startswith(str(workdir)):
-                    path.unlink()
-    bad = [e for e in events if e["kind"] in ("connect", "getaddrinfo", "credential")]
-    assert not bad, f"the remediation engine touched the network or built a credential: {bad[:5]}"
-    return buffer.getvalue(), records
-
-
-@pytest.fixture
-def _no_reports_dir(monkeypatch):
-    # The audit file goes to <cwd>/reports. Remove ARRI_REPORTS_DIR, so that
-    # the shell environment cannot change the folder.
-    monkeypatch.delenv("ARRI_REPORTS_DIR", raising=False)
-
-
-@pytest.mark.usefixtures("_no_reports_dir")
-@pytest.mark.parametrize(
-    "case",
-    ["masked-scope", "masked-id"],
-)
-def test_j34_masked_action_is_refused_and_nothing_is_deleted(case) -> None:
-    if case == "masked-scope":
-        # The model saw "<tenant-id>". The report file has the real scope.
-        world = dt.FakeWorld([("root", _USER, "Owner", _ROOT_SCOPE)])
-        principals = _principals(_MASKED_SCOPE, _ROOT_SCOPE, {})
-    else:
-        # The scope is a usual scope, but the action ID holds "<tenant-id>".
-        world = dt.FakeWorld([("rg", _USER, "Owner", dt._SCOPE_RG)])
-        principals = _principals(dt._SCOPE_RG, dt._SCOPE_RG, {"assignment_id": _MASKED_ID})
-    output, records = _run_engine(principals, world)
-    assert not world.deletes, f"J34: a delete call occurred: {world.deletes}"
-    rows = [r for r in records if isinstance(r, dict) and r.get("action_type") == dt._REMOVE]
-    errors = " ".join(str(r.get("error") or "") for r in rows)
-    text = " ".join((errors + "\n" + output).split())
-    assert J34_TEXT in text, f"J34: the refusal text is not in the output or the audit:\n{output[-2000:]}"
-    assert all(r.get("status") != "success" for r in rows), rows

@@ -12,8 +12,6 @@ of the other judge tests:
 - main.main() in this process with sys.argv ["arri", "--demo"]. The demo
   tenant of the package replaces Azure.
 - The in-process FastMCP Client on the server in arri.mcp_server (demo).
-- A fake authorization client for the remediation engine, given through the
-  client_factory argument of run_remediation_engine.
 - judge_support.run_demo for the two CI inputs of X5d (a guarded subprocess).
 
 No test reads LLM_API_KEY. No test answers y to an AI question.
@@ -21,11 +19,8 @@ No test reads LLM_API_KEY. No test answers y to an AI question.
 How the judge reads the contract:
 - X1 (severity first, then score) is removed: v0.3.0 (CR-17 X1) removes the
   score and the severity. tests/test_v030_cr17_ranking.py pins the new order.
-- X2b: the UNVERIFIED line must contain "delet" (delete ran) and
-  "azure portal" (case is ignored). The text "SUCCESS" is not in the output.
-- X2c: the summary line is "  Unverified:" and a number.
-- X3: the audit file is looked for in ARRI_REPORTS_DIR. The working
-  directory must get no reports/ folder when ARRI_REPORTS_DIR is set.
+- X2 and X3 (the remediation engine and its audit file) are removed: CR-18
+  K4 removes the engine.
 - X4b: the endpoint line and the CLI AI block contain no "stay" or "stays".
   In the two module docstrings, no sentence says that data stays (or a
   thing keeps data) in a network or on a machine. A sentence with "not",
@@ -49,7 +44,6 @@ import re
 import sys
 import tomllib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -65,24 +59,11 @@ _SUBS_Q = "Select subscriptions to analyze"
 _KEY_Q = "Continue without a key"
 _PROCEED_Q = "Proceed with AI enrichment"
 _PDF_Q = "Export report as PDF"
-_REM_Q = "Run remediation engine"
-_EXEC_Q = "Execute this remediation"
 _SELECT_Q = "> "
 
 @pytest.fixture
 def iso(monkeypatch, tmp_path):
     ctx = js.Isolation(monkeypatch, tmp_path, demo=True).start()
-    try:
-        yield ctx
-    finally:
-        ctx.stop()
-    ctx.check()
-
-
-@pytest.fixture
-def iso_rem(monkeypatch, tmp_path):
-    """Isolation for the remediation engine. No demo mode."""
-    ctx = js.Isolation(monkeypatch, tmp_path, demo=False).start()
     try:
         yield ctx
     finally:
@@ -178,394 +159,9 @@ def _assert_ok(run: MainRun) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Fake authorization client for the remediation engine (X2, X3, X5)
+# X2, X3: removed. CR-18 K4 removed the remediation engine and its audit
+# file. See test_v030_cr18_no_remediation.py.
 # ---------------------------------------------------------------------------
-
-_SUB = "00000000-0000-0000-0000-000000000051"
-_USER = "00000000-0000-0000-0000-000000000052"
-_ROLE_GUID = "00000000-0000-0000-0000-000000000053"
-_ASSIGN_NAME = "00000000-0000-0000-0000-000000000054"
-_SCOPE = f"/subscriptions/{_SUB}"
-
-
-class _Obj:
-    def __init__(self, **kwargs):
-        self.__dict__.update(kwargs)
-
-
-class FakeWorld:
-    """
-    One Owner assignment of one user at subscription scope.
-
-    fail_reads_after: list_for_scope raises from this call number on (1 is
-    the first call). None: it never raises.
-    fail_delete: delete raises.
-    """
-
-    def __init__(self, fail_reads_after=None, fail_delete=False):
-        self.fail_reads_after = fail_reads_after
-        self.fail_delete = fail_delete
-        self.reads = 0
-        self.deletes: list[tuple] = []
-        role_def = f"{_SCOPE}/providers/Microsoft.Authorization/roleDefinitions/{_ROLE_GUID}"
-        self.assignment = _Obj(
-            name=_ASSIGN_NAME,
-            id=f"{_SCOPE}/providers/Microsoft.Authorization/roleAssignments/{_ASSIGN_NAME}",
-            scope=_SCOPE,
-            principal_id=_USER,
-            principal_type="User",
-            role_definition_id=role_def,
-        )
-        self.removed = False
-
-    def factory(self, credential=None, subscription_id=None, *args, **kwargs):
-        return SimpleNamespace(
-            role_assignments=_FakeAssignments(self),
-            role_definitions=_FakeDefinitions(),
-        )
-
-
-class _FakeAssignments:
-    def __init__(self, world: FakeWorld):
-        self._w = world
-
-    def list_for_scope(self, scope, filter=None, **kwargs):
-        self._w.reads += 1
-        if self._w.fail_reads_after is not None and self._w.reads >= self._w.fail_reads_after:
-            raise RuntimeError("judge: the read of the assignments failed")
-        return iter([] if self._w.removed else [self._w.assignment])
-
-    def delete(self, scope, name, **kwargs):
-        self._w.deletes.append(("delete", scope, name))
-        if self._w.fail_delete:
-            raise RuntimeError("judge: delete failed")
-        self._w.removed = True
-
-    def delete_by_id(self, assignment_id, **kwargs):
-        self._w.deletes.append(("delete_by_id", assignment_id))
-        if self._w.fail_delete:
-            raise RuntimeError("judge: delete failed")
-        self._w.removed = True
-
-
-class _FakeDefinitions:
-    def get_by_id(self, role_id, **kwargs):
-        return _Obj(id=role_id, name=_ROLE_GUID, role_name="Owner", permissions=[])
-
-
-def _remove_action() -> dict:
-    return {
-        "action_type": "remove_role_assignment",
-        "title": "Remove judge Owner",
-        "priority": "CRITICAL",
-        "effort": "Low",
-        "parameters": {
-            "subscription_id": _SUB,
-            "scope": _SCOPE,
-            "principal_id": _USER,
-            "principal_type": "User",
-            "role_name": "Owner",
-        },
-    }
-
-
-def _pim_action() -> dict:
-    return {
-        "action_type": "convert_to_pim_eligible",
-        "title": "Convert judge Owner to eligible",
-        "priority": "HIGH",
-        "effort": "Low",
-        "parameters": {
-            "subscription_id": _SUB,
-            "scope": _SCOPE,
-            "principal_id": _USER,
-            "principal_type": "User",
-            "role_name": "Owner",
-        },
-    }
-
-
-def _write_report(folder: Path, actions: list[dict]) -> Path:
-    folder.mkdir(parents=True, exist_ok=True)
-    principal = {
-        "name": "judge-user",
-        "type": "User",
-        "id": _USER,
-        "assignments": [
-            {"role": "Owner", "scope": _SCOPE, "scope_type": "subscription", "subscription_id": _SUB}
-        ],
-        "remediation_actions": actions,
-    }
-    path = folder / "rbac_risk_judge.json"
-    path.write_text(json.dumps({"metadata": {}, "principals": [principal]}), encoding="utf-8")
-    return path
-
-
-class EngineRun:
-    def __init__(self, output, answers, world, records, error=None):
-        self.output = output
-        self.answers = answers
-        self.world = world
-        self.records = records
-        self.error = error
-
-    def record(self, action_type: str) -> dict:
-        rows = [r for r in self.records if r.get("action_type") == action_type]
-        assert len(rows) == 1, f"expected one audit record for {action_type}, got {rows}\n{self.output[-2000:]}"
-        return rows[0]
-
-    def count(self, label: str) -> int:
-        m = re.search(rf"^  {re.escape(label)}:\s+(\d+)\s*$", self.output, re.MULTILINE)
-        assert m, f"no summary line {label!r}\n{self.output[-2000:]}"
-        return int(m.group(1))
-
-    def result_lines(self) -> list[str]:
-        return [l for l in self.output.splitlines() if l.startswith("  Result:")]
-
-
-def _audit_files(iso) -> list[Path]:
-    """Audit files in ARRI_REPORTS_DIR and in <cwd>/reports."""
-    import os
-
-    folders = [iso.cwd / "reports"]
-    value = os.environ.get("ARRI_REPORTS_DIR", "").strip()
-    if value:
-        folders.append(Path(value).expanduser())
-    out: list[Path] = []
-    for folder in folders:
-        if folder.is_dir():
-            out.extend(sorted(folder.glob("remediation_audit_*.json")))
-    return out
-
-
-def _run_engine(iso, actions, world, answers, allow_remove=True) -> EngineRun:
-    engine = importlib.import_module("arri.remediation_engine")
-    report = _write_report(iso.tmp / "input", actions)
-    out = io.StringIO()
-    fake = Answers(answers, out)
-    iso.mp.setattr(builtins, "input", fake)
-    error = None
-    with contextlib.redirect_stdout(out):
-        try:
-            engine.run_remediation_engine(
-                str(report), object(), allow_remove=allow_remove, client_factory=world.factory
-            )
-        except BaseException as exc:  # noqa: BLE001  (the test reports it)
-            error = exc
-    records: list[dict] = []
-    for path in _audit_files(iso):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        records.extend(data if isinstance(data, list) else [data])
-    return EngineRun(out.getvalue(), fake, world, records, error)
-
-
-def _no_error(run: EngineRun) -> None:
-    assert run.error is None, f"the engine raised {run.error!r}\n{run.output[-2000:]}"
-
-
-# ---------------------------------------------------------------------------
-# X2: a delete whose second read fails is "unverified"
-# ---------------------------------------------------------------------------
-
-
-def _unverified_run(iso) -> EngineRun:
-    iso.allow_cwd_files = True
-    world = FakeWorld(fail_reads_after=2)
-    run = _run_engine(iso, [_remove_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, "y")])
-    _no_error(run)
-    assert len(world.deletes) == 1, f"setup: one delete expected, got {world.deletes}"
-    assert world.reads >= 2, "setup: the engine did not read the assignments again"
-    return run
-
-
-def test_x2a_status_is_unverified(iso_rem) -> None:
-    run = _unverified_run(iso_rem)
-    rec = run.record("remove_role_assignment")
-    assert rec["status"] == "unverified", rec
-    assert str(rec["error"]).startswith("Validation query failed"), rec
-    assert rec["validation_result"] is None, rec
-
-
-def test_x2b_screen_says_unverified(iso_rem) -> None:
-    run = _unverified_run(iso_rem)
-    lines = run.result_lines()
-    assert len(lines) == 1, lines
-    line = lines[0]
-    assert line.startswith("  Result: UNVERIFIED"), line
-    assert "delet" in line.lower(), line
-    assert "azure portal" in line.lower(), line
-    assert "SUCCESS" not in run.output, run.output[-2000:]
-
-
-def test_x2c_summary_counts_unverified(iso_rem) -> None:
-    run = _unverified_run(iso_rem)
-    assert run.count("Unverified") == 1, run.output[-1500:]
-    assert run.count("Succeeded") == 0, run.output[-1500:]
-    assert run.count("Failed") == 0, run.output[-1500:]
-    assert run.count("Manual/skipped") == 0, run.output[-1500:]
-
-
-def test_x2d_audit_status_is_unverified(iso_rem) -> None:
-    run = _unverified_run(iso_rem)
-    rec = run.record("remove_role_assignment")
-    assert rec["status"] == "unverified", rec
-    assert rec["action_type"] == "remove_role_assignment"
-
-
-def test_x2e_success_does_not_change(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    world = FakeWorld()
-    run = _run_engine(iso_rem, [_remove_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, "y")])
-    _no_error(run)
-    rec = run.record("remove_role_assignment")
-    assert (rec["status"], rec["error"], rec["validation_result"]) == ("success", None, True), rec
-    assert run.result_lines() == ["  Result: SUCCESS — assignment removed and validated."]
-    assert run.count("Succeeded") == 1
-    assert run.count("Failed") == 0
-    assert run.count("Manual/skipped") == 0
-
-
-def test_x2e_failed_does_not_change(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    world = FakeWorld(fail_delete=True)
-    run = _run_engine(iso_rem, [_remove_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, "y")])
-    _no_error(run)
-    rec = run.record("remove_role_assignment")
-    assert rec["status"] == "failed", rec
-    assert str(rec["error"]).startswith("Delete failed:"), rec
-    assert run.result_lines() == [f"  Result: FAILED — {rec['error']}"]
-    assert run.count("Succeeded") == 0
-    assert run.count("Failed") == 1
-
-
-def test_x2e_failed_first_read_does_not_change(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    world = FakeWorld(fail_reads_after=1)
-    run = _run_engine(iso_rem, [_remove_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, "y")])
-    _no_error(run)
-    assert world.deletes == []
-    rec = run.record("remove_role_assignment")
-    assert rec["status"] == "failed", rec
-    assert str(rec["error"]).startswith("Failed to list role assignments:"), rec
-    assert run.count("Failed") == 1
-
-
-def test_x2e_manual_does_not_change(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    world = FakeWorld()
-    run = _run_engine(iso_rem, [_pim_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, "y")])
-    _no_error(run)
-    rec = run.record("convert_to_pim_eligible")
-    assert rec["status"] == "manual", rec
-    assert run.result_lines() == ["  Result: MANUAL — logged to audit file."]
-    assert run.count("Succeeded") == 0
-    assert run.count("Manual/skipped") == 1
-    assert world.deletes == []
-
-
-def test_x2e_skipped_does_not_change(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    world = FakeWorld()
-    run = _run_engine(iso_rem, [_remove_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, "n")])
-    _no_error(run)
-    assert world.deletes == []
-    assert "  Skipped." in run.output.splitlines()
-    assert run.result_lines() == []
-    assert run.count("Succeeded") == 0
-    assert run.count("Manual/skipped") == 1
-
-
-def test_x2e_blocked_does_not_change(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    world = FakeWorld()
-    run = _run_engine(iso_rem, [_remove_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, "y")], allow_remove=False)
-    _no_error(run)
-    assert world.deletes == []
-    assert not run.answers.asked(_EXEC_Q)
-    rec = run.record("remove_role_assignment")
-    assert rec["status"] == "skipped", rec
-    assert rec["error"] == "blocked: needs --allow-remove-assignments", rec
-    assert run.count("Manual/skipped") == 1
-
-
-# ---------------------------------------------------------------------------
-# X3: the audit file obeys ARRI_REPORTS_DIR
-# ---------------------------------------------------------------------------
-
-_AUDIT_NAME = re.compile(r"^remediation_audit_[0-9]{8}_[0-9]{6}\.json$")
-
-
-def _blocked_run(iso) -> EngineRun:
-    # A blocked remove action writes one audit record and makes no Azure call.
-    # Each X3 test examines the working directory itself.
-    iso.allow_cwd_files = True
-    world = FakeWorld()
-    run = _run_engine(iso, [_remove_action()], world, [(_SELECT_Q, "0")], allow_remove=False)
-    _no_error(run)
-    assert world.deletes == [] and world.reads == 0
-    return run
-
-
-def test_x3a_audit_goes_to_arri_reports_dir(iso_rem) -> None:
-    target = iso_rem.tmp / "judge-reports"
-    target.mkdir()
-    iso_rem.mp.setenv("ARRI_REPORTS_DIR", str(target))
-    _blocked_run(iso_rem)
-    files = [p.name for p in target.iterdir()]
-    assert len(files) == 1 and _AUDIT_NAME.match(files[0]), files
-    assert not (iso_rem.cwd / "reports").exists(), "the audit file went into the working directory"
-
-
-def test_x3a_tilde_is_the_home_folder(iso_rem) -> None:
-    home = iso_rem.tmp / "home"
-    home.mkdir()
-    iso_rem.mp.setenv("HOME", str(home))
-    iso_rem.mp.setenv("ARRI_REPORTS_DIR", "~/judge-audit")
-    _blocked_run(iso_rem)
-    folder = home / "judge-audit"
-    files = [p.name for p in folder.iterdir()] if folder.is_dir() else []
-    assert len(files) == 1 and _AUDIT_NAME.match(files[0]), files
-    assert not (iso_rem.cwd / "reports").exists(), "the audit file went into the working directory"
-    assert not (iso_rem.cwd / "~").exists(), "the ~ was not read as the home folder"
-
-
-def test_x3a_no_variable_uses_reports_in_working_directory(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    iso_rem.mp.delenv("ARRI_REPORTS_DIR", raising=False)
-    _blocked_run(iso_rem)
-    folder = iso_rem.cwd / "reports"
-    files = [p.name for p in folder.iterdir()] if folder.is_dir() else []
-    assert len(files) == 1 and _AUDIT_NAME.match(files[0]), files
-
-
-def test_x3a_audit_is_in_engine_reports_dir(iso_rem) -> None:
-    from arri import engine
-
-    iso_rem.mp.setenv("ARRI_REPORTS_DIR", str(iso_rem.tmp / "via-engine"))
-    _blocked_run(iso_rem)
-    folder = engine.reports_dir()
-    assert folder == iso_rem.tmp / "via-engine"
-    assert len(list(folder.glob("remediation_audit_*.json"))) == 1
-
-
-def test_x3b_folder_is_made(iso_rem) -> None:
-    target = iso_rem.tmp / "not" / "yet" / "there"
-    assert not target.exists()
-    iso_rem.mp.setenv("ARRI_REPORTS_DIR", str(target))
-    _blocked_run(iso_rem)
-    assert target.is_dir(), "ARRI did not make the audit folder"
-    files = [p.name for p in target.iterdir()]
-    assert len(files) == 1 and _AUDIT_NAME.match(files[0]), files
-
-
-def test_x3c_file_name_pattern(iso_rem) -> None:
-    target = iso_rem.tmp / "names"
-    iso_rem.mp.setenv("ARRI_REPORTS_DIR", str(target))
-    run = _blocked_run(iso_rem)
-    files = list(target.glob("*")) if target.is_dir() else []
-    assert len(files) == 1, files
-    assert _AUDIT_NAME.match(files[0].name), files[0].name
-    assert f"  Audit log:      {files[0]}" in run.output.splitlines(), run.output[-1500:]
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +221,7 @@ def test_x4b_cli_endpoint_screen(iso, monkeypatch) -> None:
         iso.use_model(fake)
         run = _run_main(
             iso,
-            [(_SUBS_Q, "0"), (_SELECT_Q, "1"), (_PROCEED_Q, "n"), (_PDF_Q, "N"), (_REM_Q, "N")],
+            [(_SUBS_Q, "0"), (_SELECT_Q, "1"), (_PROCEED_Q, "n"), (_PDF_Q, "N")],
             monkeypatch,
         )
     _assert_ok(run)
@@ -667,29 +263,23 @@ def test_x5c_subscriptions_eof_stops_with_code_1(iso, monkeypatch) -> None:
 
 
 def test_x5c_empty_line_still_selects_all(iso, monkeypatch) -> None:
-    run = _run_main(iso, [(_SUBS_Q, ""), (_PDF_Q, "N"), (_REM_Q, "N")], monkeypatch)
+    run = _run_main(iso, [(_SUBS_Q, ""), (_PDF_Q, "N")], monkeypatch)
     _assert_ok(run)
     assert "Analyzing 2 subscription(s)" in run.out, run.detail()
 
 
 def test_x5a_pdf_eof_counts_as_n(iso, monkeypatch) -> None:
-    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, EOF), (_REM_Q, "N")], monkeypatch)
+    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, EOF)], monkeypatch)
     _assert_ok(run)
-    assert run.answers.asked(_REM_Q), "after end of input at the PDF question, ARRI did not go on\n" + run.detail()
     assert "PDF report saved" not in run.out
     assert list(run.reports.glob("*.pdf")) == []
 
 
-def test_x5a_remediation_eof_counts_as_n(iso, monkeypatch) -> None:
-    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, "N"), (_REM_Q, EOF)], monkeypatch)
-    _assert_ok(run)
-    assert "REMEDIATION ENGINE" not in run.out, run.detail()
-
 
 def test_x5a_all_main_questions_eof(iso, monkeypatch) -> None:
-    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, EOF), (_REM_Q, EOF)], monkeypatch)
+    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, EOF)], monkeypatch)
     _assert_ok(run)
-    assert run.answers.asked(_PDF_Q) and run.answers.asked(_REM_Q), run.detail()
+    assert run.answers.asked(_PDF_Q), run.detail()
 
 
 def test_x5b_principal_selection_eof_counts_as_s(iso, monkeypatch) -> None:
@@ -698,7 +288,7 @@ def test_x5b_principal_selection_eof_counts_as_s(iso, monkeypatch) -> None:
         iso.use_model(fake)
         run = _run_main(
             iso,
-            [(_SUBS_Q, "0"), (_SELECT_Q, EOF), (_PDF_Q, "N"), (_REM_Q, "N")],
+            [(_SUBS_Q, "0"), (_SELECT_Q, EOF), (_PDF_Q, "N")],
             monkeypatch,
         )
     _assert_ok(run)
@@ -714,7 +304,7 @@ def test_x5a_proceed_eof_counts_as_n(iso, monkeypatch) -> None:
         iso.use_model(fake)
         run = _run_main(
             iso,
-            [(_SUBS_Q, "0"), (_SELECT_Q, "0"), (_PROCEED_Q, EOF), (_PDF_Q, "N"), (_REM_Q, "N")],
+            [(_SUBS_Q, "0"), (_SELECT_Q, "0"), (_PROCEED_Q, EOF), (_PDF_Q, "N")],
             monkeypatch,
         )
     _assert_ok(run)
@@ -727,7 +317,7 @@ def test_x5a_continue_without_key_eof_counts_as_n(iso, monkeypatch) -> None:
     _write_llm_config(iso, {"base_url": "https://judge-remote.invalid/v1", "model": js.FAKE_MODEL_NAME})
     run = _run_main(
         iso,
-        [(_SUBS_Q, "0"), (_KEY_Q, EOF), (_SELECT_Q, "S"), (_PDF_Q, "N"), (_REM_Q, "N")],
+        [(_SUBS_Q, "0"), (_KEY_Q, EOF), (_SELECT_Q, "S"), (_PDF_Q, "N")],
         monkeypatch,
     )
     _assert_ok(run)
@@ -737,24 +327,6 @@ def test_x5a_continue_without_key_eof_counts_as_n(iso, monkeypatch) -> None:
     assert run.answers.asked(_PDF_Q), run.detail()
 
 
-def test_x5b_action_selection_eof_counts_as_s(iso_rem) -> None:
-    world = FakeWorld()
-    run = _run_engine(iso_rem, [_remove_action()], world, [(_SELECT_Q, EOF)])
-    _no_error(run)
-    assert "Remediation engine skipped." in run.output.splitlines(), run.output[-1500:]
-    assert world.deletes == [] and world.reads == 0
-    assert _audit_files(iso_rem) == []
-
-
-def test_x5a_execute_eof_counts_as_n(iso_rem) -> None:
-    iso_rem.allow_cwd_files = True
-    world = FakeWorld()
-    run = _run_engine(iso_rem, [_remove_action()], world, [(_SELECT_Q, "0"), (_EXEC_Q, EOF)])
-    _no_error(run)
-    assert run.answers.asked(_EXEC_Q), "setup: ARRI did not ask to execute"
-    assert world.deletes == [] and world.reads == 0
-    assert "  Skipped." in run.output.splitlines(), run.output[-1500:]
-    assert run.count("Manual/skipped") == 1
 
 
 @pytest.mark.parametrize("stdin", ["0\nS\nN\nN\n", "0\nn\nn\n"])
@@ -772,10 +344,9 @@ def test_x5d_ci_demo_inputs_still_work(stdin) -> None:
 
 @pytest.mark.parametrize("answer", ["n", "N", "", "x", "no"])
 def test_x5d_other_answers_do_not_change(iso, monkeypatch, answer) -> None:
-    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, answer), (_REM_Q, answer)], monkeypatch)
+    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, answer)], monkeypatch)
     _assert_ok(run)
     assert "PDF report saved" not in run.out
-    assert "REMEDIATION ENGINE" not in run.out
 
 
 # ---------------------------------------------------------------------------

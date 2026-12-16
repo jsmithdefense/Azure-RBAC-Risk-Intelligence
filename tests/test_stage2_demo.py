@@ -24,10 +24,10 @@ How the judge reads the contract:
   principals. The builder may add more principals. Thus the CLI test checks
   only the names that rank high (demo-owner, demo-stacker) and the two
   subscription names. tests/test_stage2_mcp.py checks all 7 principals.
-- S2 "after the report: the AI step, then the PDF question, then the
-  remediation question". The test checks this order in the output. It finds
-  the PDF question by the text "PDF" and the remediation question by the text
-  "remediation" (case-insensitive). The exact words are not in the contract.
+- S2 "after the report: the AI step, then the PDF question". The test checks
+  this order in the output. It finds the PDF question by the text "PDF". The
+  exact words are not in the contract. CR-18 removed the remediation question
+  (see test_v030_cr18_no_remediation.py).
 - S3 "no model is configured": the test sets ARRI_LLM_CONFIG to a JSON file
   without base_url and removes LLM_BASE_URL. Then "AI ENRICHMENT SELECTION"
   must not appear.
@@ -235,7 +235,7 @@ def test_demo_runs_offline_and_writes_report() -> None:
     assert sub_names == {"demo-sub-prod", "demo-sub-dev"}, f"report subscriptions: {sub_names}"
 
 
-def test_demo_step_order_ai_then_pdf_then_remediation() -> None:
+def test_demo_step_order_ai_then_pdf() -> None:
     # Stage 3c, A6: the AI step asks only when a model is set.
     run = _run_demo(llm_config=_LOCAL_MODEL_CONFIG)
     assert run.returncode == 0, run.detail()
@@ -248,8 +248,6 @@ def test_demo_step_order_ai_then_pdf_then_remediation() -> None:
     assert ai_at > report_at, "the AI step is not after the report\n" + run.detail()
     pdf_at = _index(out, "PDF", ai_at, fold=True)
     assert pdf_at > ai_at, "the PDF question is not after the AI step\n" + run.detail()
-    rem_at = _index(out, "remediation", pdf_at, fold=True)
-    assert rem_at > pdf_at, "the remediation question is not after the PDF question"
 
 
 def test_demo_empty_line_selects_all_subscriptions() -> None:
@@ -268,23 +266,6 @@ def test_demo_still_asks_for_subscriptions() -> None:
     assert "Subscriptions analyzed: 1" in run.stdout, (
         "input 1 did not select one subscription\n" + run.detail()
     )
-
-
-def test_demo_remediation_runs_offline() -> None:
-    # Answer y to the remediation question. The engine must use a fake client.
-    # Stage 3c, A6: the second answer (S) is for the AI step. That question
-    # comes only when a model is set.
-    run = _run_demo(stdin="0\nS\nN\ny\nS\n", llm_config=_LOCAL_MODEL_CONFIG)
-    assert run.returncode == 0, run.detail()
-    _assert_guard_clean(run)
-
-
-def test_demo_remediation_with_flag_runs_offline() -> None:
-    run = _run_demo(
-        stdin="0\nS\nN\ny\nS\n", llm_config=_LOCAL_MODEL_CONFIG, extra_args=["--allow-remove-assignments"]
-    )
-    assert run.returncode == 0, run.detail()
-    _assert_guard_clean(run)
 
 
 # ---------------------------------------------------------------------------

@@ -40,6 +40,8 @@
   // The name of the Microsoft Learn page "Assign roles to groups, not
   // users". open_source() in Python knows its URL.
   var GROUPS_SOURCE = "groups_not_users";
+  // The name of the Azure Policy page of the owner flags (CR-17 L6, J26).
+  var OWNER_SOURCE = "owner_count";
   var STEP_COUNT = 6;
   // The number of principals that are ticked after a scan (CR-16 W7).
   var FIRST_TICKS = 3;
@@ -823,7 +825,7 @@
       $("sum-assignments").textContent = formatNumber(s.total_assignments);
       $("sum-roles").textContent = formatNumber(s.unique_roles_assigned);
       $("sum-principals").textContent = formatNumber(s.principals_found);
-      $("scoring-basis").textContent = res.ranking_basis || "";
+      $("ranking-basis").textContent = res.ranking_basis || "";
 
       // The subscriptions, in name order. The numbers are columns, not a
       // rank (CR-17 R2).
@@ -1828,6 +1830,9 @@
     $("export").addEventListener("click", onExport);
     $("groups-source").addEventListener("click", function () {
       openLearn(GROUPS_SOURCE);
+    });
+    $("owner-source").addEventListener("click", function () {
+      openLearn(OWNER_SOURCE);
     });
     $("detail-close").addEventListener("click", closeDetail);
     $("explain").addEventListener("click", onExplain);

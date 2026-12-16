@@ -191,7 +191,7 @@
         <div class="tile"><span id="sum-principals" class="tile-value">0</span><span class="tile-label">Principals</span></div>
       </div>
       <!-- The ranking basis (CR-17 A9). The text comes from results(). -->
-      <p id="scoring-basis" class="scoring"></p>
+      <p id="ranking-basis" class="ranking"></p>
 
       <!-- The subscriptions (CR-17 R2). The numbers are columns, not a rank. -->
       <div class="card">
@@ -202,7 +202,7 @@
           </thead>
           <tbody id="ranking-body"></tbody>
         </table>
-        <p class="muted small">Owners: the distinct principals with the built-in Owner role at the subscription or above it. A group counts as one principal. The Azure Policy count can be different. The owner flags are Azure Policy rules.</p>
+        <p class="muted small">Owners: the distinct principals with the built-in Owner role at the subscription or above it. A group counts as one principal. The Azure Policy count can be different. The owner flags are Azure Policy rules. <button id="owner-source" type="button" class="link-button source-link" title="Azure Policy: PCI DSS v3.2.1 requirement 7">Microsoft Learn</button></p>
         <p id="owner-zero" class="muted small" hidden>No Owner assignment visible to this sign-in.</p>
         <p class="muted small">Direct user assignments: Microsoft says to assign roles to groups, not users. <button id="groups-source" type="button" class="link-button source-link" title="Assign roles to groups, not users">Microsoft Learn</button></p>
       </div>

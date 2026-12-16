@@ -1,6 +1,6 @@
 /*
  * style.css: the style of the ARRI page.
- * System fonts only. No outside file. Severity shows as text and color.
+ * System fonts only. No outside file.
  */
 
 :root {
@@ -372,7 +372,7 @@ input:focus-visible {
   font-size: 12.5px;
 }
 
-.scoring {
+.ranking {
   margin: 0;
   color: var(--muted);
   font-size: 12.5px;

@@ -529,12 +529,23 @@ class _GuiCore:
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(f"ARRI cannot read the AI model settings: {_text(exc)}"))
 
+    def _busy_error(self) -> dict[str, Any] | None:
+        """Give the busy error while a job runs. Else give None (CR-16 R1)."""
+        with self._lock:
+            if self._job["state"] in _BUSY_STATES:
+                return _error(_BUSY_TEXT)
+        return None
+
     def save_model_settings(self, base_url: Any, model: Any) -> dict[str, Any]:
         """
         Save the endpoint URL and the model name in the user model settings
         file. Give the model_settings() value.
         """
         try:
+            # A job uses the settings. Change nothing while it runs (CR-16 R1).
+            busy = self._busy_error()
+            if busy:
+                return busy
             if not isinstance(base_url, str) or not isinstance(model, str):
                 return _error("The endpoint URL and the model name must be text.")
             try:
@@ -562,6 +573,10 @@ class _GuiCore:
     def save_api_key(self, key: Any) -> dict[str, Any]:
         """Save the API key in the secret store of the operating system. Never give it back."""
         try:
+            # A job uses the settings. Change nothing while it runs (CR-16 R1).
+            busy = self._busy_error()
+            if busy:
+                return busy
             if not isinstance(key, str) or not key.strip():
                 return _error("Type the API key.")
             if any(ch.isspace() for ch in key) or _has_control(key):
@@ -588,6 +603,10 @@ class _GuiCore:
     def clear_api_key(self) -> dict[str, Any]:
         """Delete the saved API key. A missing key is not an error."""
         try:
+            # A job uses the settings. Change nothing while it runs (CR-16 R1).
+            busy = self._busy_error()
+            if busy:
+                return busy
             try:
                 keystore.delete_api_key()
             except keystore.KeyStoreError as exc:

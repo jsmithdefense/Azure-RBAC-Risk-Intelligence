@@ -589,9 +589,9 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
         if granted_by:
             return _result("credential_access", granted_by, BASIS_MICROSOFT_DOCUMENTED, source)
 
-    # The rules below are in the order of the weights in
-    # config/risk_weights.json, the highest first. Thus a role that matches
-    # two rules gets the riskier bucket.
+    # The rules below are in a fixed order. A role that matches two rules
+    # gets the bucket of the first rule: data write before data read, and
+    # data read before narrow resource control and read only.
 
     # 4) Data plane write. The role can change or delete stored data. A verb
     #    write is a Microsoft rule. An "/action" write is tool judgment.

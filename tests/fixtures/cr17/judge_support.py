@@ -702,6 +702,7 @@ def run_cli_fake(
     *,
     credential: Any = None,
     model: Optional["FakeModelCalls"] = None,
+    prompts: Optional[list] = None,
 ) -> CliRun:
     """
     Run `arri` (not demo mode) in this process on the fakes. The answers are
@@ -735,6 +736,9 @@ def run_cli_fake(
         monkeypatch.setenv("LLM_MODEL", "judge-model")
 
     def fake_input(prompt: str = "") -> str:
+        if prompts is not None:
+            # CR-18 K3: a test reads each input prompt.
+            prompts.append(str(prompt))
         text = str(prompt).lower()
         if "pdf" in text or "remediation" in text:
             return "N"
@@ -928,22 +932,52 @@ class FakeModelCalls:
     ARRI masks the model output.
     """
 
-    def __init__(self, echo: str = ""):
+    def __init__(self, echo: str = "", actions: bool = False):
         self.payloads: list[str] = []
+        self.systems: list[str] = []
         self.echo = echo
+        # CR-18 K1: with actions=True, the reply also holds action keys.
+        # ARRI must ignore them.
+        self.actions = actions
         self._lock = __import__("threading").Lock()
 
     def __call__(self, cfg: Any, system_prompt: Any, payload_text: Any, *args: Any, **kwargs: Any):
         with self._lock:
             self.payloads.append(str(payload_text))
+            self.systems.append(str(system_prompt))
         text = f"judge summary at {self.echo}" if self.echo else "judge summary"
-        reply = {
+        reply: dict[str, Any] = {
             "capability_summary": [text],
             "if_compromised": [text],
             "recommended_actions": [],
             "remediation_actions": [],
         }
+        if self.actions:
+            reply["recommended_actions"] = [
+                {
+                    "priority": "High",
+                    "effort": "Low",
+                    "title": JUDGE_ACTION_TITLE,
+                    "why": "judge why",
+                    "steps": ["judge step"],
+                    "validation": "judge validation",
+                }
+            ]
+            reply["remediation_actions"] = [
+                {
+                    "action_type": "remove_role_assignment",
+                    "title": JUDGE_ACTION_TITLE,
+                    "priority": "High",
+                    "effort": "Low",
+                    "parameters": {"scope": "/subscriptions/" + pid("01"), "role_name": "Owner"},
+                }
+            ]
+            reply["action_type"] = "remove_role_assignment"
         return reply, None
+
+
+# The title of the fake model actions (CR-18 K1). No ARRI output shows it.
+JUDGE_ACTION_TITLE = "judge-action-title-k1"
 
 
 # ---------------------------------------------------------------------------

@@ -99,14 +99,15 @@ _SUBS = "/subscriptions/"
 _PROD = "00000000-0000-0000-0000-000000000001"
 _DEV = "00000000-0000-0000-0000-000000000002"
 
-# The payload that today's CLI sends to the model for demo-owner. The judge
-# took it from a run of main at eea85961. Keys and values are fixed.
+# A model payload for demo-owner. The judge took it from a run of main at
+# eea85961. v0.3.0 (CR-17 E1) changes the payload, so the golden tests of
+# the payload are removed; tests/test_v030_cr17_ai.py pins the new keys. The
+# transport tests still send this dict. v0.3.0 removes "severity" and
+# "cumulative_score" from it.
 DEMO_OWNER_PAYLOAD = {
     "principal_id": "00000000-0000-0000-0000-000000000011",
     "principal_name": "demo-owner",
     "principal_type": "User",
-    "severity": "Critical",
-    "cumulative_score": 200,
     "assignments": [
         {
             "role_name": "Owner",
@@ -183,6 +184,14 @@ def bad_network_events(events: list[dict], port: int | None = None) -> list[dict
 # ---------------------------------------------------------------------------
 
 
+def _first_of(data: dict, *names: str):
+    """Give the value of the first key in names that data has."""
+    for name in names:
+        if name in data:
+            return data[name]
+    raise KeyError(names[0])
+
+
 def model_reply(payload: dict) -> dict:
     """
     Give the fixed model answer for one principal payload.
@@ -196,17 +205,19 @@ def model_reply(payload: dict) -> dict:
       principal_type).
     """
     first = payload["assignments"][0]
+    # v0.3.0 (CR-17 E1): the payload can use the report key names (R3, R4).
+    role = _first_of(first, "role_name", "role")
     params = {
-        "principal_id": payload["principal_id"],
-        "principal_type": payload["principal_type"],
-        "role_name": first["role_name"],
+        "principal_id": _first_of(payload, "principal_id", "id"),
+        "principal_type": _first_of(payload, "principal_type", "type"),
+        "role_name": role,
         "scope": first["scope"],
         "subscription_id": first["subscription_id"],
-        "subscription_name": first["subscription_name"],
+        "subscription_name": first.get("subscription_name", first["subscription_id"]),
     }
     return {
         "capability_summary": [
-            f"{payload['principal_name']} can change {first['role_name']} resources.",
+            f"{_first_of(payload, 'principal_name', 'name')} can change {role} resources.",
             "   ",
             "Second judge sentence.",
         ],
@@ -493,33 +504,16 @@ def sub_names(report: dict) -> dict[str, str]:
 
 def expected_payload(report_principal: dict, sub_id_to_name: dict[str, str]) -> dict:
     """
-    Make today's model payload for one report principal.
+    Give the model payload for one report principal.
 
-    These are the rules of ai_enrichment._build_principal_payload at eea85961,
-    applied to the report JSON fields that report_writer writes.
+    v0.3.0 (CR-17 E1) changes the payload. The builder chooses its form, and
+    tests/test_v030_cr17_ai.py pins its keys. Thus this function gives the
+    payload of arri.engine.build_principal_payload. The pin tests still check
+    that the AI step sends that payload of the report principal.
     """
-    from arri.scope_utils import extract_scope_display_name
+    from arri.engine import build_principal_payload
 
-    return {
-        "principal_id": report_principal["id"],
-        "principal_name": report_principal["name"],
-        "principal_type": report_principal["type"],
-        "severity": report_principal["severity"],
-        "cumulative_score": report_principal["cumulative_score"],
-        "assignments": [
-            {
-                "role_name": a["role"],
-                "classification_bucket": a["classification"],
-                "triggering_action": a["triggering_action"] or "N/A",
-                "scope_display_name": extract_scope_display_name(a["scope"], a["scope_type"]),
-                "scope": a["scope"],
-                "scope_type": a["scope_type"],
-                "subscription_id": a["subscription_id"],
-                "subscription_name": sub_id_to_name.get(a["subscription_id"], a["subscription_id"]),
-            }
-            for a in report_principal["assignments"]
-        ],
-    }
+    return build_principal_payload(report_principal, sub_id_to_name)
 
 
 # ---------------------------------------------------------------------------

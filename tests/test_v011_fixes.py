@@ -19,8 +19,8 @@ of the other judge tests:
 No test reads LLM_API_KEY. No test answers y to an AI question.
 
 How the judge reads the contract:
-- X1: the expected demo order is written below as literals. Equal severity
-  and equal score keep the order of today's output (a stable sort).
+- X1 (severity first, then score) is removed: v0.3.0 (CR-17 X1) removes the
+  score and the severity. tests/test_v030_cr17_ranking.py pins the new order.
 - X2b: the UNVERIFIED line must contain "delet" (delete ran) and
   "azure portal" (case is ignored). The text "SUCCESS" is not in the output.
 - X2c: the summary line is "  Unverified:" and a number.
@@ -39,7 +39,6 @@ How the judge reads the contract:
 
 from __future__ import annotations
 
-import asyncio
 import builtins
 import contextlib
 import importlib
@@ -60,16 +59,6 @@ _spec = importlib.util.spec_from_file_location("_arri_judge_support_v011", _SUPP
 js = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(js)
 
-from arri.config_loader import load_risk_config  # noqa: E402
-from arri.models import RoleAssignmentRecord  # noqa: E402
-from arri import risk_model  # noqa: E402
-from arri.risk_model import (  # noqa: E402
-    SEVERITY_ORDER,
-    ScoredAssignment,
-    score_records,
-    summarize_principal_risk,
-)
-
 EOF = object()
 
 _SUBS_Q = "Select subscriptions to analyze"
@@ -79,51 +68,6 @@ _PDF_Q = "Export report as PDF"
 _REM_Q = "Run remediation engine"
 _EXEC_Q = "Execute this remediation"
 _SELECT_Q = "> "
-
-# The demo principals with their severity and score. These do not change.
-_DEMO_VALUES = {
-    "demo-owner": ("Critical", 200),
-    "demo-stacker": ("Critical", 195),
-    "demo-ci-pipeline": ("Critical", 135),
-    "demo-auditors": ("Low", 70),
-    "demo-group": ("High", 65),
-    "demo-contributor": ("High", 60),
-    "demo-backup-identity": ("High", 60),
-    "demo-reader": ("Low", 60),
-    "demo-secrets-app": ("Medium", 50),
-    "demo-user-alice": ("Medium", 50),
-    "demo-identity": ("Medium", 45),
-    "demo-network-team": ("Medium", 40),
-}
-
-# X1a and X1b: the demo order by severity, then by score.
-_DEMO_ORDER = [
-    "demo-owner",
-    "demo-stacker",
-    "demo-ci-pipeline",
-    "demo-group",
-    "demo-contributor",
-    "demo-backup-identity",
-    "demo-secrets-app",
-    "demo-user-alice",
-    "demo-identity",
-    "demo-network-team",
-    "demo-auditors",
-    "demo-reader",
-]
-_DEMO_TOP10 = _DEMO_ORDER[:10]
-
-# X1e: today's subscription ranking of the demo tenant.
-_DEMO_SUB_RANKING = [
-    ("demo-sub-prod", 545, 11, 9),
-    ("demo-sub-dev", 485, 9, 7),
-]
-
-
-# ---------------------------------------------------------------------------
-# Fixtures and helpers
-# ---------------------------------------------------------------------------
-
 
 @pytest.fixture
 def iso(monkeypatch, tmp_path):
@@ -231,260 +175,6 @@ def _write_llm_config(iso, body: dict) -> None:
 def _assert_ok(run: MainRun) -> None:
     assert run.code == 0, run.detail()
     assert "Traceback" not in run.text, run.detail()
-
-
-def _cli_names(stdout: str) -> list[str]:
-    return re.findall(r"^Name = (\S+)", stdout, re.MULTILINE)
-
-
-# ---------------------------------------------------------------------------
-# X1: rank principals by severity first, then by score
-# ---------------------------------------------------------------------------
-
-
-def _record(pid: str, role: str, sub: str, ptype: str = "User") -> RoleAssignmentRecord:
-    return RoleAssignmentRecord(
-        subscription_id=sub,
-        scope=f"/subscriptions/{sub}",
-        scope_type="subscription",
-        principal_id=pid,
-        principal_type=ptype,
-        role_definition_id=f"/subscriptions/{sub}/providers/Microsoft.Authorization/roleDefinitions/{role}",
-        role_name=role,
-    )
-
-
-def _sa(pid: str, score: int, severity: str, idx: int = 0) -> ScoredAssignment:
-    rec = RoleAssignmentRecord(
-        subscription_id="sub-judge",
-        scope=f"/subscriptions/sub-judge/resourceGroups/rg{idx}",
-        scope_type="resource_group",
-        principal_id=pid,
-        principal_type="User",
-        role_definition_id=f"role-{pid}-{idx}",
-        role_name=f"Judge Role {idx}",
-    )
-    return ScoredAssignment(
-        record=rec, score=score, severity=severity, bucket="custom_or_unknown", triggering_action=""
-    )
-
-
-def _rank_key(s) -> tuple[int, int]:
-    return (-SEVERITY_ORDER.index(s.cumulative_severity), -s.cumulative_score)
-
-
-def _narrow_role(cfg) -> str:
-    roles = sorted(r for r, b in cfg.role_taxonomy.items() if b == "resource_control_narrow")
-    assert roles, "the taxonomy has no resource_control_narrow role"
-    return roles[0]
-
-
-def test_x1a_contract_example_owner_ranks_above_two_narrow() -> None:
-    cfg = load_risk_config()
-    narrow = _narrow_role(cfg)
-    records = [
-        _record("p-narrow", narrow, "sub-a"),
-        _record("p-narrow", narrow, "sub-b"),
-        _record("p-owner", "Owner", "sub-a"),
-    ]
-    summaries = summarize_principal_risk(score_records(records, cfg), cfg)
-    by_id = {s.principal_id: s for s in summaries}
-    # Preconditions from the contract text.
-    assert (by_id["p-narrow"].cumulative_score, by_id["p-narrow"].cumulative_severity) == (90, "Medium")
-    assert (by_id["p-owner"].cumulative_score, by_id["p-owner"].cumulative_severity) == (75, "Critical")
-    assert [s.principal_id for s in summaries] == ["p-owner", "p-narrow"]
-
-
-def test_x1a_sort_by_severity_then_score() -> None:
-    cfg = load_risk_config()
-    items = [
-        _sa("p1", 70, "Low"),
-        _sa("p2", 65, "High"),
-        _sa("p3", 75, "Critical"),
-        _sa("p4", 45, "Medium", 1),
-        _sa("p4", 45, "Medium", 2),
-        _sa("p5", 160, "High"),
-        _sa("p6", 65, "High"),
-        _sa("p7", 65, "High", 1),
-        _sa("p7", 65, "High", 2),
-    ]
-    summaries = summarize_principal_risk(items, cfg)
-    got = [(s.principal_id, s.cumulative_severity, s.cumulative_score) for s in summaries]
-    assert got == [
-        ("p5", "Critical", 160),
-        ("p3", "Critical", 75),
-        ("p7", "High", 130),
-        ("p2", "High", 65),
-        ("p6", "High", 65),
-        ("p4", "Medium", 90),
-        ("p1", "Low", 70),
-    ], got
-    assert [_rank_key(s) for s in summaries] == sorted(_rank_key(s) for s in summaries)
-
-
-def test_x1a_uses_severity_order_constant() -> None:
-    assert SEVERITY_ORDER == ("Low", "Medium", "High", "Critical")
-    cfg = load_risk_config()
-    # One principal for each severity, given lowest severity first and with
-    # the highest score at the lowest severity.
-    items = [
-        _sa("low", 74, "Low"),
-        _sa("medium", 73, "Medium"),
-        _sa("high", 72, "High"),
-        _sa("critical", 75, "Critical"),
-    ]
-    summaries = summarize_principal_risk(items, cfg)
-    assert [s.cumulative_severity for s in summaries] == ["Critical", "High", "Medium", "Low"]
-
-
-def test_x1b_equal_severity_and_score_keep_input_order() -> None:
-    cfg = load_risk_config()
-    first = [_sa("zz-first", 65, "High"), _sa("mid-low", 70, "Low"), _sa("aa-second", 65, "High")]
-    got = [s.principal_id for s in summarize_principal_risk(first, cfg)]
-    assert got == ["zz-first", "aa-second", "mid-low"], got
-
-    second = [_sa("aa-second", 65, "High"), _sa("mid-low", 70, "Low"), _sa("zz-first", 65, "High")]
-    got = [s.principal_id for s in summarize_principal_risk(second, cfg)]
-    assert got == ["aa-second", "zz-first", "mid-low"], got
-
-
-def test_x1c_scores_and_severities_do_not_change() -> None:
-    cfg = load_risk_config()
-    narrow = _narrow_role(cfg)
-    records = [
-        _record("p-narrow", narrow, "sub-a"),
-        _record("p-narrow", narrow, "sub-b"),
-        _record("p-owner", "Owner", "sub-a"),
-        _record("p-reader", "Reader", "sub-a"),
-        _record("p-reader", "Reader", "sub-b"),
-        _record("p-sp", "Contributor", "sub-a", "ServicePrincipal"),
-    ]
-    scored = score_records(records, cfg)
-    summaries = summarize_principal_risk(scored, cfg)
-    assert {s.principal_id for s in summaries} == {"p-narrow", "p-owner", "p-reader", "p-sp"}
-    for s in summaries:
-        own = [a for a in scored if a.record.principal_id == s.principal_id]
-        assert s.cumulative_score == sum(a.score for a in own), s
-        highest = max(own, key=lambda a: a.score)
-        assert s.cumulative_severity == risk_model.cumulative_severity(
-            s.cumulative_score, highest.severity, cfg
-        ), s
-        assert s.highest_assignment.score == highest.score
-        # The assignments of one principal stay in score order.
-        scores = [a.score for a in s.risky_assignments]
-        assert scores == sorted(scores, reverse=True), scores
-        assert len(s.risky_assignments) == len(own)
-
-
-def test_x1c_demo_values_do_not_change(iso) -> None:
-    from arri import analysis_api
-
-    principals = analysis_api.get_high_risk_principals(limit=100)
-    got = {p["display_name"]: (p["severity"], p["cumulative_score"]) for p in principals}
-    assert got == _DEMO_VALUES, got
-
-
-def test_x1d_cli_list_and_top_10(iso, monkeypatch) -> None:
-    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, "N"), (_REM_Q, "N")], monkeypatch)
-    _assert_ok(run)
-    names = _cli_names(run.out)
-    assert names == _DEMO_TOP10, names
-
-
-def test_x1d_report_file_principals(iso, monkeypatch) -> None:
-    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, "N"), (_REM_Q, "N")], monkeypatch)
-    _assert_ok(run)
-    report = run.report()
-    names = [p["name"] for p in report["principals"]]
-    assert names == _DEMO_TOP10, names
-    for p in report["principals"]:
-        assert (p["severity"], p["cumulative_score"]) == _DEMO_VALUES[p["name"]], p["name"]
-
-
-def test_x1d_ai_selection_list_order(iso, monkeypatch) -> None:
-    # The AI selection lists the top principals in the same order.
-    fake = js.FakeModel()
-    with fake:
-        iso.use_model(fake)
-        run = _run_main(
-            iso,
-            [(_SUBS_Q, "0"), (_SELECT_Q, "S"), (_PDF_Q, "N"), (_REM_Q, "N")],
-            monkeypatch,
-        )
-    _assert_ok(run)
-    assert fake.requests == []
-    listed = re.findall(r"^\d+\. (\S+) \| Severity = ", run.out, re.MULTILINE)
-    assert listed == _DEMO_TOP10, listed
-
-
-def _mcp_call(name: str, args: dict) -> dict:
-    from fastmcp import Client, FastMCP
-
-    module = importlib.import_module("arri.mcp_server")
-    servers = [v for v in vars(module).values() if isinstance(v, FastMCP)]
-    assert len(servers) == 1, servers
-
-    async def go():
-        async with Client(servers[0]) as client:
-            res = await client.call_tool(name, args, raise_on_error=False)
-            assert not res.is_error, f"{name}({args}) failed: {res}"
-            data = getattr(res, "structured_content", None)
-            if isinstance(data, dict):
-                return data
-            for item in getattr(res, "content", None) or []:
-                text = getattr(item, "text", None)
-                if text:
-                    return json.loads(text)
-            raise AssertionError(f"{name} gave no data")
-
-    return asyncio.run(go())
-
-
-def test_x1d_mcp_analyze_order(iso) -> None:
-    data = _mcp_call("azure_rbac_analyze", {"top_n": 10, "resolve_names": True})
-    names = [p["display_name"] for p in data["principals"]]
-    assert names == _DEMO_TOP10, names
-    saved = json.loads(Path(data["report_path"]).read_text(encoding="utf-8"))
-    assert [p["name"] for p in saved["principals"]] == _DEMO_TOP10
-
-
-def test_x1d_mcp_get_high_risk_order(iso) -> None:
-    data = _mcp_call("azure_rbac_get_high_risk", {"limit": 100})
-    names = [p["display_name"] for p in data["principals"]]
-    assert names == _DEMO_ORDER, names
-    default = _mcp_call("azure_rbac_get_high_risk", {})
-    names = [p["display_name"] for p in default["principals"]]
-    assert names == _DEMO_TOP10, names
-
-
-def test_x1d_analysis_api_order(iso) -> None:
-    from arri import analysis_api
-
-    result = analysis_api.run_analysis(top_n=100)
-    assert [p["display_name"] for p in result["principals"]] == _DEMO_ORDER
-    top3 = analysis_api.get_high_risk_principals(limit=3)
-    assert [p["display_name"] for p in top3] == _DEMO_ORDER[:3]
-    top5 = analysis_api.get_high_risk_principals(limit=5)
-    assert [p["display_name"] for p in top5] == _DEMO_ORDER[:5]
-
-
-def test_x1e_subscription_ranking_does_not_change(iso) -> None:
-    from arri import analysis_api
-
-    ranking = analysis_api.run_analysis(top_n=10)["subscription_risk_ranking"]
-    got = [(s["name"], s["total_score"], s["assignment_count"], s["principal_count"]) for s in ranking]
-    assert got == _DEMO_SUB_RANKING, got
-
-
-def test_x1e_cli_subscription_ranking_does_not_change(iso, monkeypatch) -> None:
-    run = _run_main(iso, [(_SUBS_Q, "0"), (_PDF_Q, "N"), (_REM_Q, "N")], monkeypatch)
-    _assert_ok(run)
-    rows = re.findall(r"^(\d+)\s+(demo-sub-\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$", run.out, re.MULTILINE)
-    got = [(name, int(score), int(count), int(principals)) for _, name, score, count, principals in rows]
-    assert got == _DEMO_SUB_RANKING, run.detail()
-    ranking = run.report()["subscription_risk_ranking"]
-    got = [(s["name"], s["total_score"], s["assignment_count"], s["principal_count"]) for s in ranking]
-    assert got == _DEMO_SUB_RANKING, got
 
 
 # ---------------------------------------------------------------------------
@@ -601,8 +291,6 @@ def _write_report(folder: Path, actions: list[dict]) -> Path:
         "name": "judge-user",
         "type": "User",
         "id": _USER,
-        "severity": "Critical",
-        "cumulative_score": 75,
         "assignments": [
             {"role": "Owner", "scope": _SCOPE, "scope_type": "subscription", "subscription_id": _SUB}
         ],

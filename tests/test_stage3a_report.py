@@ -40,16 +40,20 @@ _spec = importlib.util.spec_from_file_location("_arri_judge_support_3a_report", 
 js = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(js)
 
-# Today's key sets (report_writer.py at eea85961).
-_TOP_KEYS = {"metadata", "subscription_risk_ranking", "principals", "role_classifications"}
-_META_KEYS = {"generated_timestamp", "subscriptions_analyzed", "total_assignments", "unique_roles"}
+# The key sets of v0.3.0 (CR-17 R1 to R5). The score and severity keys are
+# removed. The principal and assignment sets are the keys that must be there;
+# other keys are allowed (for example found_in_subscriptions, S4).
+_TOP_KEYS = {"metadata", "subscriptions", "principals", "role_classifications", "orphaned_assignments"}
+_META_KEYS = {"generated_timestamp", "subscriptions_analyzed", "total_assignments", "unique_roles", "report_format", "ranking"}
 _PRINCIPAL_KEYS = {
-    "name", "type", "id", "member_count", "severity", "cumulative_score", "riskiest_role", "assignments",
+    "rank", "name", "type", "id", "resolution", "member_count", "access_tier", "breadth", "spread",
+    "assignment_count", "access_summary", "capabilities", "assignments",
 }
 _ASSIGNMENT_KEYS = {
-    "severity", "score", "role", "classification", "triggering_action", "basis", "source",
-    "scope", "scope_type", "subscription_id",
+    "assignment_id", "role", "classification", "access_tier", "triggering_action", "basis", "source",
+    "scope", "scope_type", "subscription_id", "direct_user",
 }
+_REMOVED_KEYS = {"severity", "score", "cumulative_score", "riskiest_role", "scoring", "subscription_risk_ranking"}
 _ROLE_KEYS = {"role", "bucket", "triggering_action"}
 
 
@@ -106,15 +110,15 @@ def test_report_keys_are_todays_plus_additions() -> None:
     run = _run()
     report = run.report()
     assert set(report) == _TOP_KEYS, f"top-level keys: {sorted(report)}"
-    # Stage 3b (contract W2 and ruling L1) adds the key "scoring". The test
-    # permits it, and it does not make it necessary.
-    assert set(report["metadata"]) - {"scoring"} == _META_KEYS | {"report_id"}, (
-        f"metadata keys: {sorted(report['metadata'])}"
-    )
+    # v0.3.0 (CR-17 R1) removes the key "scoring" of stage 3b.
+    assert _META_KEYS | {"report_id"} <= set(report["metadata"]), f"metadata keys: {sorted(report['metadata'])}"
+    assert not (_REMOVED_KEYS & set(report["metadata"])), f"metadata keys: {sorted(report['metadata'])}"
     for p in report["principals"]:
-        assert set(p) == _PRINCIPAL_KEYS, f"principal keys of {p.get('name')}: {sorted(p)}"
+        assert _PRINCIPAL_KEYS <= set(p), f"principal keys of {p.get('name')}: {sorted(p)}"
+        assert not (_REMOVED_KEYS & set(p)), f"principal keys of {p.get('name')}: {sorted(p)}"
         for a in p["assignments"]:
-            assert set(a) == _ASSIGNMENT_KEYS, f"assignment keys: {sorted(a)}"
+            assert _ASSIGNMENT_KEYS <= set(a), f"assignment keys: {sorted(a)}"
+            assert not (_REMOVED_KEYS & set(a)), f"assignment keys: {sorted(a)}"
     for r in report["role_classifications"]:
         assert set(r) == _ROLE_KEYS | {"subscriptions"}, f"role_classifications keys: {sorted(r)}"
 

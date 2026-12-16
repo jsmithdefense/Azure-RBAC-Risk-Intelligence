@@ -315,8 +315,6 @@ def _report(role, scope, report_scopes=None):
             "name": "judge-user-a",
             "type": "User",
             "id": _USER_A,
-            "severity": "Critical",
-            "cumulative_score": 100,
             "assignments": [
                 {"role": role, "scope": s, "scope_type": "resource_group", "subscription_id": _SUB}
                 for s in scopes

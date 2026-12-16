@@ -213,8 +213,6 @@ def _principal(pid, ptype, name, assignments, actions=None):
         "name": name,
         "type": ptype,
         "id": pid,
-        "severity": "Critical",
-        "cumulative_score": 100,
         "assignments": [
             {"role": role, "scope": scope, "scope_type": "subscription", "subscription_id": _SUB_PROD}
             for role, scope in assignments

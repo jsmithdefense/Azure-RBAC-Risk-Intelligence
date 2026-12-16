@@ -131,14 +131,9 @@ def test_pin_system_prompt_is_todays_text() -> None:
     assert digest == js.SYSTEM_PROMPT_SHA256, "arri.ai_enrichment.SYSTEM_PROMPT changed"
 
 
-def test_pin_demo_owner_payload_golden() -> None:
-    run, fake = _full_run()
-    owner = fake.requests[0]["payload"]
-    assert owner == js.DEMO_OWNER_PAYLOAD
-    assert list(owner) == list(js.DEMO_OWNER_PAYLOAD), f"payload key order: {list(owner)}"
-    assert [list(a) for a in owner["assignments"]] == [
-        list(a) for a in js.DEMO_OWNER_PAYLOAD["assignments"]
-    ], "assignment key order changed"
+# test_pin_demo_owner_payload_golden is removed: it pinned the payload with the severity and the
+# score. v0.3.0 (CR-17 E1) changes the payload; tests/test_v030_cr17_ai.py
+# pins the new keys.
 
 
 def test_pin_each_payload_matches_report_principal() -> None:
@@ -231,7 +226,9 @@ def test_pin_full_ai_block_lines() -> None:
         "AI ENRICHMENT SELECTION",
         _RULE,
     ] + [
-        f"{i}. {p['name']} | Severity = {p['severity']} | Score = {p['cumulative_score']}"
+        # v0.3.0 (CR-17 C1): the rank and the access summary replace the
+        # severity and the score. The form of the line is a judge choice.
+        f"{i}. {p['name']} | Rank = {p['rank']} | {p['access_summary']}"
         for i, p in enumerate(report["principals"], 1)
     ] + [
         "",

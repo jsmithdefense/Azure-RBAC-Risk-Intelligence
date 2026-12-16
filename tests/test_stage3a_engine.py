@@ -248,16 +248,9 @@ def test_report_path_for_does_not_use_cwd_reports(iso) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_principal_payload_demo_owner_golden(iso) -> None:
-    engine = _engine()
-    _, report = _report(iso)
-    owner = next(p for p in report["principals"] if p["id"] == js.DEMO_OWNER_ID)
-    result = engine.build_principal_payload(owner, js.sub_names(report))
-    assert result == js.DEMO_OWNER_PAYLOAD
-    assert list(result) == list(js.DEMO_OWNER_PAYLOAD), f"key order: {list(result)}"
-    assert [list(a) for a in result["assignments"]] == [
-        list(a) for a in js.DEMO_OWNER_PAYLOAD["assignments"]
-    ], "assignment key order changed"
+# test_build_principal_payload_demo_owner_golden is removed: it pinned the payload with the severity and the
+# score. v0.3.0 (CR-17 E1) changes the payload; tests/test_v030_cr17_ai.py
+# pins the new keys.
 
 
 def test_build_principal_payload_each_principal(iso) -> None:

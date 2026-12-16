@@ -20,6 +20,13 @@ from typing import Any, Iterable, Optional
 
 from .config_loader import RiskConfig
 from .models import RoleAssignmentRecord
+from .scope_utils import (
+    TENANT_ROOT_GROUP_NAME,
+    extract_scope_display_name,
+    holds_tenant_id,
+    management_group_name,
+    mask_tenant,
+)
 
 
 # This is the full list of capability classifications, and the meaning of each
@@ -542,6 +549,53 @@ def remove_command(assignment_id: str) -> str:
     return f"az role assignment delete --ids {assignment_id}"
 
 
+# The command text of an orphan with the tenant ID in its assignment ID
+# (CR-17 J12). The CLI, the PDF and the GUI show this text. The report file
+# keeps the full command.
+TENANT_ID_IN_REPORT_TEXT = "The full assignment ID is in the report file. It holds your tenant ID."
+
+
+def display_orphan(orphan: dict[str, Any], tenant_ids: Iterable[str]) -> dict[str, Any]:
+    """
+    Give a copy of one orphan for the CLI, the PDF or the GUI (CR-17 J12).
+
+    The copy has "<tenant-id>" in place of the tenant ID in each text. When
+    the assignment ID holds the tenant ID, the command becomes
+    TENANT_ID_IN_REPORT_TEXT. Each other orphan keeps its full command.
+    """
+    tenants = [t for t in tenant_ids if t]
+    out = dict(orphan)
+    in_id = holds_tenant_id(str(orphan.get("assignment_id", "")), tenants)
+    for key, value in orphan.items():
+        if isinstance(value, str):
+            out[key] = mask_tenant(value, tenants)
+    if in_id or holds_tenant_id(str(orphan.get("remove_command", "")), tenants):
+        out["remove_command"] = TENANT_ID_IN_REPORT_TEXT
+    return out
+
+
+def report_tenant_ids(report: dict[str, Any]) -> set[str]:
+    """
+    Find the tenant ID in a report file (CR-17 J12).
+
+    The report does not name the tenant. But the scope of each assignment at
+    the tenant root group has the display name "Tenant root group", and the
+    name of that management group is the tenant ID.
+    """
+    found: set[str] = set()
+    items: list[Any] = list(report.get("orphaned_assignments") or [])
+    for principal in report.get("principals") or []:
+        if isinstance(principal, dict):
+            items.extend(principal.get("assignments") or [])
+    for item in items:
+        if not isinstance(item, dict) or item.get("scope_display_name") != TENANT_ROOT_GROUP_NAME:
+            continue
+        name = management_group_name(str(item.get("scope", "")))
+        if name:
+            found.add(name)
+    return found
+
+
 def unresolved_line(count: int) -> str:
     """The count line of the unresolved principals (O3, J4)."""
     if count == 1:
@@ -557,12 +611,18 @@ def orphan_lines(orphans: list[dict[str, Any]], unresolved_count: int) -> list[s
     return lines
 
 
-def orphaned_assignments(principals: list[PrincipalAccess], resolutions: dict[str, str]) -> list[dict[str, Any]]:
+def orphaned_assignments(
+    principals: list[PrincipalAccess],
+    resolutions: dict[str, str],
+    tenant_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
     """
     Give each assignment of a not_found principal (CR-17 O1).
 
     principals: all principals of the scan, in the final order.
     resolutions: principal ID -> resolution.
+    tenant_id: the tenant of the sign-in, or None. It gives the scope
+    display name "Tenant root group" (CR-17 S2, J12).
     """
     out = []
     for p in principals:
@@ -579,6 +639,7 @@ def orphaned_assignments(principals: list[PrincipalAccess], resolutions: dict[st
                     "role_definition_id": r.role_definition_id,
                     "scope": r.scope,
                     "scope_type": r.scope_type,
+                    "scope_display_name": extract_scope_display_name(r.scope, r.scope_type, tenant_id),
                     "subscription_id": r.subscription_id,
                     "remove_command": remove_command(r.assignment_id),
                 }

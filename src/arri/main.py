@@ -49,6 +49,7 @@ from .risk_model import (
     dedupe_records,
     member_count_text,
     order_by_name,
+    display_orphan,
     orphan_lines,
     orphaned_assignments,
     owner_flag_text,
@@ -522,14 +523,20 @@ def run_scan(
         principals=principals,
         facts=facts,
         subscriptions=subscription_summaries(classified, selected_subs),
-        orphans=orphaned_assignments(principals, resolutions),
+        orphans=orphaned_assignments(principals, resolutions, tenant_id),
         unresolved_count=sum(1 for r in resolutions.values() if r == UNRESOLVED),
         tenant_id=tenant_id,
     )
 
 
-def print_orphan_section(orphans: list, unresolved_count: int) -> None:
-    """Print the orphan section (CR-17 O2 to O4). ARRI never runs a command."""
+def print_orphan_section(orphans: list, unresolved_count: int, tenant_id: Optional[str] = None) -> None:
+    """
+    Print the orphan section (CR-17 O2 to O4). ARRI never runs a command.
+
+    The lines show "<tenant-id>" in place of the tenant ID (CR-17 J12).
+    """
+    tenants = [tenant_id] if tenant_id else []
+    orphans = [display_orphan(o, tenants) for o in orphans]
     print(ORPHAN_HEADING)
     print("=" * 90)
     for line in orphan_lines(orphans, unresolved_count):
@@ -837,7 +844,7 @@ def _run() -> None:
 
     # Print the tenant summary
     print()
-    print("TENANT-LEVEL RISK SUMMARY")
+    print("TENANT-LEVEL ACCESS SUMMARY")
     print("="*90)
     print(f"Subscriptions analyzed: {len(selected_subs)}")
     print(f"Role assignments: {len(scan.records)}")
@@ -852,7 +859,7 @@ def _run() -> None:
         print_assigned_role_classifications(scan.taxonomies, scan.actions)
         print_principals(scan, top_principals)
 
-    print_orphan_section(scan.orphans, scan.unresolved_count)
+    print_orphan_section(scan.orphans, scan.unresolved_count, scan.tenant_id)
 
     report_path = write_report(scan, top_principals)
     # This line tells the user how ARRI ranks (CR-17 A9). Print it before

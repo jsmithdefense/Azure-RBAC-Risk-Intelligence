@@ -4,6 +4,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -28,12 +29,15 @@ from .risk_model import (
     POLICY_SINGLE_OWNER,
     POLICY_TOO_MANY_OWNERS,
     RANKING_BASIS_TEXT,
+    TENANT_ID_IN_REPORT_TEXT,
     TIER_LABELS,
+    display_orphan,
     member_count_text,
     orphan_lines,
+    report_tenant_ids,
     resolution_label,
 )
-from .scope_utils import extract_scope_display_name
+from .scope_utils import TENANT_MASK, extract_scope_display_name
 
 
 def _footer(canvas, doc, timestamp: str) -> None:
@@ -123,6 +127,29 @@ def _scope_text(item: dict) -> str:
     return f"{name} ({item.get('scope_type', '')})"
 
 
+def _orphan_scope_cell(orphan: dict, cell: ParagraphStyle, mono: ParagraphStyle) -> Any:
+    """
+    The scope cell of one orphan row.
+
+    When the scope holds "<tenant-id>" (the tenant root group), the cell
+    also shows that scope. Thus the reader can find the assignment in the
+    report file (CR-17 J12).
+    """
+    text = _scope_text(orphan)
+    scope = str(orphan.get("scope", ""))
+    if TENANT_MASK not in scope:
+        return _p(text, cell)
+    return [_p(text, cell), Paragraph(f"<font name='Courier'>{escape(scope)}</font>", mono)]
+
+
+def _orphan_command_cell(orphan: dict, cell: ParagraphStyle, mono: ParagraphStyle) -> Paragraph:
+    """The command cell of one orphan row. The J12 sentence is normal text, not code."""
+    command = str(orphan.get("remove_command", ""))
+    if command == TENANT_ID_IN_REPORT_TEXT:
+        return _p(command, cell)
+    return Paragraph(f"<font name='Courier'>{escape(command)}</font>", mono)
+
+
 def generate_pdf_report(report_path: str) -> str:
     """
     Make a PDF from one report JSON file. Return the path of the PDF.
@@ -154,7 +181,12 @@ def generate_pdf_report(report_path: str) -> str:
     subscriptions = json_payload.get("subscriptions", [])
     role_classifications = json_payload.get("role_classifications", [])
     principals_from_json = json_payload.get("principals", [])
-    orphans = json_payload.get("orphaned_assignments", [])
+    # The PDF shows "<tenant-id>" in place of the tenant ID. The report file
+    # keeps the full values (CR-17 J12).
+    tenant_ids = report_tenant_ids(json_payload)
+    orphans = [
+        display_orphan(o, tenant_ids) for o in json_payload.get("orphaned_assignments", []) if isinstance(o, dict)
+    ]
     unresolved_count = metadata.get("unresolved_principal_count", 0)
     if isinstance(unresolved_count, bool) or not isinstance(unresolved_count, int):
         unresolved_count = 0
@@ -339,9 +371,9 @@ def generate_pdf_report(report_path: str) -> str:
             orphan_rows.append(
                 [
                     _p(o.get("role", ""), tbl_cell),
-                    _p(_scope_text(o), tbl_cell),
+                    _orphan_scope_cell(o, tbl_cell, tbl_cell_mono),
                     Paragraph(f"<font name='Courier'>{escape(str(o.get('principal_id', '')))}</font>", tbl_cell_mono),
-                    Paragraph(f"<font name='Courier'>{escape(str(o.get('remove_command', '')))}</font>", tbl_cell_mono),
+                    _orphan_command_cell(o, tbl_cell, tbl_cell_mono),
                 ]
             )
         story.append(_table(orphan_rows, [1.1, 1.5, 1.5, 2.9]))

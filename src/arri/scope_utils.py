@@ -13,7 +13,7 @@ management group, subscription, resource group, resource
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Iterable, Optional
 
 # A management-group scope: the provider path and one group name, with no
 # part after the name (CR-17 S1).
@@ -24,6 +24,25 @@ ROOT_DISPLAY_NAME = "Root (/)"
 # The display name of the root management group. Its ID is the tenant ID
 # (CR-17 S2, Microsoft Learn L4).
 TENANT_ROOT_GROUP_NAME = "Tenant root group"
+# The text in place of the tenant ID in the CLI, the PDF and the GUI (CR-17
+# J12). The report file keeps the full values.
+TENANT_MASK = "<tenant-id>"
+
+
+def holds_tenant_id(text: str, tenant_ids: Iterable[str]) -> bool:
+    """Tell if a text holds one of the tenant IDs. Case is not important."""
+    low = str(text or "").lower()
+    return any(t and str(t).strip().lower() in low for t in tenant_ids)
+
+
+def mask_tenant(text: str, tenant_ids: Iterable[str]) -> str:
+    """Put TENANT_MASK in place of each tenant ID in a text. Case is not important."""
+    out = str(text or "")
+    for tenant in tenant_ids:
+        value = str(tenant or "").strip()
+        if value:
+            out = re.sub(re.escape(value), TENANT_MASK, out, flags=re.IGNORECASE)
+    return out
 
 
 def classify_scope(scope: str) -> str:

@@ -53,7 +53,18 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .. import analysis_api, config_loader, engine, keystore, llm_client, pdf_report, report_writer, risk_model, signin
+from .. import (
+    analysis_api,
+    config_loader,
+    engine,
+    keystore,
+    llm_client,
+    pdf_report,
+    report_writer,
+    risk_model,
+    scope_utils,
+    signin,
+)
 from .. import demo as _demo
 
 # The keys that the page gets. They are the same as the success shapes of
@@ -1191,7 +1202,12 @@ class _GuiCore:
             "subscriptions": [_pick(r, _SUBSCRIPTION_KEYS) for r in result.get("subscriptions") or []],
             "ranking_basis": risk_model.RANKING_BASIS_TEXT,
             "principals": principals,
-            "orphaned_assignments": [_pick(o, _ORPHAN_KEYS) for o in result.get("orphaned_assignments") or []],
+            # An orphan with the tenant ID in its assignment ID gets the J12
+            # sentence in place of its command (CR-17 J12).
+            "orphaned_assignments": [
+                _pick(risk_model.display_orphan(o, self._tenant_ids), _ORPHAN_KEYS)
+                for o in result.get("orphaned_assignments") or []
+            ],
             "unresolved_principal_count": int(result.get("unresolved_principal_count") or 0),
             "report_path": result.get("report_path"),
             "report_error": result.get("report_error"),
@@ -1216,10 +1232,11 @@ class _GuiCore:
             self._tenant_ids.add(value.strip())
 
     def _clean(self, text: str) -> str:
-        """Remove each known tenant ID from a text for the page. Case is not important."""
-        for tenant in list(self._tenant_ids):
-            text = re.sub(re.escape(tenant), "(tenant)", text, flags=re.IGNORECASE)
-        return text
+        """
+        Put "<tenant-id>" in place of each known tenant ID in a text for the
+        page (CR-17 J12). Case is not important.
+        """
+        return scope_utils.mask_tenant(text, list(self._tenant_ids))
 
     def _clean_value(self, value: Any) -> Any:
         """

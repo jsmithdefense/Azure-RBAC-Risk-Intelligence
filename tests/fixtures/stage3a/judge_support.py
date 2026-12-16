@@ -34,6 +34,41 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+
+def real_home() -> Path:
+    """
+    Give the home folder of the user from the password database, not from
+    HOME. A test can change HOME, but not this value (T1).
+    """
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    except (ImportError, KeyError, AttributeError):
+        return Path(os.path.expanduser("~")).resolve()
+
+
+def under_real_home_state(path: Path) -> bool:
+    """Tell if path is the real ~/.arri folder or a folder in it (T1)."""
+    real = real_home() / ".arri"
+    try:
+        Path(path).expanduser().resolve().relative_to(real)
+        return True
+    except ValueError:
+        return False
+
+
+def temp_state_dir() -> str:
+    """
+    Give the state folder for a child process (T1): the ARRI_STATE_DIR of
+    this test (tests/conftest.py sets a temporary one), else a new
+    temporary folder. Never the real ~/.arri.
+    """
+    value = os.environ.get("ARRI_STATE_DIR", "").strip()
+    if value and not under_real_home_state(Path(value)):
+        return value
+    return tempfile.mkdtemp(prefix="arri-judge-state-")
+
 ROOT = Path(__file__).resolve().parents[3]
 PKG = ROOT / "src" / "arri"
 GUARD_DIR = ROOT / "tests" / "fixtures" / "stage2"
@@ -503,6 +538,9 @@ def clean_env() -> dict[str, str]:
     # urllib must not send the loopback request to a proxy.
     env["NO_PROXY"] = "*"
     env["no_proxy"] = "*"
+    # T1: the filter above removes ARRI_STATE_DIR. Without it, the child
+    # uses the real ~/.arri. Thus give it a temporary state folder.
+    env["ARRI_STATE_DIR"] = temp_state_dir()
     return env
 
 
@@ -582,6 +620,8 @@ def run_demo(
             "ARRI_TEST_GUARD_ALLOW_LOOPBACK": "1",
             "ARRI_REPORTS_DIR": str(reports_dir),
             "HOME": str(home),
+            # T1: a state folder of this run, never the real ~/.arri.
+            "ARRI_STATE_DIR": str(base / "state"),
             "NO_COLOR": "1",
         }
     )
@@ -752,6 +792,7 @@ class Isolation:
         self.demo = demo
         self.reports = self.tmp / "reports"
         self.cwd = self.tmp / "cwd"
+        self.state = self.tmp / "state"
         self.log = self.tmp / "guard.log"
         self.authz_built: list[str] = []
         self.fake: FakeModel | None = None
@@ -770,6 +811,10 @@ class Isolation:
         self.cwd.mkdir(parents=True, exist_ok=True)
         self.mp.chdir(self.cwd)
         self.mp.setenv("ARRI_REPORTS_DIR", str(self.reports))
+        # T1: the loop above removes the ARRI_STATE_DIR of tests/conftest.py.
+        # Without it, signin.state_dir() gives the real ~/.arri. Thus set a
+        # new folder under the temporary path. The folder is not made.
+        self.mp.setenv("ARRI_STATE_DIR", str(self.state))
         self.use_no_model()
 
         from azure.mgmt.authorization import AuthorizationManagementClient
@@ -815,6 +860,11 @@ class Isolation:
         assert not self.authz_built, f"code built an AuthorizationManagementClient: {self.authz_built}"
         new = sorted(_repo_files() - self._repo_before)
         assert not new, f"the test wrote into the repository: {new[:10]}"
+        from arri import signin
+
+        assert not under_real_home_state(signin.state_dir()), (
+            "T1: at the end of the test, signin.state_dir() is the real ~/.arri folder"
+        )
         if not self.allow_cwd_files:
             left = sorted(str(p.relative_to(self.cwd)) for p in self.cwd.rglob("*"))
             assert not left, f"the code wrote into the working directory, not ARRI_REPORTS_DIR: {left[:10]}"

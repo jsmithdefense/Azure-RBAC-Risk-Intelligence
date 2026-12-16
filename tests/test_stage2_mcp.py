@@ -130,6 +130,8 @@ def _child() -> tuple[dict, list[dict]]:
                 "ARRI_TEST_GUARD": "1",
                 "ARRI_TEST_GUARD_LOG": str(log),
                 "HOME": str(home),
+                # T1: a temporary state folder, never the real ~/.arri.
+                "ARRI_STATE_DIR": str(Path(tmp) / "state"),
                 "NO_COLOR": "1",
             }
         )

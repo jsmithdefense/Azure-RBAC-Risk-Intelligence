@@ -266,7 +266,7 @@ class _Net:
 
 
 @pytest.fixture
-def net(monkeypatch) -> _Net:
+def net(monkeypatch, tmp_path) -> _Net:
     """
     Remove the proxy, LLM and ARRI variables, and let sockets go to loopback
     hosts only.
@@ -274,6 +274,8 @@ def net(monkeypatch) -> _Net:
     for key in list(os.environ):
         if "proxy" in key.lower() or key.startswith(("LLM_", "ARRI_")):
             monkeypatch.delenv(key, raising=False)
+    # T1: the loop removes ARRI_STATE_DIR. Keep the state folder temporary.
+    monkeypatch.setenv("ARRI_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NO_PROXY", "*")
     monkeypatch.setenv("no_proxy", "*")
 
@@ -752,8 +754,8 @@ def test_t2e_is_loopback_does_not_change(no_lookup, host, loopback) -> None:
 @pytest.mark.parametrize(
     "host,label",
     [
-        ("10.0.0.5", "local - data stays on your network"),
-        ("localhost", "local - data stays on your network"),
+        ("10.0.0.5", "local address"),
+        ("localhost", "local address"),
         ("example.com", "remote"),
         ("8.8.8.8", "remote"),
     ],

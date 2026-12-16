@@ -242,7 +242,7 @@ def test_pin_full_ai_block_lines() -> None:
         "> ",
         "AI ENRICHMENT ENDPOINT",
         _RULE,
-        f"  {js.FAKE_MODEL_NAME} via {url} (local - data stays on your network)",
+        f"  {js.FAKE_MODEL_NAME} via {url} (local address)",
         "",
         "Estimated size per selected principal:",
     ] + [
@@ -365,7 +365,7 @@ def test_pin_local_n_sends_nothing() -> None:
     ids = [p["id"] for p in run.report()["principals"]]
     _consent_screen_lines(
         run,
-        f"  {js.FAKE_MODEL_NAME} via {fake.base_url} (local - data stays on your network)",
+        f"  {js.FAKE_MODEL_NAME} via {fake.base_url} (local address)",
         False,
         "Estimated cost: none (local endpoint)",
         ids,

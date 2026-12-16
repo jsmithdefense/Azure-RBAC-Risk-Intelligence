@@ -46,6 +46,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
 _GUARD_FILE = _ROOT / "tests" / "fixtures" / "stage2" / "sitecustomize.py"
@@ -508,10 +509,18 @@ def test_check_scope_prefix_is_not_a_match() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def _no_reports_dir(monkeypatch):
+    # The test reads the audit file in <cwd>/reports. Thus remove
+    # ARRI_REPORTS_DIR, so that the shell environment cannot change the folder.
+    monkeypatch.delenv("ARRI_REPORTS_DIR", raising=False)
+
+
 def _skipped_records(run: EngineRun) -> list[dict]:
     return [r for r in run.audit if isinstance(r, dict) and r.get("status") == "skipped"]
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_injection_other_principal_assignment_is_blocked() -> None:
     # The action is listed under user A, but it names user B and the real
     # assignment of user B. The engine must block it.
@@ -527,6 +536,7 @@ def test_injection_other_principal_assignment_is_blocked() -> None:
     assert _skipped_records(run), f"no audit record with status skipped: {run.audit}"
 
 
+@pytest.mark.usefixtures("_no_reports_dir")
 def test_failed_check_prints_reason_and_audits_skipped() -> None:
     bad = _remove_action(_USER_A, "User", "Owner", _SCOPE_DEV, sub=_SUB_DEV, title="Remove wrong scope")
     report = [_principal(_USER_A, "User", "judge-user-a", [("Owner", _SCOPE_PROD)], [bad])]
@@ -584,6 +594,9 @@ def _run_main_demo(extra_args: list[str]) -> list[dict]:
     }
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp) / "guard.log"
+        # T1: the pop above removes ARRI_STATE_DIR. Keep the state folder
+        # temporary, never the real ~/.arri.
+        os.environ["ARRI_STATE_DIR"] = str(Path(tmp) / "state")
         guard.install(str(log))
         try:
             os.chdir(tmp)
@@ -605,6 +618,7 @@ def _run_main_demo(extra_args: list[str]) -> list[dict]:
             if saved["main_fn"] is not None:
                 main_mod.run_remediation_engine = saved["main_fn"]
             guard.uninstall()
+            os.environ.pop("ARRI_STATE_DIR", None)
             os.environ.update(removed_env)
         events = guard.read_log(str(log))
     bad = [e for e in events if e["kind"] in ("connect", "getaddrinfo", "credential")]

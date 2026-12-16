@@ -14,7 +14,18 @@ Start the test from the root of the repository:
 from __future__ import annotations
 
 from arri.ai_enrichment import _normalize_action, _render_summary_text
-from arri.pdf_report import _split_ai_sections
+from arri.pdf_report import _split_ai_sections as _split_parts
+
+
+def _split_ai_sections(text: str) -> tuple[list[str], list[str]]:
+    # CR-15 (I6): _split_ai_sections also knows "If Compromised:". It can
+    # give one more part. The first part is the capability lines, and the
+    # last part is the recommended-action lines.
+    parts = _split_parts(text)
+    if isinstance(parts, dict):
+        return list(parts.get("cap") or parts.get("capability") or []), list(parts.get("rec") or parts.get("recommended") or [])
+    parts = tuple(parts)
+    return list(parts[0]), list(parts[-1])
 
 SAMPLE = {
     "capability_summary": ["Controls every resource.", "Can grant itself more access."],

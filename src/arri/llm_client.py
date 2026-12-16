@@ -27,9 +27,10 @@ SDK. There are three reasons:
 Be accurate about privacy. This tool must connect to ``management.azure.com`` and
 to ``graph.microsoft.com``. That is its function. Thus the tool does use the
 network. This module gives a smaller guarantee: analysis data goes only to the
-endpoint that you configure. If ``base_url`` points to a local server, the RBAC
-data stays in your network. Use ``describe_endpoint()`` to show the user where
-the data goes before you send it.
+endpoint that you configure. ARRI examines only the address of the endpoint. It
+cannot know where the endpoint sends the data next: a gateway on a local address
+can send the data to a cloud supplier. Use ``describe_endpoint()`` to show the
+user the endpoint before you send the data.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ import http.client
 import ipaddress
 import json
 import math
+import threading
+import time
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -45,7 +48,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from .config_loader import LLM_CONFIG_ENV
+from . import config_loader
+from .config_loader import LLM_CONFIG_ENV, load_user_llm_settings
 
 # These host names are on your machine. An IP literal is examined with
 # ipaddress, not with this set. The tool uses these rules only to tell the user
@@ -124,7 +128,8 @@ class LLMConfig:
         """
         Return True if the endpoint is on this machine.
 
-        Then the RBAC data does not go out of the machine.
+        ARRI knows only the address. It does not know where the server on
+        this machine sends the data next.
         """
         if self.host.lower() in _MACHINE_HOSTS:
             return True
@@ -158,7 +163,9 @@ class LLMConfig:
         Show this line before the first request. The user must know if the RBAC
         data goes out of the machine.
         """
-        location = "local - data stays on your network" if self.is_local else "remote"
+        # "local address" tells only the type of the address. ARRI does not
+        # know where the endpoint sends the data next.
+        location = "local address" if self.is_local else "remote"
         return f"{self.model} via {self.base_url} ({location})"
 
 
@@ -181,6 +188,8 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
     the model run tool. One of these must be true:
     - LLM_BASE_URL is set and is not empty.
     - ARRI_LLM_CONFIG names a file, and that file has a base_url.
+    - ARRI_LLM_CONFIG is not set, and the user model settings file
+      (<state dir>/llm.json, which the GUI writes) has a base_url.
     A base_url in the packaged config/llm.json does not count. The packaged
     file gives no endpoint.
     """
@@ -189,7 +198,14 @@ def operator_base_url(file_defaults: dict[str, Any], env: dict[str, str]) -> str
         return from_env
     if str(env.get(LLM_CONFIG_ENV) or "").strip():
         return str(file_defaults.get("base_url") or "").strip()
-    return ""
+    try:
+        user_url = load_user_llm_settings().get("base_url")
+    except (OSError, ValueError):
+        # load_llm_defaults reads the same file and gives this error first.
+        return ""
+    if not isinstance(user_url, str):
+        return ""
+    return user_url.strip()
 
 
 def missing_settings(file_defaults: dict[str, Any], env: dict[str, str]) -> list[str]:
@@ -274,6 +290,174 @@ def endpoint_for_message(url: str) -> str:
         return urllib.parse.urlunsplit(parts._replace(query="", fragment=""))
     except ValueError:
         return ""
+
+
+def endpoint_origin(url: str) -> str:
+    """
+    Give the origin of an endpoint URL: ``scheme://host[:port]``, or "".
+
+    The scheme and the host are in lower case. The default port (80 for
+    http, 443 for https) is removed. The user-info part, the path, the query
+    and the fragment are not in the origin. An IPv6 host keeps its brackets.
+    The result is "" when the text is not an http or https URL with a host
+    that urllib can read. The function does not raise.
+
+    The GUI binds the saved API key to this origin (CR-14 K3).
+    """
+    if not isinstance(url, str):
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(without_user_info(url.strip()))
+        scheme = parts.scheme.lower()
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return ""
+    if scheme not in ("http", "https") or not host or "@" in host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    if port is None or (scheme, port) in (("http", 80), ("https", 443)):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+# The limits of the model list request (CR-14 K2).
+MODELS_TIMEOUT_SECONDS = 10
+MODELS_MAX_BYTES = 1024 * 1024
+# The total time for the whole request and reply of the model list (K13).
+# list_models() reads this value at each call.
+_LIST_MODELS_DEADLINE = 15.0
+# A model id with a character of these Unicode categories is dropped (K14):
+# control, format (for example U+202E, U+200B), line and paragraph separator.
+_BAD_ID_CATEGORIES = frozenset(("Cc", "Cf", "Zl", "Zp"))
+_MAX_MODELS = 500
+_MAX_MODEL_ID_LENGTH = 200
+
+
+def _models_url(base_url: str) -> str:
+    """Give the URL of the model list: the path of base_url plus /models."""
+    parts = urllib.parse.urlsplit(base_url)
+    return urllib.parse.urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/models", fragment=""))
+
+
+def _fetch_models(request: urllib.request.Request, local: bool, deadline: float) -> bytes:
+    """
+    Send the model list request and read the reply, in at most deadline
+    seconds in all (K13). Give the reply bytes, at most MODELS_MAX_BYTES + 1.
+
+    The socket time-out applies to each read only. A server that sends one
+    byte at a time can make the headers or the body slow without a time-out.
+    Thus a worker thread does the request, and this function waits for it
+    only until the deadline. At the deadline it raises TimeoutError. The
+    worker also stops between two reads of the body after the deadline. The
+    worker is a daemon thread, and it holds no key in a value that comes back.
+    """
+    end = time.monotonic() + deadline
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            timeout = max(0.1, min(MODELS_TIMEOUT_SECONDS, deadline))
+            chunks: list[bytes] = []
+            total = 0
+            with _open_no_redirect(request, timeout, local) as response:
+                while total <= MODELS_MAX_BYTES:
+                    if time.monotonic() > end:
+                        raise TimeoutError("the deadline of the model list passed")
+                    chunk = response.read(min(65536, MODELS_MAX_BYTES + 1 - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+            box["raw"] = b"".join(chunks)
+        except BaseException as exc:  # noqa: BLE001  (the caller raises it)
+            box["error"] = exc
+
+    worker = threading.Thread(target=work, name="arri-list-models", daemon=True)
+    worker.start()
+    worker.join(max(0.0, end - time.monotonic()))
+    if worker.is_alive():
+        raise TimeoutError("the deadline of the model list passed")
+    if "error" in box:
+        raise box["error"]
+    return box.get("raw", b"")
+
+
+def list_models(base_url: str, api_key: Optional[str] = None) -> list[str]:
+    """
+    Get the model names of an OpenAI-compatible endpoint (GET /models).
+
+    base_url must be a usable endpoint URL (see usable_base_url). The
+    function sends one GET request through _open_no_redirect, with a time-out
+    of MODELS_TIMEOUT_SECONDS for each read and a total deadline of
+    _LIST_MODELS_DEADLINE for the request and the reply (K13). A redirect is
+    an error and is not followed.
+    It reads at most MODELS_MAX_BYTES of the reply. It sends the
+    Authorization header only when api_key is given. It sends no RBAC data.
+
+    The result is the sorted list of the model ids, with no duplicates and
+    at most _MAX_MODELS items. An id is kept only when it is text of 1 to
+    _MAX_MODEL_ID_LENGTH characters with no character of the categories in
+    _BAD_ID_CATEGORIES (K14).
+
+    A failure raises LLMError. The message shows the endpoint only in the
+    form of endpoint_for_message. It does not show the body of the reply,
+    because the body can repeat the key.
+    """
+    shown = endpoint_for_message(base_url) or "The AI model endpoint"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(_models_url(base_url), headers=headers, method="GET")
+    local = LLMConfig(base_url=base_url, model="").is_local
+    deadline = float(_LIST_MODELS_DEADLINE)
+    try:
+        raw = _fetch_models(request, local, deadline)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        try:
+            exc.close()
+        except Exception:  # noqa: BLE001  (the close is only a clean-up)
+            pass
+        if 300 <= code < 400:
+            raise LLMError(
+                f"{shown} answered the model list request with a redirect (HTTP {code}). "
+                "ARRI does not follow redirects."
+            ) from None
+        if code in (401, 403):
+            raise LLMError(f"{shown} refused the model list request (HTTP {code}). The endpoint can need an API key.") from None
+        raise LLMError(f"{shown} gave the answer HTTP {code} to the model list request.") from None
+    except urllib.error.URLError as exc:
+        reason = exc.reason if isinstance(exc.reason, str) else type(exc.reason).__name__
+        raise LLMError(
+            f"ARRI cannot connect to {shown} ({reason}). Make sure that the server operates and that the port is correct."
+        ) from None
+    except TimeoutError:
+        raise LLMError(f"{shown} did not send the model list in {deadline:g} seconds.") from None
+    except (http.client.HTTPException, OSError) as exc:
+        raise LLMError(f"The connection to {shown} failed ({type(exc).__name__}).") from None
+
+    if len(raw) > MODELS_MAX_BYTES:
+        raise LLMError(f"The model list of {shown} is larger than 1 MiB. ARRI does not read it.")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise LLMError(f"{shown} sent a model list that is not JSON.") from None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise LLMError(f"{shown} sent a model list with no 'data' list. The endpoint is possibly not OpenAI-compatible.")
+    found: set[str] = set()
+    for item in data:
+        name = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not 1 <= len(name) <= _MAX_MODEL_ID_LENGTH:
+            continue
+        if any(unicodedata.category(ch) in _BAD_ID_CATEGORIES for ch in name):
+            continue
+        found.add(name)
+    if not found:
+        raise LLMError(f"{shown} sent no model names.")
+    return sorted(found)[:_MAX_MODELS]
 
 
 def _config_number(
@@ -481,10 +665,18 @@ def complete_json_with_usage(
         ],
         "response_format": {"type": "json_object"},
     }
+    # A thinking model of Ollama can use all max_tokens on its thinking.
+    # Thus ARRI turns thinking off for the packaged Ollama endpoint. Other
+    # servers can refuse this key, so they do not get it.
+    if _is_ollama_preset(cfg.base_url):
+        body["reasoning_effort"] = "none"
 
     reply = _post_chat(cfg, body)
-    data = _parse_json_reply(_extract_message_text(reply, cfg))
-    # _extract_message_text accepts only a JSON object. Thus reply is a dict.
+    text = _extract_message_text(reply, cfg)
+    # _extract_message_text accepts only a JSON object with a list of choices
+    # that starts with an object. Thus these lookups are safe.
+    finish = reply["choices"][0].get("finish_reason")
+    data = _parse_json_reply(text, finish, cfg.max_tokens)
     usage = reply.get("usage")
     return data, usage if isinstance(usage, dict) else None
 
@@ -571,6 +763,27 @@ def _redirect_error(url: str, exc: urllib.error.HTTPError) -> LLMError:
     )
 
 
+def _is_ollama_preset(base_url: str) -> bool:
+    """
+    Return True when base_url is the base_url of the packaged "ollama" preset.
+
+    The function compares the two URLs as text, after it removes the trailing
+    slash. It reads the presets each time, so a change to the packaged file
+    has an effect without a restart. A missing or bad preset gives False.
+    """
+    try:
+        preset = config_loader.packaged_llm_presets().get("ollama")
+    except Exception:  # noqa: BLE001 - a bad preset file must not stop the request
+        return False
+    if not isinstance(preset, dict):
+        return False
+    preset_url = preset.get("base_url")
+    if not isinstance(preset_url, str) or not isinstance(base_url, str):
+        return False
+    preset_url = preset_url.strip().rstrip("/")
+    return bool(preset_url) and base_url.strip().rstrip("/") == preset_url
+
+
 def _post_chat(cfg: LLMConfig, body: dict[str, Any]) -> Any:
     """
     Send the request to /chat/completions. Return the decoded JSON reply.
@@ -655,6 +868,10 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
 
     Some models put the text in ``reasoning`` and leave ``content`` empty. Thus
     the function examines ``reasoning`` also, before it raises an error.
+
+    When ``content`` is empty and finish_reason is "length", the model used
+    all max_tokens before it gave an answer. Then the function raises
+    LLMError and does not use the reasoning text.
     """
     if not isinstance(payload, dict):
         raise LLMError(f"{cfg.base_url} sent JSON that is not an object. It is not an OpenAI-compatible answer.")
@@ -683,13 +900,24 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
             f"({type(content).__name__}). The tool needs the answer as one text."
         )
     text = (content or "").strip()
+    finish = choices[0].get("finish_reason")
+
+    if not text and finish == "length":
+        # The model stopped at the token limit before it gave an answer. The
+        # reasoning text is then only the start of its thinking. Do not use
+        # it as the answer.
+        raise LLMError(
+            f"{cfg.model} used all max_tokens ({cfg.max_tokens}) tokens before it "
+            "gave an answer (finish_reason='length'). A thinking model can use all "
+            "of them on its thinking. Turn off thinking for the model, or increase "
+            "max_tokens in the file that ARRI_LLM_CONFIG names."
+        )
 
     if not text:
         reasoning = message.get("reasoning")
         text = reasoning.strip() if isinstance(reasoning, str) else ""
 
     if not text:
-        finish = choices[0].get("finish_reason")
         raise LLMError(
             f"{cfg.model} sent an empty answer (finish_reason={finish!r}). "
             "If finish_reason is 'length', increase max_tokens in the file "
@@ -699,7 +927,11 @@ def _extract_message_text(payload: dict[str, Any], cfg: LLMConfig) -> str:
     return text
 
 
-def _parse_json_reply(text: str) -> dict[str, Any]:
+def _parse_json_reply(
+    text: str,
+    finish_reason: Any = None,
+    max_tokens: Optional[int] = None,
+) -> dict[str, Any]:
     """
     Find a JSON object in the answer and return it.
 
@@ -707,6 +939,11 @@ def _parse_json_reply(text: str) -> dict[str, Any]:
     reads the content of a ```json block. Then it reads the text between the
     first brace and the last brace. Small models frequently add a sentence or a
     block, and that must not stop the analysis.
+
+    If no attempt gives an object, the error gives finish_reason, the first
+    300 characters and the last 200 characters of the answer. When
+    finish_reason is "length", the answer stopped at max_tokens, and the error
+    says that the JSON is not complete.
     """
     candidates = [text]
 
@@ -734,11 +971,29 @@ def _parse_json_reply(text: str) -> dict[str, Any]:
         if isinstance(parsed, dict):
             return parsed
 
+    if len(text) <= 300:
+        shown = f"This is the answer:\n{text}\n"
+    else:
+        shown = (
+            f"These are the first 300 characters of the answer:\n{text[:300]}\n"
+            f"These are the last 200 characters of the answer:\n{text[-200:]}\n"
+        )
+    if finish_reason == "length":
+        limit = f" ({max_tokens} tokens)" if max_tokens is not None else ""
+        advice = (
+            f"The answer stopped at the token limit, max_tokens{limit}. Thus the "
+            "JSON is not complete. Increase max_tokens in the file that "
+            "ARRI_LLM_CONFIG names. If the model is a thinking model, turn off "
+            "thinking for the model."
+        )
+    else:
+        advice = (
+            "Small models sometimes do not obey the JSON instruction. Use a larger "
+            "model, or use an endpoint that can make only correct JSON."
+        )
     raise LLMError(
-        "The model did not send correct JSON. These are the first 300 characters "
-        f"of the answer:\n{text[:300]}\n"
-        "Small models sometimes do not obey the JSON instruction. Use a larger "
-        "model, or use an endpoint that can make only correct JSON."
+        f"The model did not send correct JSON (finish_reason={finish_reason!r}). "
+        f"{shown}{advice}"
     )
 
 

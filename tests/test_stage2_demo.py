@@ -137,6 +137,8 @@ def _run_demo(
             "ARRI_TEST_GUARD": "1",
             "ARRI_TEST_GUARD_LOG": str(log),
             "HOME": str(home),
+            # T1: a temporary state folder, never the real ~/.arri.
+            "ARRI_STATE_DIR": str(home / ".arri-state"),
             "NO_COLOR": "1",
         }
     )
@@ -342,6 +344,8 @@ def test_committed_config_has_no_endpoint_and_shows_no_selection() -> None:
 def test_help_has_no_enrich_flag() -> None:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "ARRI_"))}
     with tempfile.TemporaryDirectory() as tmp:
+        # T1: a temporary state folder, never the real ~/.arri.
+        env["ARRI_STATE_DIR"] = str(Path(tmp) / "state")
         cmd = _command()[:-1] + ["--help"]
         result = subprocess.run(
             cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL,

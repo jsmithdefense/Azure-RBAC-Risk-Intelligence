@@ -8,7 +8,8 @@
     "Do not put an API key in this file. Git controls this file. The tool reads",
     "the key only from the environment. Set LLM_API_KEY in the environment.",
     "Refer to 'presets' below for example endpoints. Some of them are local",
-    "servers. A local server keeps your RBAC data in your network."
+    "servers. ARRI knows only the address. A server on a local address can",
+    "send the data to a cloud provider."
   ],
 
   "base_url": "",
@@ -43,12 +44,12 @@
       "base_url": "http://localhost:11434/v1",
       "model_example": "qwen3:14b",
       "needs_api_key": false,
-      "note": "Local. The data stays on your machine. Start it with: ollama serve"
+      "note": "Local. Start it with: ollama serve"
     },
     "lm-studio": {
       "base_url": "http://localhost:1234/v1",
       "needs_api_key": false,
-      "note": "Local. The data stays on your machine. Start the server in the LM Studio Developer tab."
+      "note": "Local. Start the server in the LM Studio Developer tab."
     },
     "llama-cpp": {
       "base_url": "http://localhost:8080/v1",
@@ -68,7 +69,7 @@
     "anthropic": {
       "base_url": "https://api.anthropic.com/v1",
       "needs_api_key": true,
-      "note": "Remote. This is the compatible endpoint from Anthropic."
+      "note": "Remote. This is the compatible endpoint from Anthropic. ARRI's request does not work with this endpoint yet: the endpoint rejects response_format json_object and a temperature below 1."
     }
   }
 }

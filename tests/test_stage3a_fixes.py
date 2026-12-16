@@ -510,7 +510,7 @@ def test_f5_cli_note_line_follows_is_local(host, local) -> None:
     assert run.returncode == 0, run.detail()
     net = [e for e in run.events if e["kind"] in ("connect", "getaddrinfo", "loopback", "credential")]
     assert not net, f"input n still used the network: {net[:3]}"
-    where = "local - data stays on your network" if local else "remote"
+    where = "local address" if local else "remote"
     assert f"  judge-lan via {url} ({where})" in run.stdout, js.ai_block(run.stdout)
     note = "  Note: principal names, role names, and scope paths will be sent to this endpoint."
     assert (note in run.stdout) is (not local), js.ai_block(run.stdout)

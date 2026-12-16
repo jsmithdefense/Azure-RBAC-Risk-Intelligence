@@ -5,7 +5,7 @@ The module does not depend on one supplier. The endpoint, the model and the
 credential come from config/llm.json and from the environment. Refer to
 arri/llm_client.py. A remote service and a local model server use the same code.
 There is no special condition for one or the other. Thus a company can use its
-own endpoint, and the RBAC data stays in its network.
+own endpoint. ARRI cannot know where that endpoint sends the data next.
 
 The work is in arri/engine.py: the payload, the plan, the model call, the text
 of the summary and the PIM corrections. The MCP server uses the same engine.
@@ -57,7 +57,12 @@ def _select_principals(
     print("  - Enter comma-separated numbers (e.g., 1,3,5)")
     print("  - Enter 0 for all")
     print("  - Enter S to skip")
-    raw = input("> ").strip()
+    try:
+        raw = input("> ").strip()
+    except EOFError:
+        # End of input (a closed stdin) counts as S.
+        print()
+        raw = "S"
 
     if not raw or raw.upper() == "S":
         return []
@@ -114,7 +119,12 @@ def _confirm_endpoint(plan: dict[str, Any]) -> bool:
             f"{len(plan['principals'])} principal(s)): ${total_cost:.6f}"
         )
 
-    confirm = input("Proceed with AI enrichment? [y/N]: ").strip().lower()
+    try:
+        confirm = input("Proceed with AI enrichment? [y/N]: ").strip().lower()
+    except EOFError:
+        # End of input (a closed stdin) counts as N.
+        print()
+        confirm = "n"
     return confirm == "y"
 
 # The CLI prints this line when no endpoint is configured. It is one line. It
@@ -236,7 +246,13 @@ def run_ai_enrichment(
 
     if ask_about_key:
         print(f"The AI endpoint {endpoint_for_message(cfg.base_url)} is remote, and LLM_API_KEY is not set.")
-        if input("Continue without a key? [y/N]: ").strip().lower() != "y":
+        try:
+            answer = input("Continue without a key? [y/N]: ").strip().lower()
+        except EOFError:
+            # End of input (a closed stdin) counts as N.
+            print()
+            answer = "n"
+        if answer != "y":
             print("AI enrichment skipped.")
             return
 
@@ -292,7 +308,7 @@ def run_ai_enrichment(
         return
 
     try:
-        engine.save_enrichment(report_path, enrichment)
+        engine.save_enrichment(report_path, enrichment, model=cfg.model)
         print(f"Updated report with capability summaries: {report_path}")
     except Exception as exc:
         print(f"Failed to append summaries to report JSON: {exc}")

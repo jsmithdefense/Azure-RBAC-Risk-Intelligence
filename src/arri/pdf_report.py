@@ -50,25 +50,34 @@ def _p(text: str, style: ParagraphStyle) -> Paragraph:
     return Paragraph(xml, style)
 
 
-def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str]]:
-    cap: list[str] = []
-    rec: list[str] = []
+# The headings of the AI text (see engine._render_summary_text and
+# engine._render_insight_text). "If Compromised:" comes from the insight
+# mode of the GUI (CR-15, I6).
+_AI_HEADINGS = {
+    "Capability Summary:": "cap",
+    "If Compromised:": "comp",
+    "Recommended Actions:": "rec",
+}
+
+
+def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str], list[str]]:
+    """
+    Divide the AI text at its headings. Return (capability lines,
+    if-compromised lines, recommended-action lines). Empty lines and the
+    heading lines are not in the result.
+    """
+    parts: dict[str, list[str]] = {"cap": [], "comp": [], "rec": []}
     section = ""
     for line in summary_text.splitlines():
         stripped = line.strip()
-        if stripped == "Capability Summary:":
-            section = "cap"
-            continue
-        if stripped == "Recommended Actions:":
-            section = "rec"
+        if stripped in _AI_HEADINGS:
+            section = _AI_HEADINGS[stripped]
             continue
         if not stripped:
             continue
-        if section == "cap":
-            cap.append(stripped)
-        elif section == "rec":
-            rec.append(stripped)
-    return cap, rec
+        if section:
+            parts[section].append(stripped)
+    return parts["cap"], parts["comp"], parts["rec"]
 
 
 def generate_pdf_report(report_path: str) -> str:
@@ -330,17 +339,32 @@ def generate_pdf_report(report_path: str) -> str:
     if enriched:
         story.append(PageBreak())
         story.append(_p("Section 5: AI Enrichment Summary", h_style))
+        # The text of this section comes from a model, not from Microsoft
+        # data. Tell the reader so before the first principal.
+        story.append(_p("This section is AI output. Check it before you act.", body))
+        story.append(Spacer(1, 0.06 * inch))
         for principal in enriched:
             p_name = principal.get("name") or principal.get("id", "")
             story.append(Paragraph(f"<b>{escape(str(p_name))}</b>", styles["Heading4"]))
-            cap_lines, rec_lines = _split_ai_sections(principal["capability_summary"])
-            story.append(Paragraph("<b>Capability Summary</b>", body))
-            for line in cap_lines:
-                story.append(_p(line, body))
-            story.append(Spacer(1, 0.06 * inch))
-            story.append(Paragraph("<b>Recommended Actions</b>", body))
-            for line in rec_lines:
-                story.append(_p(line, body))
+            # A report from before v0.2.0 has no ai_model. Then show no line.
+            model = principal.get("ai_model")
+            if isinstance(model, str) and model.strip():
+                story.append(_p(f"Model: {model.strip()}", body))
+            cap_lines, comp_lines, rec_lines = _split_ai_sections(principal["capability_summary"])
+            # Print a sub-heading only when it has lines, in this fixed
+            # order (CR-15, I6).
+            parts = [
+                ("Capability Summary", cap_lines),
+                ("If Compromised", comp_lines),
+                ("Recommended Actions", rec_lines),
+            ]
+            parts = [(head, lines) for head, lines in parts if lines]
+            for n, (head, lines) in enumerate(parts):
+                if n:
+                    story.append(Spacer(1, 0.06 * inch))
+                story.append(Paragraph(f"<b>{head}</b>", body))
+                for line in lines:
+                    story.append(_p(line, body))
             story.append(Spacer(1, 0.10 * inch))
 
     doc.build(story, onFirstPage=lambda c, d: _footer(c, d, generated_iso), onLaterPages=lambda c, d: _footer(c, d, generated_iso))

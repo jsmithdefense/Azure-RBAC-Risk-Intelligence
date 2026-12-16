@@ -1,0 +1,813 @@
+/*
+ * style.css: the style of the ARRI page.
+ * System fonts only. No outside file. Severity shows as text and color.
+ */
+
+:root {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --text: #1c1f24;
+  --muted: #5d6573;
+  --border: #dde1e6;
+  --accent: #1f5fbf;
+  --accent-text: #ffffff;
+  --accent-hover: #184c99;
+  --row-hover: #f0f4fa;
+  --row-selected: #e3ecfa;
+  --alert-bg: #fdecec;
+  --alert-text: #8a1c1c;
+  --alert-border: #f2b8b8;
+  --demo-bg: #fff4d6;
+  --demo-text: #6b4e00;
+
+  --sev-critical-bg: #fbe3e4;
+  --sev-critical-text: #a01622;
+  --sev-critical-dot: #d1242f;
+  --sev-high-bg: #fdebdd;
+  --sev-high-text: #943d00;
+  --sev-high-dot: #e5731a;
+  --sev-medium-bg: #fdf4d3;
+  --sev-medium-text: #725600;
+  --sev-medium-dot: #d4a106;
+  --sev-low-bg: #e2f3e8;
+  --sev-low-text: #1d6136;
+  --sev-low-dot: #2e9a55;
+  --sev-unknown-bg: #eceef1;
+  --sev-unknown-text: #4a515c;
+  --sev-unknown-dot: #8a929e;
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181c;
+    --surface: #1f2228;
+    --text: #e8eaed;
+    --muted: #a0a7b3;
+    --border: #343943;
+    --accent: #4b8ef0;
+    --accent-text: #0d1117;
+    --accent-hover: #6aa3f5;
+    --row-hover: #262b33;
+    --row-selected: #213149;
+    --alert-bg: #3a1d1f;
+    --alert-text: #ffb3b3;
+    --alert-border: #6b2c2f;
+    --demo-bg: #3b3115;
+    --demo-text: #f3d27a;
+
+    --sev-critical-bg: #45191d;
+    --sev-critical-text: #ffaaae;
+    --sev-high-bg: #452812;
+    --sev-high-text: #ffc28f;
+    --sev-medium-bg: #3f3511;
+    --sev-medium-text: #f2d675;
+    --sev-low-bg: #183a25;
+    --sev-low-text: #9be0b4;
+    --sev-unknown-bg: #2c3038;
+    --sev-unknown-text: #c3c8d0;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+code,
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 10px;
+}
+
+/* Header */
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.brand-name {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.brand-sub {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.who {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.demo-banner {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--demo-bg);
+  color: var(--demo-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* Layout */
+
+.app-main {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 20px 24px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#results {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.card-head .actions {
+  margin-top: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 12.5px;
+}
+
+.block {
+  display: block;
+}
+
+.hint {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* Buttons */
+
+button {
+  font: inherit;
+  padding: 6px 14px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible,
+tr.clickable:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.link-button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+  padding: 0 4px;
+}
+
+/* Error */
+
+.alert {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--alert-bg);
+  color: var(--alert-text);
+  border: 1px solid var(--alert-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Subscriptions */
+
+.check-all {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sub-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.sub-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+.sub-list label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.sub-list label:hover {
+  background: var(--row-hover);
+}
+
+.sub-name {
+  font-weight: 500;
+}
+
+.sub-id {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.sub-state {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Progress */
+
+.progress-bar {
+  display: block;
+  width: 100%;
+  height: 10px;
+  margin: 6px 0 4px;
+  accent-color: var(--accent);
+}
+
+/* Results */
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.tile-value {
+  font-size: 24px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-label {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.scoring {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+table.data {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 6px;
+}
+
+table.data th,
+table.data td {
+  text-align: left;
+  vertical-align: top;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: break-word;
+}
+
+table.data th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+table.data tbody tr:last-child td {
+  border-bottom: none;
+}
+
+table.data .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+tr.clickable {
+  cursor: pointer;
+}
+
+tr.clickable:hover {
+  background: var(--row-hover);
+}
+
+tr.selected,
+tr.selected:hover {
+  background: var(--row-selected);
+}
+
+.principal-name {
+  font-weight: 500;
+}
+
+.detail {
+  border-color: var(--accent);
+}
+
+h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin: 14px 0 6px;
+}
+
+/*
+ * The detail table must fit the panel at the minimum window width (860 px).
+ * The layout is fixed: each column gets a part of the width, and long
+ * words (actions, scopes) break inside their cell. The wrapper scrolls
+ * only if a cell still cannot fit.
+ */
+.table-fit {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+table.detail-table {
+  table-layout: fixed;
+}
+
+table.detail-table th,
+table.detail-table td {
+  padding: 6px 6px;
+  overflow-wrap: anywhere;
+}
+
+/* Normal case headers are narrower. Thus no header word breaks. */
+table.detail-table th {
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+table.detail-table .sev {
+  white-space: normal;
+}
+
+.col-sev { width: 12%; }
+.col-score { width: 8%; }
+.col-role { width: 14%; }
+.col-class { width: 13%; }
+.col-action { width: 16%; }
+.col-scope { width: 13%; }
+.col-sub { width: 12%; }
+.col-source { width: 12%; }
+
+.source-link {
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--accent);
+  text-align: left;
+  white-space: normal;
+}
+
+/* Explain: the confirm step and the AI result */
+
+.confirm {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--row-selected);
+}
+
+.confirm h3 {
+  margin-top: 0;
+}
+
+.confirm-line {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-section {
+  margin-top: 14px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.ai-label {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--demo-bg);
+  color: var(--demo-text);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.ai-summary {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.ai-heading {
+  margin: 10px 0 4px;
+  font-size: 13px;
+}
+
+.ai-lines {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.ai-lines li {
+  margin-bottom: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-badge {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--demo-bg);
+  color: var(--demo-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* The AI model settings */
+
+.form-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.form-grid input,
+.form-grid select {
+  font: inherit;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* The endpoint field of a preset is read-only (CR-14 K1d). */
+.form-grid input[readonly] {
+  background: var(--bg);
+  color: var(--muted);
+}
+
+/* A state line or a control under a field, in the second column. */
+.field-state {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: -4px;
+  overflow-wrap: anywhere;
+}
+
+.field-state select {
+  width: auto;
+  max-width: 100%;
+}
+
+.sign-out-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.note-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+/* Severity label: a colored dot, a colored background and the text. */
+
+.sev {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sev::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.sev-critical {
+  background: var(--sev-critical-bg);
+  color: var(--sev-critical-text);
+}
+
+.sev-critical::before {
+  background-color: var(--sev-critical-dot);
+}
+
+.sev-high {
+  background: var(--sev-high-bg);
+  color: var(--sev-high-text);
+}
+
+.sev-high::before {
+  background-color: var(--sev-high-dot);
+}
+
+.sev-medium {
+  background: var(--sev-medium-bg);
+  color: var(--sev-medium-text);
+}
+
+.sev-medium::before {
+  background-color: var(--sev-medium-dot);
+}
+
+.sev-low {
+  background: var(--sev-low-bg);
+  color: var(--sev-low-text);
+}
+
+.sev-low::before {
+  background-color: var(--sev-low-dot);
+}
+
+.sev-unknown {
+  background: var(--sev-unknown-bg);
+  color: var(--sev-unknown-text);
+}
+
+.sev-unknown::before {
+  background-color: var(--sev-unknown-dot);
+}
+
+@media (max-width: 900px) {
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* The step bar, Back and Next (CR-16) */
+
+.step-bar {
+  position: sticky;
+  top: 57px;
+  z-index: 9;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 24px;
+}
+
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+
+.step-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+}
+
+.step-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--border);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.step-optional,
+.step-mark {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.step-current .step-button {
+  border-color: var(--accent);
+  background: var(--row-selected);
+  font-weight: 600;
+}
+
+.step-current .step-no {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.step-done .step-mark {
+  color: var(--sev-low-text);
+  font-weight: 600;
+}
+
+.step-not-needed .step-name {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.step-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.step-nav #step-next {
+  margin-left: auto;
+}
+
+/* Step 5: the tick boxes and the run of the ticked principals */
+
+.tick-col {
+  width: 28px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.run-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--row-selected);
+}
+
+.run-line {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  border-color: var(--demo-text);
+  background: var(--demo-bg);
+}
+
+/* Step 6: the report */
+
+.report-list {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.report-list li {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+.report-name {
+  font-weight: 600;
+}

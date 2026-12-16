@@ -304,7 +304,7 @@ def summarize_principal_risk(
     cfg: RiskConfig,
 ) -> list[PrincipalRiskSummary]:
     """
-    Group scored assignments by principal and rank principals by cumulative risk score.
+    Group scored assignments by principal. Rank the principals by severity, then by score.
     """
     grouped: Dict[tuple[str, str], list[ScoredAssignment]] = {}
 
@@ -334,5 +334,11 @@ def summarize_principal_risk(
             )
         )
 
-    summaries.sort(key=lambda x: x.cumulative_score, reverse=True)
+    # Sort by severity first (Critical at the top), then by score. Thus a
+    # Critical principal with a low score stays above a Medium principal with
+    # a high score. Python sorts are stable: equal keys keep their order.
+    summaries.sort(
+        key=lambda x: (SEVERITY_ORDER.index(x.cumulative_severity), x.cumulative_score),
+        reverse=True,
+    )
     return summaries

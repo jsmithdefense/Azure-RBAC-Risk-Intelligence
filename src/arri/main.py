@@ -402,7 +402,7 @@ def _run() -> None:
             "action still asks for y."
         ),
     )
-    commands = parser.add_subparsers(dest="command", title="commands", metavar="{login,logout}")
+    commands = parser.add_subparsers(dest="command", title="commands", metavar="{login,logout,gui}")
     login_parser = commands.add_parser(
         "login",
         help="Sign in to Azure with a browser and save the sign-in.",
@@ -426,12 +426,44 @@ def _run() -> None:
         help="Remove the saved sign-in.",
         description="Remove all tokens from the token cache of ARRI and delete the saved sign-in.",
     )
+    gui_parser = commands.add_parser(
+        "gui",
+        help="Open the desktop GUI (needs the gui extra).",
+        description=(
+            "Open the ARRI desktop window: sign-in, subscriptions, scan, results, "
+            "principal detail and PDF export. Install it with "
+            'pipx install ".[gui]" or pip install ".[gui]".'
+        ),
+    )
+    # The gui command has its own --demo flag. A different dest keeps it
+    # apart from the --demo flag of the scan. Thus `arri gui --demo` works,
+    # and `arri --demo gui` stays a usage error.
+    gui_parser.add_argument(
+        "--demo",
+        dest="gui_demo",
+        action="store_true",
+        help=(
+            "Open the GUI on the demo tenant in the package. No Azure sign-in "
+            "and no Azure call. All IDs are placeholders."
+        ),
+    )
     args = parser.parse_args()
 
     if args.demo and args.command:
         # Demo mode uses no Azure sign-in. Thus a sign-in command with --demo
-        # is a usage error (exit code 2). It changes no saved sign-in.
+        # is a usage error (exit code 2). It changes no saved sign-in. For
+        # the GUI, use `arri gui --demo`.
         parser.error(f"--demo cannot be used with the command {args.command}")
+
+    if args.command == "gui":
+        # Import the GUI only for this command. The import does not need
+        # pywebview; launch() tells the user when it is not installed.
+        from .gui.app import launch
+
+        code = launch(demo=args.gui_demo)
+        if code:
+            sys.exit(code)
+        return
 
     if args.command == "login":
         _login_command(args.tenant)
@@ -490,7 +522,16 @@ def _run() -> None:
             )
         sys.exit(1)
     
-    selected_subs = select_subscriptions_interactive(available_subs)
+    try:
+        selected_subs = select_subscriptions_interactive(available_subs)
+    except EOFError:
+        # End of input (a closed stdin) does not select all subscriptions.
+        # An empty line does. Stop with exit code 1.
+        print()
+        _fail(
+            "No input at the subscription question. ARRI stops. "
+            "Give the numbers of the subscriptions, or 0 for all."
+        )
     
     if not selected_subs:
         print("No subscriptions selected.")
@@ -621,7 +662,12 @@ def _run() -> None:
         quiet=args.quiet,
     )
 
-    export_pdf = input("Export report as PDF? [y/N]: ").strip().lower()
+    try:
+        export_pdf = input("Export report as PDF? [y/N]: ").strip().lower()
+    except EOFError:
+        # End of input (a closed stdin) counts as N.
+        print()
+        export_pdf = "n"
     if export_pdf == "y":
         try:
             # The PDF reads only the report file. Thus the PDF also shows the
@@ -631,7 +677,12 @@ def _run() -> None:
         except Exception as exc:
             print(f"Failed to generate PDF report: {exc}")
 
-    run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
+    try:
+        run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
+    except EOFError:
+        # End of input (a closed stdin) counts as N.
+        print()
+        run_remediation = "n"
     if run_remediation == "y":
         from .remediation_engine import run_remediation_engine
         run_remediation_engine(

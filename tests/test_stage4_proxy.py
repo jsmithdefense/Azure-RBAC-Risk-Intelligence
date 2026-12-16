@@ -303,7 +303,7 @@ def _is_ip(text: str) -> bool:
 
 
 @pytest.fixture
-def guard(monkeypatch) -> _Guard:
+def guard(monkeypatch, tmp_path) -> _Guard:
     """
     Remove each proxy, LLM and ARRI variable. Replace the readers of the
     system proxy settings. Let a connection go only to 127.0.0.1 and a port
@@ -312,6 +312,8 @@ def guard(monkeypatch) -> _Guard:
     for key in list(os.environ):
         if "proxy" in key.lower() or key.startswith(("LLM_", "ARRI_")) or key == "REQUEST_METHOD":
             monkeypatch.delenv(key, raising=False)
+    # T1: the loop removes ARRI_STATE_DIR. Keep the state folder temporary.
+    monkeypatch.setenv("ARRI_STATE_DIR", str(tmp_path / "state"))
 
     state = _Guard(monkeypatch)
     # The global opener is the same at the end of each test.

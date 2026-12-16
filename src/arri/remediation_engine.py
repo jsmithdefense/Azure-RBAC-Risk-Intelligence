@@ -7,6 +7,8 @@ from typing import Any
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
+from .engine import reports_dir
+
 REMOVE_ACTION = "remove_role_assignment"
 
 # The reason for a remove action when the user did not give the flag.
@@ -24,12 +26,13 @@ def _resolve_report_path(report_path: str) -> Path:
 
 
 def _audit_path() -> Path:
-    # The audit file goes in the working directory's reports/ folder, next to
-    # the report.
-    reports_dir = Path.cwd() / "reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
+    # The audit file goes in the reports folder, next to the report:
+    # ARRI_REPORTS_DIR, else reports/ in the working directory. Make the
+    # folder if it does not exist.
+    folder = reports_dir()
+    folder.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return reports_dir / f"remediation_audit_{ts}.json"
+    return folder / f"remediation_audit_{ts}.json"
 
 
 def _read_audit(path: Path) -> list[dict[str, Any]]:
@@ -249,8 +252,10 @@ def _execute_remove_role_assignment(
             }
         return {"status": "success", "error": None, "validation_result": True}
     except Exception as exc:
-        # Deletion appeared to succeed but validation query failed — treat as success with a warning
-        return {"status": "success", "error": f"Validation query failed: {exc}", "validation_result": None}
+        # The delete ran, but the second read failed. ARRI does not know if
+        # the assignment is gone. Thus the status is "unverified", not
+        # "success".
+        return {"status": "unverified", "error": f"Validation query failed: {exc}", "validation_result": None}
 
 
 def _execute_action(
@@ -412,7 +417,12 @@ def run_remediation_engine(
 
     print()
     print("Select actions to execute (comma-separated numbers, 0=all, S=skip):")
-    raw = input("> ").strip()
+    try:
+        raw = input("> ").strip()
+    except EOFError:
+        # End of input (a closed stdin) counts as S.
+        print()
+        raw = "S"
     indices = _parse_selection(raw, len(all_items))
 
     if indices is None:
@@ -426,7 +436,7 @@ def run_remediation_engine(
 
     audit_path = _audit_path()
     audit_written = False
-    counts = {"success": 0, "failed": 0, "manual": 0, "skipped": 0}
+    counts = {"success": 0, "unverified": 0, "failed": 0, "manual": 0, "skipped": 0}
 
     print()
     for principal, action in selected:
@@ -471,7 +481,12 @@ def run_remediation_engine(
                 print()
                 continue
 
-        confirm = input("Execute this remediation? [y/N]: ").strip().lower()
+        try:
+            confirm = input("Execute this remediation? [y/N]: ").strip().lower()
+        except EOFError:
+            # End of input (a closed stdin) counts as N.
+            print()
+            confirm = "n"
         if confirm != "y":
             print("  Skipped.")
             counts["skipped"] += 1
@@ -507,6 +522,11 @@ def run_remediation_engine(
 
         if status == "success":
             print("  Result: SUCCESS — assignment removed and validated.")
+        elif status == "unverified":
+            print(
+                "  Result: UNVERIFIED — the delete ran, but ARRI could not read the"
+                " assignments again. Check the assignment in the Azure portal."
+            )
         elif status == "failed":
             print(f"  Result: FAILED — {result.get('error', 'unknown error')}")
         elif status == "manual":
@@ -518,6 +538,7 @@ def run_remediation_engine(
     print("REMEDIATION SUMMARY")
     print("=" * 90)
     print(f"  Succeeded:      {counts['success']}")
+    print(f"  Unverified:     {counts['unverified']}")
     print(f"  Failed:         {counts['failed']}")
     print(f"  Manual/skipped: {counts['manual'] + counts['skipped']}")
     if audit_written:

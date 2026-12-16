@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arri"
-version = "0.1.0"
+version = "0.2.0"
 description = "ARRI (Azure RBAC Risk Intelligence): rank Azure principals by what their roles let them do."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,6 +25,15 @@ dependencies = [
     "fastmcp>=4.2.9,<5",
 ]
 
+[project.optional-dependencies]
+# The desktop GUI (`arri gui`). The default install does not need it.
+# macOS and Windows use the native web view of the system. Linux needs a
+# pywebview backend; the extra installs the Qt backend there.
+gui = [
+    'pywebview>=6.2.1,<7; sys_platform != "linux"',
+    'pywebview[qt]>=6.2.1,<7; sys_platform == "linux"',
+]
+
 [project.scripts]
 arri = "arri.main:main"
 arri-mcp = "arri.mcp_server:main"
@@ -39,4 +48,8 @@ arri = [
     "config/*.json",
     "data/azure_builtin_roles.json",
     "demo/*.json",
+    # The page of the desktop GUI. Only static files.
+    "gui/web/*.html",
+    "gui/web/*.js",
+    "gui/web/*.css",
 ]

@@ -13,18 +13,27 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from .risk_model import scoring_label
+from .report_writer import check_report_format
+from .risk_model import (
+    DEFAULT_BUCKET,
+    DIRECT_USER_NOTE,
+    DIRECT_USER_SOURCE,
+    EQUAL_RANK_TEXT,
+    NO_OWNER_TEXT,
+    NOT_CLASSIFIED_TEXT,
+    ORPHAN_HEADING,
+    ORPHAN_SOURCE,
+    OWNER_COUNT_NOTE,
+    OWNER_POLICY_SOURCE,
+    POLICY_SINGLE_OWNER,
+    POLICY_TOO_MANY_OWNERS,
+    RANKING_BASIS_TEXT,
+    TIER_LABELS,
+    member_count_text,
+    orphan_lines,
+    resolution_label,
+)
 from .scope_utils import extract_scope_display_name
-
-
-def _severity_color(severity: str) -> str:
-    mapping = {
-        "Critical": "#B00020",
-        "High": "#D35400",
-        "Medium": "#B7950B",
-        "Low": "#1E8449",
-    }
-    return mapping.get(severity, "#111111")
 
 
 def _footer(canvas, doc, timestamp: str) -> None:
@@ -80,14 +89,51 @@ def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str], list[st
     return parts["cap"], parts["comp"], parts["rec"]
 
 
+_HEADER_BG = colors.HexColor("#E8EEF8")
+
+
+def _table(rows: list, widths: list[float], repeat: bool = True) -> Table:
+    table = Table(rows, colWidths=[w * inch for w in widths], repeatRows=1 if repeat else 0)
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), _HEADER_BG),
+                ("GRID", (0, 0), (-1, -1), 0.3, colors.lightgrey),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    return table
+
+
+def _flag_text(sub: dict) -> str:
+    flags = [f for f in sub.get("owner_flags") or [] if isinstance(f, dict)]
+    if not flags:
+        return "none"
+    return "; ".join(f"{str(f.get('flag', '')).replace('_', ' ')}: {f.get('policy', '')}" for f in flags)
+
+
+def _scope_text(item: dict) -> str:
+    """The scope of an assignment for a person: the display name and the level."""
+    name = item.get("scope_display_name")
+    if not isinstance(name, str) or not name:
+        name = extract_scope_display_name(str(item.get("scope", "")), str(item.get("scope_type", "")))
+    return f"{name} ({item.get('scope_type', '')})"
+
+
 def generate_pdf_report(report_path: str) -> str:
     """
     Make a PDF from one report JSON file. Return the path of the PDF.
 
     The function reads only the report file. The report has all the data:
-    the metadata, the subscription ranking, the role classifications with
-    their subscriptions, the principals and the AI summaries. The CLI and the
-    MCP server both call this function.
+    the metadata, the subscriptions, the role classifications, the
+    principals, the orphaned assignments and the AI summaries. The CLI, the
+    GUI and the MCP server all call this function.
+
+    A report of an older ARRI version (report_format is not 2) stops the
+    export with OldReportError. The function then makes no PDF (CR-17 R6).
 
     The PDF goes in the folder of the report, with the same name and .pdf.
     The return value has the same form as report_path (relative or absolute).
@@ -102,11 +148,16 @@ def generate_pdf_report(report_path: str) -> str:
     pdf_report_path = json_report_path.with_name(pdf_name)
 
     json_payload = json.loads(json_report_path.read_text(encoding="utf-8"))
+    check_report_format(json_payload)
     metadata = json_payload.get("metadata", {})
     selected_subs = metadata.get("subscriptions_analyzed", [])
-    subscription_risks = json_payload.get("subscription_risk_ranking", [])
+    subscriptions = json_payload.get("subscriptions", [])
     role_classifications = json_payload.get("role_classifications", [])
     principals_from_json = json_payload.get("principals", [])
+    orphans = json_payload.get("orphaned_assignments", [])
+    unresolved_count = metadata.get("unresolved_principal_count", 0)
+    if isinstance(unresolved_count, bool) or not isinstance(unresolved_count, int):
+        unresolved_count = 0
 
     doc = SimpleDocTemplate(
         str(pdf_report_path),
@@ -119,13 +170,17 @@ def generate_pdf_report(report_path: str) -> str:
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle("Title", parent=styles["Title"], fontSize=24, leading=30, spaceAfter=20)
     h_style = ParagraphStyle("H2", parent=styles["Heading2"], fontSize=14, leading=18, spaceBefore=8, spaceAfter=6)
+    sub_h_style = ParagraphStyle("H3", parent=styles["Heading3"], fontSize=12, leading=15, spaceBefore=8, spaceAfter=4)
     body = ParagraphStyle("Body", parent=styles["BodyText"], fontSize=10, leading=13)
     mono = ParagraphStyle("Mono", parent=body, fontName="Courier", fontSize=8.5, leading=11)
     note_style = ParagraphStyle("Note", parent=body, fontSize=8.5, leading=11, textColor=colors.HexColor("#444444"))
     tbl_hdr = ParagraphStyle("TblHdr", parent=body, fontName="Helvetica-Bold", fontSize=9, leading=11, spaceBefore=0, spaceAfter=0)
     tbl_cell = ParagraphStyle("TblCell", parent=body, fontSize=8.5, leading=11, spaceBefore=0, spaceAfter=0)
     tbl_cell_right = ParagraphStyle("TblCellR", parent=tbl_cell, alignment=TA_RIGHT)
-    tbl_cell_mono = ParagraphStyle("TblCellMono", parent=tbl_cell, fontName="Courier", fontSize=8, leading=10)
+    tbl_cell_mono = ParagraphStyle("TblCellMono", parent=tbl_cell, fontName="Courier", fontSize=7.5, leading=9.5, wordWrap="CJK")
+
+    def header(*names: str) -> list:
+        return [_p(n, tbl_hdr) for n in names]
 
     story = []
 
@@ -133,7 +188,7 @@ def generate_pdf_report(report_path: str) -> str:
     generated_iso = metadata.get("generated_timestamp", datetime.now().isoformat(timespec="seconds"))
 
     # Title page
-    story.append(_p("Azure RBAC Risk Report", title_style))
+    story.append(_p("Azure RBAC Access Report", title_style))
     story.append(Paragraph(f"<b>{escape(str(tenant_name))}</b>", styles["Heading3"]))
     story.append(Spacer(1, 0.18 * inch))
     story.append(_p(f"Generated: {generated_iso}", body))
@@ -150,12 +205,14 @@ def generate_pdf_report(report_path: str) -> str:
     story.append(PageBreak())
 
     # Section 1
-    story.append(_p("Section 1: Tenant-Level Risk Summary", h_style))
+    story.append(_p("Section 1: Tenant Summary", h_style))
     summary_table = Table(
         [
             ["Subscriptions analyzed", str(len(selected_subs))],
             ["Total assignments", str(metadata.get("total_assignments", 0))],
             ["Unique roles", str(metadata.get("unique_roles", len(role_classifications)))],
+            ["Principals", str(metadata.get("principals_found", len(principals_from_json)))],
+            ["Orphaned assignments", str(len(orphans))],
         ],
         colWidths=[2.4 * inch, 1.2 * inch],
     )
@@ -171,168 +228,123 @@ def generate_pdf_report(report_path: str) -> str:
     )
     story.append(summary_table)
     story.append(Spacer(1, 0.16 * inch))
-
-    # The scoring note. It comes from metadata.scoring of the report file
-    # only, not from the configuration of this run. A report from before
-    # stage 3b has no such block, and then the PDF has no note.
-    scoring = metadata.get("scoring")
-    if isinstance(scoring, dict):
-        story.append(_p(scoring_label(scoring), note_style))
-        for note in scoring.get("notes") or []:
-            story.append(_p(f"- {note}", note_style))
-        story.append(Spacer(1, 0.16 * inch))
+    # The ranking basis comes from the report file (CR-17 A9).
+    ranking = metadata.get("ranking") if isinstance(metadata.get("ranking"), dict) else {}
+    story.append(_p(str(ranking.get("basis_text") or RANKING_BASIS_TEXT), note_style))
+    story.append(_p(EQUAL_RANK_TEXT, note_style))
+    story.append(Spacer(1, 0.16 * inch))
 
     # Section 2
-    story.append(_p("Section 2: Subscription Risk Ranking", h_style))
-    ranking_rows = [
-        [
-            _p("Rank", tbl_hdr),
-            _p("Subscription", tbl_hdr),
-            _p("Risk Score", tbl_hdr),
-            _p("Assignments", tbl_hdr),
-            _p("Principals", tbl_hdr),
-        ]
-    ]
-    for i, sub in enumerate(subscription_risks, 1):
-        ranking_rows.append(
+    story.append(_p("Section 2: Subscriptions", h_style))
+    sub_rows = [header("Subscription", "Assignments", "Principals", "Change access", "Full control", "Owners", "Direct user", "Owner flags")]
+    for sub in subscriptions:
+        sub_rows.append(
             [
-                _p(str(i), tbl_cell_right),
-                _p(sub["name"], tbl_cell),
-                _p(str(sub["total_score"]), tbl_cell_right),
-                _p(str(sub["assignment_count"]), tbl_cell_right),
-                _p(str(sub["principal_count"]), tbl_cell_right),
+                _p(sub.get("name", ""), tbl_cell),
+                _p(str(sub.get("assignment_count", "")), tbl_cell_right),
+                _p(str(sub.get("principal_count", "")), tbl_cell_right),
+                _p(str(sub.get("change_access_principals", "")), tbl_cell_right),
+                _p(str(sub.get("full_control_principals", "")), tbl_cell_right),
+                _p(str(sub.get("owner_count", "")), tbl_cell_right),
+                _p(str(sub.get("direct_user_assignments", "")), tbl_cell_right),
+                _p(_flag_text(sub), tbl_cell),
             ]
         )
-    ranking_table = Table(
-        ranking_rows,
-        colWidths=[
-            0.58 * inch,
-            3.36 * inch,
-            0.88 * inch,
-            1.20 * inch,
-            0.88 * inch,
-        ],
-    )
-    ranking_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EEF8")),
-                ("GRID", (0, 0), (-1, -1), 0.35, colors.lightgrey),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]
+    story.append(_table(sub_rows, [1.45, 0.78, 0.7, 0.72, 0.68, 0.55, 0.6, 1.62]))
+    story.append(Spacer(1, 0.08 * inch))
+    story.append(_p(OWNER_COUNT_NOTE, note_style))
+    story.append(
+        _p(
+            f"Owner flags come from Azure Policy: '{POLICY_TOO_MANY_OWNERS}' (more than 3 owners) "
+            f"and '{POLICY_SINGLE_OWNER}' (1 owner).",
+            note_style,
         )
     )
-    story.append(ranking_table)
+    story.append(_p(f"Source: {OWNER_POLICY_SOURCE}", note_style))
+    if any(sub.get("owner_count") == 0 for sub in subscriptions):
+        story.append(_p(f"Owners 0: {NO_OWNER_TEXT}", note_style))
+    story.append(_p(DIRECT_USER_NOTE, note_style))
+    story.append(_p(f"Source: {DIRECT_USER_SOURCE}", note_style))
     story.append(Spacer(1, 0.16 * inch))
 
     # Section 3
     story.append(_p("Section 3: Assigned Role Classifications", h_style))
-    role_rows = [
-        [
-            _p("Role", tbl_hdr),
-            _p("Classification", tbl_hdr),
-            _p("Triggering Action", tbl_hdr),
-            _p("Subscriptions", tbl_hdr),
-        ]
-    ]
-    # report_writer sorts the roles by name. A report from before stage 3a
-    # has no "subscriptions" field. Then the cell shows N/A.
+    role_rows = [header("Role", "Classification", "Triggering Action", "Subscriptions")]
     for role in sorted(role_classifications, key=lambda r: str(r.get("role", "")).lower()):
         subs = sorted(role.get("subscriptions") or [])
         role_rows.append(
             [
                 _p(role.get("role", ""), tbl_cell),
-                _p(role.get("bucket") or "custom_or_unknown", tbl_cell),
+                _p(role.get("bucket") or DEFAULT_BUCKET, tbl_cell),
                 _p(role.get("triggering_action") or "N/A", tbl_cell),
                 _p(", ".join(subs) if subs else "N/A", tbl_cell),
             ]
         )
-    role_table = Table(
-        role_rows,
-        colWidths=[1.70 * inch, 1.30 * inch, 1.20 * inch, 2.90 * inch],
-        repeatRows=1,
-    )
-    role_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EEF8")),
-                ("GRID", (0, 0), (-1, -1), 0.3, colors.lightgrey),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ]
-        )
-    )
-    story.append(role_table)
+    story.append(_table(role_rows, [1.70, 1.30, 1.20, 2.90]))
     story.append(PageBreak())
 
     # Section 4
-    story.append(_p("Section 4: Principal Risk Analysis", h_style))
+    story.append(_p("Section 4: Principals With the Most Access", h_style))
+    story.append(_p(EQUAL_RANK_TEXT, note_style))
+    story.append(Spacer(1, 0.06 * inch))
     sub_id_to_name = {s["id"]: s["name"] for s in selected_subs}
     for principal in principals_from_json:
         p_name = principal.get("name") or principal.get("id", "")
-        sev = principal.get("severity", "")
-        sev_color = _severity_color(sev)
         story.append(
             Paragraph(
-                f"<b>{escape(str(p_name))}</b> | Type: {escape(str(principal.get('type', '')))} | "
-                f"Severity: <font color='{sev_color}'><b>{escape(str(sev))}</b></font> | "
-                f"Score: <b>{escape(str(principal.get('cumulative_score', '')))}</b> | "
-                f"Riskiest Role: {escape(str(principal.get('riskiest_role', '')))}",
+                f"<b>Rank {escape(str(principal.get('rank', '')))}</b> | <b>{escape(str(p_name))}</b> | "
+                f"Type: {escape(str(principal.get('type', '')))} | "
+                f"{escape(resolution_label(principal.get('resolution')))}",
                 body,
             )
         )
+        story.append(_p(f"Access: {principal.get('access_summary', '')}", body))
+        caps = principal.get("capabilities") or []
+        story.append(_p(f"Capabilities: {', '.join(caps) if caps else 'none'}", body))
+        if principal.get("type") == "Group":
+            story.append(_p(f"Members: {member_count_text(principal.get('member_count'))}", body))
         story.append(Paragraph(f"ID: <font name='Courier'>{escape(str(principal.get('id', '')))}</font>", mono))
-        assign_rows = [
-            [
-                _p("Severity", tbl_hdr),
-                _p("Score", tbl_hdr),
-                _p("Role", tbl_hdr),
-                _p("Classification", tbl_hdr),
-                _p("Action", tbl_hdr),
-                _p("Scope", tbl_hdr),
-                _p("Subscription", tbl_hdr),
-            ]
-        ]
+        assign_rows = [header("Role", "Classification", "Tier", "Action", "Scope", "Subscription")]
         for a in principal.get("assignments", []):
-            scope_disp = extract_scope_display_name(a["scope"], a["scope_type"])
-            sev_color = _severity_color(a.get("severity", ""))
-            sub_nm = sub_id_to_name.get(a["subscription_id"], a["subscription_id"])
+            sub_nm = sub_id_to_name.get(a.get("subscription_id"), a.get("subscription_id", ""))
+            classification = a.get("classification", "")
+            if classification == DEFAULT_BUCKET:
+                classification = f"{classification}. {NOT_CLASSIFIED_TEXT}"
             assign_rows.append(
                 [
-                    Paragraph(
-                        f"<font color='{sev_color}'><b>{escape(str(a.get('severity', '')))}</b></font>",
-                        tbl_cell,
-                    ),
-                    _p(str(a.get("score", "")), tbl_cell_right),
                     _p(a.get("role", ""), tbl_cell),
-                    _p(a.get("classification", ""), tbl_cell),
+                    _p(classification, tbl_cell),
+                    _p(TIER_LABELS.get(a.get("access_tier"), str(a.get("access_tier", ""))), tbl_cell),
                     _p(a.get("triggering_action") or "N/A", tbl_cell),
-                    Paragraph(
-                        f"<font name='Courier'>{escape(str(scope_disp))} ({escape(str(a['scope_type']))})</font>",
-                        tbl_cell_mono,
-                    ),
+                    Paragraph(f"<font name='Courier'>{escape(_scope_text(a))}</font>", tbl_cell_mono),
                     _p(sub_nm, tbl_cell),
                 ]
             )
-        assign_table = Table(
-            assign_rows,
-            colWidths=[0.72 * inch, 0.52 * inch, 1.05 * inch, 1.05 * inch, 0.95 * inch, 1.45 * inch, 1.21 * inch],
-            repeatRows=1,
+        story.append(_table(assign_rows, [1.15, 1.25, 0.8, 1.1, 1.6, 1.1]))
+        story.append(Spacer(1, 0.12 * inch))
+
+    # The deleted principals are part of Section 4 (CR-17 O3). Section 5
+    # stays the AI section.
+    story.append(Spacer(1, 0.10 * inch))
+    story.append(_p(ORPHAN_HEADING, sub_h_style))
+    for line in orphan_lines(orphans, unresolved_count):
+        story.append(_p(line, body))
+    if orphans:
+        story.append(_p(f"Source: {ORPHAN_SOURCE}", note_style))
+        story.append(
+            _p("Run each command yourself to remove the assignment. ARRI does not run it.", note_style)
         )
-        assign_table.setStyle(
-            TableStyle(
+        orphan_rows = [header("Role", "Scope", "Principal", "Command")]
+        for o in orphans:
+            orphan_rows.append(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EEF8")),
-                    ("GRID", (0, 0), (-1, -1), 0.3, colors.lightgrey),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                    _p(o.get("role", ""), tbl_cell),
+                    _p(_scope_text(o), tbl_cell),
+                    Paragraph(f"<font name='Courier'>{escape(str(o.get('principal_id', '')))}</font>", tbl_cell_mono),
+                    Paragraph(f"<font name='Courier'>{escape(str(o.get('remove_command', '')))}</font>", tbl_cell_mono),
                 ]
             )
-        )
-        story.append(assign_table)
-        story.append(Spacer(1, 0.12 * inch))
+        story.append(_table(orphan_rows, [1.1, 1.5, 1.5, 2.9]))
 
     # Section 5 (optional)
     enriched = [p for p in principals_from_json if p.get("capability_summary")]

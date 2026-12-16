@@ -66,6 +66,8 @@ Add them to the page URL, for example `index.html?mode=signin&fail=scan`.
 | `fail=server_endpoint_changed` | The second explain job ends in error with a model server text that holds "endpoint changed" (R5). |
 | `fail=server_settings_changed` | The second explain job ends in error with a model server text that holds "settings changed" (R5). |
 | `fail=server_call_endpoint_changed` | The second `explain()` call gives a model server text with "endpoint changed" at once (R5). |
+| `orphans=none` | `results()` gives no orphaned assignment (CR-17, O4). |
+| `unresolved=0` | `results()` gives `unresolved_principal_count` 0 (CR-17, O4). |
 
 Without `model=none` or `model=remote`, the fake starts with a local
 endpoint (`http://localhost:11434/v1`, model `fake-model`) and no key.
@@ -103,7 +105,7 @@ the tenant ID (rulings Y2a and G2).
 | `list_subscriptions()` | `ok: true`, `subscriptions: [Subscription]` |
 | `start_scan(ids)` | `ok: true` (only these keys) |
 | `progress()` | `ok: true`, `state: str`, `fraction: number 0..1`, `message: str`; and `error: str` only when `state` is `"error"` |
-| `results()` | `ok: true`, `summary: Summary`, `subscription_risk_ranking: [Ranking]`, `scoring_basis: str`, `principals: [ResultPrincipal]` |
+| `results()` | `ok: true`, `summary: Summary`, `subscriptions: [SubscriptionSummary]`, `ranking_basis: str`, `principals: [ResultPrincipal]`, `orphaned_assignments: [Orphan]`, `unresolved_principal_count: int` (CR-17) |
 | `principal(id)` | `ok: true`, `principal: DetailPrincipal`, `assignments: [Assignment]`, `ai: AiResult or null` (CR-13) |
 | `export_pdf()` | `ok: true`, `path: str` |
 | `model_settings()` | `ok: true`, `base_url: str`, `model: str`, `endpoint_label: "local address" or "remote" or null`, `has_key: bool`, `key_source: "environment" or "store" or null`, `overridden_by: [str]`, `providers: [Provider]` (CR-14), `provider: "ollama" or "custom" or null` (CR-14), `key_endpoint: str or null` (CR-14), `key_matches: bool` (CR-14) |
@@ -124,22 +126,33 @@ The item types (each has exactly these keys):
   preset), then `custom`.
 - `Summary`: `subscriptions_analyzed: int`, `total_assignments: int`,
   `unique_roles_assigned: int`, `principals_found: int`, `ai_enrichment: bool`.
-- `Ranking`: `id: str`, `name: str`, `total_score: number`,
-  `assignment_count: int`, `principal_count: int`.
+- `SubscriptionSummary` (CR-17, R2): `id: str`, `name: str`,
+  `assignment_count: int`, `principal_count: int`,
+  `change_access_principals: int`, `full_control_principals: int`,
+  `owner_count: int`, `owner_flags: [OwnerFlag]`,
+  `direct_user_assignments: int`. The list is in name order.
+- `OwnerFlag` (CR-17, F1): `flag: str`, `policy: str`, `basis: str`,
+  `source: str`.
 - `ResultPrincipal`: `principal_id: str`, `display_name: str`,
-  `principal_type: str`, `severity: str`, `cumulative_score: number`,
-  `assignment_count: int`, `riskiest_role: str`,
-  `group_member_count: int or null`, `explained: bool` (CR-13, Z4d). The
-  order of the list is the order of `run_analysis`.
+  `principal_type: str`, `rank: int`, `resolution: str`,
+  `group_member_count: int or null`, `access_tier: str`, `breadth: str`,
+  `spread: int`, `assignment_count: int`, `access_summary: str`,
+  `capabilities: [str]` (CR-17, R3), `explained: bool` (CR-13, Z4d). The
+  order of the list is the order of `run_analysis` (rank order).
+- `Orphan` (CR-17, O1): `assignment_id: str`, `principal_id: str`,
+  `principal_type: str`, `role: str`, `role_definition_id: str`,
+  `scope: str`, `scope_type: str`, `subscription_id: str`,
+  `remove_command: str`.
 - `DetailPrincipal`: the keys of `ResultPrincipal` without `explained`, and
   `assignments: [Assignment]`.
 - `AiResult` (CR-13, Z4d; CR-15, I4): `summary: str` (the insight, in the
   report text layout: "Capability Summary:" and "If Compromised:"),
   `model: str` (the model name). CR-15 removes the key `actions`.
-- `Assignment`: `role_name: str`, `classification: str`, `score: number`,
-  `severity: str`, `triggering_action: str or null`, `basis: str or null`,
+- `Assignment`: `role_name: str`, `classification: str`, `access_tier: str`,
+  `triggering_action: str or null`, `basis: str or null`,
   `source: str or null`, `classification_source: str or null`, `scope: str`,
-  `scope_type: str`, `scope_display_name: str`, `subscription_id: str`.
+  `scope_type: str`, `scope_display_name: str`, `subscription_id: str`,
+  `assignment_id: str`, `direct_user: bool` (CR-17, R4).
 
 `state` is one of `idle`, `signing_in`, `scanning`, `explaining` (CR-13),
 `done`, `error`.

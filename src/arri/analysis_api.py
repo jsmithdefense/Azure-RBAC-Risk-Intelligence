@@ -9,8 +9,7 @@ These are the design rules:
 
 1. This module does not change `arri/main.py`. Thus the CLI operates as before.
    This module uses the same scan as the CLI: `main.run_scan`. It never
-   calls `select_subscriptions_interactive`, `run_ai_enrichment` or the
-   remediation engine.
+   calls `select_subscriptions_interactive` or `run_ai_enrichment`.
 2. This module writes nothing to stdout. Some functions in the analysis call
    `print()`. The MCP stdio transport sends the JSON-RPC data on stdout. Thus
    other text on stdout makes that data bad. For this reason, each call to a
@@ -18,7 +17,7 @@ These are the design rules:
    stderr.
 3. Each result is a dict or a list of dicts, and JSON can hold it. Thus the
    caller can send the result directly to a structured-output channel.
-4. This module only reads Azure. It does not do remediation. The only file
+4. This module only reads Azure. It never changes Azure. The only file
    that it writes is the local report file, and only when the caller asks
    for it (`run_analysis(save_report=True)`). It uses the same writer as the
    CLI.

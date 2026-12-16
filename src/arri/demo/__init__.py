@@ -303,22 +303,13 @@ class _DemoRoleAssignments:
                 return a
         raise LookupError(f"demo tenant: no role assignment {role_assignment_name} at {scope}")
 
-    def delete(self, scope: str, role_assignment_name: str, **kwargs: Any):
-        """Remove the assignment from the demo data in memory. Return it, or None."""
-        t = tenant()
-        for a in list(t.assignments):
-            if a.name == role_assignment_name and _norm_scope(a.scope) == _norm_scope(scope):
-                t.assignments.remove(a)
-                return a
-        return None
-
 
 class DemoAuthorizationClient:
     """
     A fake AuthorizationManagementClient for the demo tenant.
 
     It has the same constructor and the same attributes that the analysis
-    and the remediation engine use: role_definitions and role_assignments.
+    uses: role_definitions and role_assignments.
     """
 
     def __init__(self, credential: Any = None, subscription_id: str = "", *args: Any, **kwargs: Any):

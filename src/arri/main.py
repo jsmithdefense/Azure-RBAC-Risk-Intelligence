@@ -744,7 +744,25 @@ def _sign_in_for_scan() -> Any:
     return credential
 
 
+# A flag that v0.3.0 removed. ARRI does not change Azure (CR-18 K5).
+REMOVED_FLAG = "--allow-remove-assignments"
+REMOVED_FLAG_TEXT = f"{REMOVED_FLAG} was removed in v0.3.0. ARRI does not change Azure."
+
+
+def _stop_on_removed_flag(argv: list[str]) -> None:
+    """
+    Stop with exit code 2 when the command line has the removed flag (CR-18 K5).
+
+    This check comes before the parser, the sign-in and each call to Azure,
+    Graph or a model. Thus the flag never starts a part of a scan.
+    """
+    if any(arg == REMOVED_FLAG or arg.startswith(REMOVED_FLAG + "=") for arg in argv):
+        print(REMOVED_FLAG_TEXT, file=sys.stderr)
+        sys.exit(2)
+
+
 def _run() -> None:
+    _stop_on_removed_flag(sys.argv[1:])
     parser = argparse.ArgumentParser(
         description=(
             "ARRI: Azure RBAC Risk Intelligence. Without a command, ARRI scans "
@@ -763,15 +781,6 @@ def _run() -> None:
         help=(
             "Run on the demo tenant in the package. No Azure sign-in and no "
             "Azure call. All IDs are placeholders."
-        ),
-    )
-    parser.add_argument(
-        "--allow-remove-assignments",
-        action="store_true",
-        help=(
-            "Let the remediation engine remove role assignments. Without this "
-            "flag, each remove action is shown and blocked. With it, each "
-            "action still asks for y."
         ),
     )
     commands = parser.add_subparsers(dest="command", title="commands", metavar="{login,logout,gui}")
@@ -986,21 +995,6 @@ def _run() -> None:
             print(f"PDF report saved to {pdf_path}")
         except Exception as exc:
             print(f"Failed to generate PDF report: {exc}")
-
-    try:
-        run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
-    except EOFError:
-        # End of input (a closed stdin) counts as N.
-        print()
-        run_remediation = "n"
-    if run_remediation == "y":
-        from .remediation_engine import run_remediation_engine
-        run_remediation_engine(
-            report_path,
-            credential,
-            allow_remove=args.allow_remove_assignments,
-            client_factory=client_factory,
-        )
 
 
 def main() -> None:

@@ -212,7 +212,8 @@ def _gui_scan(ctx):
     ctx.mp.setattr(analysis_api, "_credential", lambda *a, **k: cred)
     ctx.mp.setattr(analysis_api, "_client_factory", lambda *a, **k: tenant.client_class())
     ctx.mp.setattr(rbac_collector, "enumerate_subscriptions", lambda *a, **k: [dict(s) for s in subs])
-    js.install_graph(ctx.mp, _graph())
+    # The GUI guard blocks the sockets. See install_graph.
+    js.install_graph(ctx.mp, _graph(), block_sockets=False)
     api = ctx.api()
     gui._sub_list(api.list_subscriptions())
     started = api.start_scan([S1])

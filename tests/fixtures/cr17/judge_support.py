@@ -468,14 +468,23 @@ class _FakeOpener:
         return self._graph.urlopen(url, data, timeout)
 
 
-def install_graph(monkeypatch, graph: FakeGraph) -> None:
-    """Send each urllib.request request to the fake Graph. Block sockets."""
+def install_graph(monkeypatch, graph: FakeGraph, block_sockets: bool = True) -> None:
+    """
+    Send each urllib.request request to the fake Graph. Block sockets.
+
+    Give block_sockets=False under the GUI isolation (the ctx fixture of the
+    GUI tests). Its guard already blocks sockets, and it stops before the
+    monkeypatch fixture undoes. A socket patch here would then put back the
+    guard function after the guard stops, and the next test gets a blocked
+    loopback.
+    """
     monkeypatch.setattr(urllib.request, "urlopen", graph.urlopen)
     monkeypatch.setattr(urllib.request, "_opener", _FakeOpener(graph))
     # J20: ARRI can make its own opener (for example with no redirect). The
     # fake opener does not follow a redirect.
     monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: _FakeOpener(graph))
-    block_network(monkeypatch)
+    if block_sockets:
+        block_network(monkeypatch)
 
 
 def block_network(monkeypatch) -> None:

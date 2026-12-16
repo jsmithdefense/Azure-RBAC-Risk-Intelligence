@@ -49,7 +49,7 @@ _IMPORT_SRC = re.compile(r"^\s*(import\s+src\b|from\s+src(\.|\s+import\b))", re.
 # These files must be in the package. The paths are relative to src/arri/.
 _REQUIRED_DATA = [
     "config/llm.json",
-    "config/risk_weights.json",
+    # v0.3.0 (CR-17 X1) removes config/risk_weights.json.
     "config/role_taxonomy.json",
     "data/azure_builtin_roles.json",
 ]

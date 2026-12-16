@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from arri.config_loader import load_risk_config
 from arri.risk_model import CAPABILITY_BUCKETS
 from arri.role_taxonomy_generator import classify_role_definition
 
@@ -167,22 +166,6 @@ def test_credential_precedence_and_neighbours() -> None:
     assert _cls(ROLES["Key Vault Reader"]) == "data_read"
 
 
-def test_credential_weight_equals_broad() -> None:
-    w = load_risk_config().role_weights
-    assert w["credential_access"] == 35 == w["resource_control_broad"]
-
-
-def test_secrets_user_scores_between_blob_contributor_and_contributor() -> None:
-    # Same scope and principal means the scope and principal terms are equal.
-    # So the order of the scores is the order of the bucket weights.
-    w = load_risk_config().role_weights
-    secrets = w[_cls(ROLES["Key Vault Secrets User"])]
-    blob = w[_cls(ROLES["Storage Blob Data Contributor"])]
-    contrib = w[_cls(ROLES["Contributor"])]
-    assert secrets > blob, f"Secrets User {secrets} must exceed Blob Data Contributor {blob}"
-    assert secrets <= contrib, f"Secrets User {secrets} must not exceed Contributor {contrib}"
-
-
 # --- security_visibility is gone; Learn roles ------------------------------
 
 def test_monitoring_and_security_reader_are_read_only() -> None:
@@ -193,7 +176,6 @@ def test_monitoring_and_security_reader_are_read_only() -> None:
 
 def test_security_visibility_removed_from_code() -> None:
     assert "security_visibility" not in CAPABILITY_BUCKETS
-    assert "security_visibility" not in load_risk_config().role_weights
 
 
 if __name__ == "__main__":

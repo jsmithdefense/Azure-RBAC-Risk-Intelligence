@@ -1,5 +1,5 @@
 """
-This is the MCP server. It gives Azure RBAC risk analysis as five tools, one
+This is the MCP server. It gives the Azure RBAC access analysis as five tools, one
 resource and one prompt. No tool changes Azure.
 
 The server uses the fastmcp library. It does not use the official `mcp` SDK
@@ -57,10 +57,19 @@ from . import __version__, engine
 from .analysis_api import explain_role as _explain_role
 from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
-from .config_loader import LLM_CONFIG_ENV, load_llm_defaults, load_risk_config
+from .config_loader import LLM_CONFIG_ENV, load_llm_defaults
 from .llm_client import LLMConfig, LLMError, operator_base_url, resolve_config
 from .pdf_report import generate_pdf_report
-from .risk_model import CAPABILITY_BUCKETS
+from .report_writer import OldReportError
+from .risk_model import (
+    CAPABILITY_BUCKETS,
+    RANKING_BASIS_TEXT,
+    TIER_BUCKETS,
+    TIER_LABELS,
+    TIER_ORDER,
+    TIER_SOURCE,
+    access_tier,
+)
 
 # The server puts this text in the instructions and in each tool description.
 # Thus the full list goes to the client with each initialize and tools/list.
@@ -114,11 +123,14 @@ mcp = FastMCP(
     name="arri",
     version=__version__,
     instructions=(
-        "Azure RBAC risk analysis. Enumerates role assignments, classifies "
-        "roles by what their permissions actually allow, and scores principals "
-        "by cumulative privilege across subscriptions. It ranks principals by "
-        "severity first (Critical, High, Medium, Low), then by cumulative score. "
-        "Use azure_rbac_get_high_risk for 'who is riskiest', azure_rbac_analyze "
+        "Azure RBAC access analysis. Enumerates role assignments, classifies "
+        "roles by what their permissions actually allow, and ranks principals "
+        "by their access. The rank keys are the tier (change access, then "
+        "full control, then other), the breadth (the widest scope of that "
+        "tier) and the spread (the number of scopes at that tier and breadth). "
+        "Equal keys give an equal rank. It also lists the assignments of "
+        "deleted principals (Identity not found). "
+        "Use azure_rbac_most_access for 'who has the most access', azure_rbac_analyze "
         "for a full tenant picture (it saves a local report and returns its "
         "report_id), and azure_rbac_explain_role to understand a single role. "
         "With a report_id, azure_rbac_enrich adds AI summaries (call it with "
@@ -136,35 +148,27 @@ mcp = FastMCP(
     name="capability_taxonomy",
     description=(
         "The complete set of role capability classifications this server can "
-        "return, each with its meaning and its risk weight. Ordered most to "
-        "least severe. Use this to interpret any 'classification' field."
+        "return, each with its meaning and its access tier. Also the two "
+        "named tiers (change_access, full_control) and their Microsoft source. "
+        "Use this to interpret any 'classification' or 'access_tier' field."
     ),
     mime_type="application/json",
 )
 def capability_taxonomy() -> dict[str, Any]:
-    """Send the full list of classifications and the weight of each one."""
-    role_weights = load_risk_config().role_weights
-
-    # Sort by weight. The weights are the only source of severity order, so this
-    # makes the "ordering" field below correct.
-    ordered = sorted(
-        CAPABILITY_BUCKETS.items(),
-        key=lambda item: -role_weights.get(item[0], 0),
-    )
-
+    """Send the full list of classifications and the tier of each one."""
     return {
-        "ordering": "most severe first, by risk_weight",
-        # The weights are a decision of this tool. Microsoft does not give
-        # them.
-        "weights_basis": "tool_judgment",
         "classifications": [
-            {
-                "name": bucket,
-                "description": description,
-                "risk_weight": role_weights.get(bucket),
-            }
-            for bucket, description in ordered
+            {"name": bucket, "description": description, "access_tier": access_tier(bucket)}
+            for bucket, description in CAPABILITY_BUCKETS.items()
         ],
+        # The tiers, the most access first (CR-17 A1). Each bucket that is
+        # not named here is tier "other".
+        "tiers": [
+            {"name": tier, "label": TIER_LABELS[tier], "bucket": TIER_BUCKETS.get(tier)}
+            for tier in TIER_ORDER
+        ],
+        "tier_source": TIER_SOURCE,
+        "ranking_basis": RANKING_BASIS_TEXT,
     }
 
 
@@ -215,9 +219,10 @@ def _progress_reporter(ctx: Context):
     name="azure_rbac_analyze",
     annotations=_ANALYZE_TOOL,
     description=(
-        "Run a full RBAC risk analysis across Azure subscriptions. It only "
-        "reads Azure. Returns tenant summary, per-subscription risk ranking, "
-        "role classifications, and ranked principals. It also saves a local "
+        "Run a full RBAC access analysis across Azure subscriptions. It only "
+        "reads Azure. Returns the tenant summary, the subscriptions (owner "
+        "counts and Microsoft-rule flags), the role classifications, the "
+        "ranked principals and the assignments of deleted principals. It also saves a local "
         "report file with the returned principals and returns its report_id "
         "and report_path. Use the report_id with azure_rbac_enrich, "
         "azure_rbac_export_pdf and the remediation_plan prompt. Takes 30-120 "
@@ -233,11 +238,11 @@ async def azure_rbac_analyze(
     ] = None,
     top_n: Annotated[
         int,
-        Field(ge=1, le=100, description="How many principals to return, ranked by severity first, then by cumulative score."),
+        Field(ge=1, le=100, description="How many principals to return, in rank order: the tier, then the breadth, then the spread."),
     ] = 10,
     resolve_names: Annotated[
         bool,
-        Field(description="Resolve principal ids to display names via Microsoft Graph. Slower but far more readable."),
+        Field(description="Check each principal in Microsoft Graph: the display name, and if the principal still exists. Without it, ARRI lists no deleted principals."),
     ] = True,
 ) -> dict[str, Any]:
     """Full RBAC analysis. Read Azure, and save a local report file."""
@@ -261,17 +266,20 @@ async def azure_rbac_analyze(
 
 
 @mcp.tool(
-    name="azure_rbac_get_high_risk",
+    name="azure_rbac_most_access",
     annotations=_READ_ONLY_TOOL,
     description=(
-        "Return the riskiest principals across all accessible subscriptions. "
-        "The rank is by severity first (Critical, High, Medium, Low), then by "
-        "cumulative score. Use this to answer 'who has too much "
-        "access'. Each returned assignment carries a classification. Read-only. "
+        "Return the principals with the most access across all accessible "
+        "subscriptions, in rank order. The rank keys are the tier (change "
+        "access, then full control, then other), then the breadth (the widest "
+        "scope of that tier: root, management group, subscription, resource "
+        "group, resource), then the spread (the number of scopes at that tier "
+        "and breadth). Use this to answer 'who has too much access'. Each "
+        "returned assignment carries a classification. Read-only. "
         + _VOCABULARY_NOTE
     ),
 )
-async def azure_rbac_get_high_risk(
+async def azure_rbac_most_access(
     ctx: Context,
     limit: Annotated[
         int,
@@ -282,11 +290,11 @@ async def azure_rbac_get_high_risk(
         Field(description="Restrict to one subscription. Omit for all visible subscriptions."),
     ] = None,
 ) -> dict[str, Any]:
-    """Top N riskiest principals. Read-only."""
-    await ctx.info(f"Finding top {limit} riskiest principals")
+    """The principals with the most access. Read-only."""
+    await ctx.info(f"Finding the {limit} principals with the most access")
 
     # This is the analysis of azure_rbac_analyze, with no report file. Thus
-    # the two tools always agree on the scores.
+    # the two tools always agree on the ranks.
     result = await asyncio.to_thread(
         _run_analysis,
         _default_subscription_ids(subscription_id),
@@ -464,7 +472,11 @@ async def azure_rbac_enrich(
 def _export_pdf(report_id: str) -> dict[str, Any]:
     """Make the PDF of one report. Return the report id and the PDF path."""
     path = _report_path(report_id)
-    pdf_path = generate_pdf_report(str(path))
+    try:
+        pdf_path = generate_pdf_report(str(path))
+    except OldReportError as exc:
+        # A report of an older ARRI version (CR-17 R6). ARRI converts nothing.
+        raise ToolError(str(exc)) from exc
     return {"report_id": report_id, "pdf_path": str(Path(pdf_path).resolve())}
 
 

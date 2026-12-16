@@ -28,6 +28,10 @@
  * - the tick box of a principal: the check box in its row of #principal-body.
  * It uses the CR-12 to CR-14 element ids, because W2 keeps them.
  *
+ * The CR-16 review (R1 to R7) adds the step "step_click" (a click on the
+ * step bar item of one step) and the snapshot keys "button_states" (each
+ * button with an id, also a hidden one), "error_text" and "leave_visible".
+ *
  * Usage: node cr16_page_harness.js <app.js> <index.html> <fake_api.js> <config.json>
  */
 "use strict";
@@ -1230,6 +1234,17 @@ function snap() {
       .filter((e) => visible(e))
       .map((e) => ({ id: e.id, text: buttonText(e), disabled: !!e.disabled })),
     calls: out.calls.length,
+    // The CR-16 review (R1, R6): the state of each button with an id, also
+    // of a hidden button.
+    button_states: (() => {
+      const states = {};
+      allButtons().forEach((e) => {
+        if (e.id) states[e.id] = { text: buttonText(e), visible: visible(e), disabled: !!e.disabled };
+      });
+      return states;
+    })(),
+    error_text: byId("error") && visible(byId("error")) ? visibleText(byId("error"), false) : "",
+    leave_visible: byId("leave") ? visible(byId("leave")) : false,
   };
 }
 
@@ -1279,6 +1294,31 @@ async function runStep(step) {
       const el = step.id ? byId(step.id) : matchButton(step.match);
       const label = step.id || step.match;
       // A control that the flow needs is not there: the flow is broken.
+      if (!el) {
+        out.missing.push(label);
+        out.timeouts.push("no control " + label);
+      } else if (el.disabled) {
+        out.disabled.push(label);
+        out.timeouts.push("disabled control " + label);
+      } else if (!visible(el)) {
+        out.disabled.push(label + " (hidden)");
+        out.timeouts.push("hidden control " + label);
+      } else fire(el, "click");
+      await flush();
+      break;
+    }
+    case "step_click": {
+      // A user click on the step bar item of one step (CR-16 review, R3,
+      // R7). The control is the item, or the first button or link in it.
+      const bar = stepBar();
+      const item = bar ? stepItem(bar, step.name) : null;
+      let el = null;
+      if (item) {
+        el = item.tagName === "BUTTON" || item.tagName === "A"
+          ? item
+          : descendants(item).find((e) => e.tagName === "BUTTON" || e.tagName === "A") || null;
+      }
+      const label = "step bar " + step.name;
       if (!el) {
         out.missing.push(label);
         out.timeouts.push("no control " + label);

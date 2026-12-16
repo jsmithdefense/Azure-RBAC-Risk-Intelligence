@@ -25,6 +25,23 @@
  *   ?fail=endpoint_changed the second explain() call gives the error of
  *                  lead ruling E15 at once (CR-16, W9).
  *   ?html=1        the insight text holds HTML markup (CR-16, W13).
+ *   ?slow=<names>  the reply of each named method comes after 1500 ms, for
+ *                  example ?slow=export_pdf,sign_out (CR-16 review, R1, R6).
+ *   ?change=model  when the first explain job ends, the model name changes
+ *                  (CR-16 review, R2).
+ *   ?change=endpoint when the first explain job ends, the endpoint changes
+ *                  to an other endpoint that is confirmed (R2).
+ *   ?progress=fail progress() gives {ok: false} while an explain job runs
+ *                  (R4). ?progress=reject: the Promise of progress() is
+ *                  rejected. ?progress=none: progress() gives null.
+ *   ?fail=settings_changed the second explain job ends in error with the
+ *                  E15 text of the job in gui/api.py (R5).
+ *   ?fail=server_endpoint_changed, ?fail=server_settings_changed the
+ *                  second explain job ends in error with a model server
+ *                  text that holds "endpoint changed" or "settings
+ *                  changed" (R5).
+ *   ?fail=server_call_endpoint_changed the second explain() call gives a
+ *                  model server text with "endpoint changed" at once (R5).
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
  * Lead ruling G3 (CR-12): these success shapes are the contract. The real
@@ -35,6 +52,8 @@
  * the keys sends_key and key_endpoint of explain_plan. CR-15 (I4) removes
  * the key actions of the AI result: the result is {summary, model}, and the
  * summary is the insight text ("Capability Summary:" and "If Compromised:").
+ * The CR-16 review (R1) makes save_model_settings, save_api_key and
+ * clear_api_key give the busy error while a job runs.
  */
 (function () {
   "use strict";
@@ -441,6 +460,23 @@
   var failExplainOne = params.get("fail") === "explain_one";
   var failEndpointChanged = params.get("fail") === "endpoint_changed";
   var htmlText = params.get("html") === "1";
+  // The CR-16 review (R1 to R6): slow replies, a change of the settings in
+  // a run, a failed progress() and the error texts of R5.
+  var slowNames = (params.get("slow") || "").split(",").filter(function (n) {
+    return n;
+  });
+  var SLOW_MS = 1500;
+  var changeMode = params.get("change");
+  var progressMode = params.get("progress");
+  var failText = {
+    settings_changed: "The AI model settings changed. Click Explain again.",
+    server_endpoint_changed: "Fake model server: the endpoint changed upstream (HTTP 502).",
+    server_settings_changed: "Fake model server: the settings changed on the server side."
+  }[params.get("fail")] || null;
+  var failCallText = params.get("fail") === "server_call_endpoint_changed"
+    ? "Fake model server: the endpoint changed its address (HTTP 409)."
+    : null;
+  var changed = false;
   var STEP_MS = fast ? 40 : 700;
   var REPLY_MS = fast ? 5 : 30;
   var SIGN_IN_MS = fast ? 60 : 2000;
@@ -570,6 +606,33 @@
     return later({ ok: false, error: message });
   }
 
+  // Give the reply of a slow method (?slow=) after SLOW_MS.
+  function slowly(name, reply) {
+    if (slowNames.indexOf(name) < 0) {
+      return reply;
+    }
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        resolve(reply);
+      }, SLOW_MS);
+    });
+  }
+
+  // Change the settings when the first explain job ends (?change=, R2).
+  function changeSettings() {
+    if (changed || (changeMode !== "model" && changeMode !== "endpoint")) {
+      return;
+    }
+    changed = true;
+    if (changeMode === "model") {
+      settings = { base_url: settings.base_url, model: "fake-model-other" };
+      return;
+    }
+    // An other local endpoint that an earlier confirm step confirmed.
+    settings = { base_url: "http://127.0.0.1:18082/v1", model: settings.model };
+    confirmed[settings.base_url] = true;
+  }
+
   function busy() {
     return job.state === "signing_in" || job.state === "scanning" || job.state === "explaining";
   }
@@ -679,6 +742,15 @@
     },
 
     progress: function () {
+      if (progressMode && job.state === "explaining") {
+        if (progressMode === "reject") {
+          return Promise.reject(new Error("Fake progress failure (no answer)."));
+        }
+        if (progressMode === "none") {
+          return later(null);
+        }
+        return error("Fake progress failure.");
+      }
       var out = { ok: true, state: job.state, fraction: job.fraction, message: job.message };
       if (job.state === "error") {
         out.error = job.error;
@@ -732,9 +804,9 @@
         return error("No results. Run a scan first.");
       }
       if (cancelExport) {
-        return later({ ok: false, error: "cancelled" });
+        return slowly("export_pdf", later({ ok: false, error: "cancelled" }));
       }
-      return later({ ok: true, path: "/tmp/arri-fake-export.pdf" });
+      return slowly("export_pdf", later({ ok: true, path: "/tmp/arri-fake-export.pdf" }));
     },
 
     // ---------------------------------------------------------------
@@ -746,6 +818,9 @@
     },
 
     save_model_settings: function (baseUrl, model) {
+      if (busy()) {
+        return error("A job is running. Wait for it to end.");
+      }
       if (typeof baseUrl !== "string" || typeof model !== "string") {
         return error("The endpoint URL and the model name must be text.");
       }
@@ -762,6 +837,9 @@
     },
 
     save_api_key: function (key) {
+      if (busy()) {
+        return error("A job is running. Wait for it to end.");
+      }
       if (typeof key !== "string" || !key.trim() || /\s/.test(key) || hasControl(key) || key.length > 4096) {
         return error("The API key is not usable. It must be text with no space or control character, at most 4096 characters.");
       }
@@ -776,6 +854,9 @@
     },
 
     clear_api_key: function () {
+      if (busy()) {
+        return error("A job is running. Wait for it to end.");
+      }
       keySaved = false;
       keyOrigin = null;
       return later({ ok: true, has_key: keySource() !== null });
@@ -811,7 +892,7 @@
       if (sendsKey) {
         plan.key_endpoint = originOf(settings.base_url);
       }
-      return later(plan);
+      return slowly("explain_plan", later(plan));
     },
 
     explain: function (principalId, confirm) {
@@ -838,19 +919,29 @@
           "The AI model endpoint changed after the confirm step. Click Explain again to see where the data goes. ARRI sent nothing."
         );
       }
+      if (failCallText && explainCalls === 2) {
+        // A model server text, not an error of gui/api.py. Nothing starts.
+        return error(failCallText);
+      }
       if (confirm === true) {
         confirmed[settings.base_url] = true;
       }
-      var failThis = failExplain || (failExplainOne && explainCalls === 2);
+      var failThis = failExplain || ((failExplainOne || failText) && explainCalls === 2);
       job = { state: "explaining", fraction: 0, message: "Explaining " + found.display_name, error: null };
       // A job of some steps (CR-16, W9).
       runSteps([[0.3, "Sending the data"], [0.6, "Waiting for the model"], [0.9, "Saving the result"]], function () {
         if (failThis) {
-          job = { state: "error", fraction: job.fraction, message: "", error: "Fake model failure for " + found.display_name + "." };
+          job = {
+            state: "error",
+            fraction: job.fraction,
+            message: "",
+            error: failText || "Fake model failure for " + found.display_name + "."
+          };
           return;
         }
         explained[found.principal_id] = fakeAi(found);
         job = { state: "done", fraction: 1, message: "Explain complete.", error: null };
+        changeSettings();
       });
       return later({ ok: true });
     },
@@ -906,10 +997,10 @@
       explained = {};
       job = { state: "idle", fraction: 0, message: "", error: null };
       if (failSignOut) {
-        return error("Fake sign-out failure.");
+        return slowly("sign_out", error("Fake sign-out failure."));
       }
       signedIn = false;
-      return later({ ok: true, signed_in: false });
+      return slowly("sign_out", later({ ok: true, signed_in: false }));
     }
   };
 

@@ -14,6 +14,9 @@ How the judge reads the contract (judge choices, for the builder):
   tests/test_v030_cr17_gui.py and tests/test_v030_cr17_mcp.py.
 - Q3: the title flowable of the PDF is "Azure RBAC Access Report". No
   short text of the PDF (a title, under 80 characters) has the word "Risk".
+  J13: the product name "Azure RBAC Risk Intelligence" can stay. No title
+  or section title (a paragraph with the Title or a HeadingN style, or a
+  style made from one) has the word "Risk".
 """
 
 from __future__ import annotations
@@ -277,5 +280,15 @@ def test_q3_pdf_title_and_sections(run, monkeypatch) -> None:
     assert texts and texts[0] == "Azure RBAC Access Report", f"Q3: the PDF title is {texts[:1]!r}"
     assert "Azure RBAC Risk Report" not in texts
     # A title is a short text. No short text of the PDF has "Risk" as a word.
-    bad = [t for t in texts if len(t) < 80 and re.search(r"\bRisk\b", t)]
+    # J13: the product name can stay.
+    bad = [t for t in texts if len(t) < 80 and re.search(r"\bRisk\b", t.replace(js.PRODUCT_NAME, ""))]
     assert not bad, f"Q3/X4: titles with the word Risk: {bad}"
+
+
+def test_j13_no_pdf_section_title_has_risk(run, monkeypatch) -> None:
+    headings = js.pdf_headings(monkeypatch, run.report_path)
+    assert headings and headings[0] == "Azure RBAC Access Report", f"judge: the PDF headings are {headings[:3]}"
+    sections = [h for h in headings if h.startswith("Section ")]
+    assert len(sections) >= 4, f"judge: the PDF has the section titles {sections}"
+    bad = [h for h in headings if re.search(r"(?i)\brisk\b", h)]
+    assert not bad, f"J13/Q3: PDF titles with the word Risk: {bad}"

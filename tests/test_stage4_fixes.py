@@ -3,7 +3,7 @@ Judge tests for sections M and N of the stage 4 contract (change requests
 CR-4 and CR-5).
 
 Section N changes two labels in the tenant summary of a CLI scan:
-- N1: the block `TENANT-LEVEL RISK SUMMARY` prints `Role assignments: <n>`
+- N1: the block `TENANT-LEVEL ACCESS SUMMARY` (CR-17 J13) prints `Role assignments: <n>`
   and then `Unique roles: <n>`, after the line `Subscriptions analyzed: <n>`.
   The old texts `Assigned roles: <n>` and `Unique Assignments:` are not in
   the output. The heading `Assigned roles:` of the role table stays.
@@ -495,7 +495,8 @@ def test_m2_sdk_shape_role_definition_gives_the_same_result(iso) -> None:
 # N1 and N2: the two labels in the tenant summary of a CLI scan
 # ---------------------------------------------------------------------------
 
-_SUMMARY_HEADING = "TENANT-LEVEL RISK SUMMARY"
+# CR-17 J13: the heading is "TENANT-LEVEL ACCESS SUMMARY".
+_SUMMARY_HEADING = "TENANT-LEVEL ACCESS SUMMARY"
 
 
 @pytest.fixture(scope="module")

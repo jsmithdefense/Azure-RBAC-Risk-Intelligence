@@ -762,7 +762,8 @@ def test_x5d_ci_demo_inputs_still_work(stdin) -> None:
     run = js.run_demo(stdin)
     assert run.returncode == 0, run.detail()
     assert "Traceback" not in run.stdout + run.stderr, run.detail()
-    assert "TENANT-LEVEL RISK SUMMARY" in run.stdout
+    # CR-17 J13: the heading is "TENANT-LEVEL ACCESS SUMMARY".
+    assert "TENANT-LEVEL ACCESS SUMMARY" in run.stdout
     assert "demo-owner" in run.stdout
     assert len(run.reports) == 1, run.detail()
     bad = js.bad_network_events(run.events)

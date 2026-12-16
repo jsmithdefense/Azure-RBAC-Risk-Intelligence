@@ -99,6 +99,12 @@ def test_c1_orphan_section_and_basis_line(cli) -> None:
     js.assert_ranking_basis(cli.out, "the CLI")
 
 
+def test_j13_cli_tenant_summary_heading(cli) -> None:
+    lines = cli.out.splitlines()
+    assert lines.count("TENANT-LEVEL ACCESS SUMMARY") == 1, "J13: the CLI has not the heading TENANT-LEVEL ACCESS SUMMARY"
+    assert "TENANT-LEVEL RISK SUMMARY" not in cli.out, "J13: the CLI still prints TENANT-LEVEL RISK SUMMARY"
+
+
 def test_c1_no_severity_or_score_columns(cli) -> None:
     for word in ("Severity", "Score =", "Severity =", "Cumulative"):
         assert word not in cli.out, f"C1/X4: the CLI prints {word!r}"

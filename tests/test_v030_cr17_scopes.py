@@ -10,10 +10,9 @@ How the judge reads the contract (judge choices, for the builder):
   tenant_id=None) gives the display name. tenant_id is the tenant ID of the
   sign-in. run_analysis gives the name in scope_display_name of each
   assignment, as now.
-- S4: "notes each scanned subscription where it was found": each
-  assignment in run_analysis and in the report has found_in_subscriptions,
-  the list of the IDs of the scanned subscriptions whose list gave it, in
-  scan order. subscription_id is the first of them.
+- S4 (lead ruling J2): each assignment in run_analysis and in the report
+  has found_in_subscriptions, the sorted IDs of the scanned subscriptions
+  whose list gave it. subscription_id is one of them.
 - S3: the fake authorization client fails each list at a scope that is not
   a subscription. Thus ARRI calls no management-group API through it.
 """
@@ -187,7 +186,7 @@ def test_s4_management_group_assignment_kept_once(run) -> None:
 def test_s4_found_in_each_scanned_subscription(run) -> None:
     for source, item in (("result", _assignments(run, P_MG)[0]), ("report", run.rp(P_MG)["assignments"][0])):
         assert item.get("found_in_subscriptions") == [S1, S2], f"S4: {source} found_in_subscriptions = {item.get('found_in_subscriptions')!r}"
-        assert item["subscription_id"] == S1, f"S4: {source} subscription_id = {item['subscription_id']}"
+        assert item["subscription_id"] in (S1, S2), f"S4: {source} subscription_id = {item['subscription_id']}"
     sub = [a for a in run.rp(P_SUB)["assignments"]]
     assert sorted(a["found_in_subscriptions"] for a in sub) == [[S1], [S2]], sub
 
@@ -201,3 +200,25 @@ def test_s4_tenant_total_counts_it_once(run) -> None:
 def test_s4_the_same_id_keeps_one_record(run) -> None:
     ids = [a["assignment_id"] for p in run.report["principals"] for a in p["assignments"]]
     assert len(ids) == len(set(ids)) == 5, ids
+
+
+def test_j2_found_in_subscriptions_is_sorted(monkeypatch, tmp_path) -> None:
+    # The scan lists S2 first. The field is still in sorted order (J2).
+    t = js.FakeTenant([(S2, "judge-sub-two"), (S1, "judge-sub-one")])
+    t.add(P_MG, "User", "Reader", js.mg_scope("judge-mg"), visible_in=[S2, S1])
+    g = js.FakeGraph().user(P_MG, "judge-mg-reader")
+    run = js.run_fake(monkeypatch, tmp_path, t, g)
+    (item,) = _assignments(run, P_MG)
+    assert item.get("found_in_subscriptions") == sorted([S1, S2]), f"J2: {item.get('found_in_subscriptions')!r}"
+    (report_item,) = run.rp(P_MG)["assignments"]
+    assert report_item.get("found_in_subscriptions") == sorted([S1, S2]), f"J2: {report_item.get('found_in_subscriptions')!r}"
+
+
+def test_j2_found_only_in_the_subscriptions_that_list_it(monkeypatch, tmp_path) -> None:
+    s3 = pid("03")
+    t = js.FakeTenant([(S1, "judge-sub-one"), (S2, "judge-sub-two"), (s3, "judge-sub-three")])
+    t.add(P_MG, "User", "Reader", js.mg_scope("judge-mg"), visible_in=[s3, S1])
+    g = js.FakeGraph().user(P_MG, "judge-mg-reader")
+    run = js.run_fake(monkeypatch, tmp_path, t, g)
+    (item,) = _assignments(run, P_MG)
+    assert item.get("found_in_subscriptions") == sorted([S1, s3]), f"J2: {item.get('found_in_subscriptions')!r}"

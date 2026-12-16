@@ -155,6 +155,29 @@ def test_r2_subscription_numbers(run) -> None:
     assert (c["change_access_principals"], c["full_control_principals"]) == (0, 0), c
 
 
+def test_j8_management_group_assignment_counts_in_each_subscription(monkeypatch, tmp_path) -> None:
+    # Lead ruling J8: an assignment above the subscriptions counts in each
+    # subscription of its found_in_subscriptions, and once in the tenant total.
+    mg_owner, root_reader = pid("31"), pid("32")
+    t = js.FakeTenant([(S_A, "judge-sub-alpha"), (S_B, "judge-sub-bravo"), (S_C, "judge-sub-charlie")])
+    t.add(mg_owner, "User", "Owner", js.mg_scope("judge-mg"), visible_in=[S_A, S_B])
+    t.add(root_reader, "User", "Reader", "/", visible_in=[S_A, S_B, S_C])
+    t.add(U1, "User", "Contributor", js.sub_scope(S_C))
+    g = js.FakeGraph().user(mg_owner, "judge-mg-owner").user(root_reader, "judge-root-reader").user(U1, "judge-c")
+    run = js.run_fake(monkeypatch, tmp_path, t, g)
+    for source, subs in (("report", run.report["subscriptions"]), ("result", run.result["subscriptions"])):
+        by_id = {s["id"]: s for s in subs}
+        for sub in (S_A, S_B):
+            got = {k: by_id[sub][k] for k in ("assignment_count", "principal_count", "change_access_principals", "full_control_principals", "owner_count")}
+            want = {"assignment_count": 2, "principal_count": 2, "change_access_principals": 1, "full_control_principals": 0, "owner_count": 1}
+            assert got == want, f"J8: {source} {sub}: {got}"
+        got = {k: by_id[S_C][k] for k in ("assignment_count", "principal_count", "change_access_principals", "full_control_principals", "owner_count")}
+        want = {"assignment_count": 2, "principal_count": 2, "change_access_principals": 0, "full_control_principals": 1, "owner_count": 0}
+        assert got == want, f"J8: {source} {S_C}: {got}"
+    assert run.report["metadata"]["total_assignments"] == 3, f"J8/S4: tenant total {run.report['metadata']['total_assignments']}"
+    assert run.result["summary"]["total_assignments"] == 3
+
+
 def test_r2_run_analysis_gives_the_same_subscriptions(run) -> None:
     assert "subscription_risk_ranking" not in run.result
     got = run.result.get("subscriptions")

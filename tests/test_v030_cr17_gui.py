@@ -19,9 +19,12 @@ How the judge reads the contract (judge choices, for the builder):
 - G2: the Orphans block shows on the step "Insight" (the step with the
   scan results, CR-16). The command is text on the page. No button of the
   page has the word "delete" or "remove".
-- G3: the first three rows are ticked, and the rows after the fourth are
-  not. (Rows 3 and 4 of the fake have the same rank. The judge does not
-  decide the tick of row 4.)
+- G3 (lead ruling J6): with a tie at rank 3, the page ticks the first 3
+  rows in the A3 key 4 order (display name, then ID). Never more than 3.
+  Rows 3 and 4 of the fake (demo-contributor, demo-group) have rank 3.
+- J5: the page shows the A4 sentence and the L7 note. The note names the
+  L7 page ("groups, not users") and gives its link: the L7 URL as text, or
+  a "Microsoft Learn" source button (the page shows sources so, CR-13).
 - R6 (GUI): GuiApi.export_pdf() of a scan whose saved report is an older
   report gives {ok: false, error: <the R6 text>}.
 """
@@ -205,9 +208,25 @@ def test_g1_page_detail_rows(page) -> None:
 
 
 def test_g3_default_ticks_are_the_top_3_by_rank(page) -> None:
-    checked = [r["checked"] for r in page["snaps"]["five"]["rows"]]
-    assert checked[:3] == [True, True, True], f"G3: the first ticks are {checked}"
-    assert not any(checked[4:]), f"G3: rows after the top ranks are ticked: {checked}"
+    rows = page["snaps"]["five"]["rows"]
+    checked = [r["checked"] for r in rows]
+    assert sum(checked) == 3, f"J6: {sum(checked)} rows are ticked: {checked}"
+    assert checked[:4] == [True, True, True, False], f"J6: the first ticks are {checked}"
+    # demo-contributor comes before demo-group by name (A3 key 4).
+    assert "demo-contributor" in rows[2]["text"] and "demo-group" in rows[3]["text"], [r["text"] for r in rows[:4]]
+
+
+def test_j5_page_shows_the_equal_rank_sentence(page) -> None:
+    text = " ".join(page["snaps"]["five"]["page_text"].split())
+    assert js.EQUAL_RANK_TEXT in text, f"J5/A4: the page does not show {js.EQUAL_RANK_TEXT!r}"
+
+
+def test_j5_page_shows_the_l7_note(page) -> None:
+    snap = page["snaps"]["five"]
+    text = " ".join(snap["page_text"].split())
+    assert re.search(r"groups,? not users", text, re.I), "J5/F2: the page does not show the L7 note"
+    link = js.L7_URL in text or any(re.search(r"microsoft learn", b["text"], re.I) for b in snap["buttons"])
+    assert link, "J5/F2: the L7 note has no link to the L7 page"
 
 
 def test_x4_page_text_has_no_old_labels(page) -> None:

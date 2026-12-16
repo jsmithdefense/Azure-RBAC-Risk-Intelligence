@@ -15,11 +15,12 @@ How the judge reads the contract (judge choices, for the builder):
 - arri.main.get_group_member_count(credential, group_id) gives an int, or
   None when the count is not known (P5).
 - The endpoint of the type: User -> /users, Group -> /groups,
-  ServicePrincipal and ManagedIdentity -> /servicePrincipals. A type
-  without an endpoint (for example "Unknown") tries all three. The order of
-  the "other two" is free.
-- P2 does not say what ARRI does after an answer that is not 404 or 200.
-  The tests use only cases that give one result for any choice.
+  ServicePrincipal and ManagedIdentity -> /servicePrincipals. Lead ruling
+  J3: after the endpoint of the type, ARRI tries the other endpoints in the
+  fixed order users, groups, servicePrincipals. A type without an endpoint
+  (for example "Unknown") tries the three in that order. The first HTTP 200
+  gives resolved, whatever came before. Without a 200, the result is
+  not_found only if all three answered 404; otherwise unresolved.
 - run_analysis gives "resolution" for each principal, and display_name per
   P6. The report principal has "resolution" and "name".
 - P4 progress: the progress callback of run_analysis gets the message
@@ -118,27 +119,62 @@ def test_p2_404_then_200_on_another_endpoint_is_resolved(monkeypatch) -> None:
     g = js.FakeGraph().sp(P, "judge-app")
     out = _resolve(monkeypatch, g, "User")
     assert out["resolution"] == "resolved" and out["name"] == "judge-app", out
-    kinds = g.kinds_for(P)
-    assert kinds[0] == "users" and kinds[-1] == "servicePrincipals", f"P2: requests {kinds}"
-    assert len(kinds) <= 3 and len(set(kinds)) == len(kinds), kinds
+    assert g.kinds_for(P) == ["users", "groups", "servicePrincipals"], f"J3: requests {g.kinds_for(P)}"
 
 
 def test_p2_stop_at_the_first_200(monkeypatch) -> None:
     g = js.FakeGraph().group(P, "judge-group").sp(P, "judge-app")
     out = _resolve(monkeypatch, g, "User")
     assert out["resolution"] == "resolved", out
-    kinds = g.kinds_for(P)
-    assert kinds[0] == "users", kinds
-    assert kinds[-1] in ("groups", "servicePrincipals") and len(kinds) == 2, f"P2: ARRI did not stop at the first 200: {kinds}"
+    assert g.kinds_for(P) == ["users", "groups"], f"J3: ARRI did not stop at the first 200: {g.kinds_for(P)}"
 
 
 def test_p2_unknown_type_tries_all_three(monkeypatch) -> None:
     g = js.FakeGraph()
     out = _resolve(monkeypatch, g, "Unknown")
     assert out["resolution"] == "not_found", f"P2/P3: three 404 answers give not_found also for an Unknown type: {out}"
-    assert sorted(g.kinds_for(P)) == sorted(js.GRAPH_KINDS)
+    assert g.kinds_for(P) == ["users", "groups", "servicePrincipals"], f"J3: requests {g.kinds_for(P)}"
     g = js.FakeGraph().group(P, "judge-group")
     assert _resolve(monkeypatch, g, None)["resolution"] == "resolved"
+
+
+@pytest.mark.parametrize(
+    "ptype, order",
+    [
+        ("User", ["users", "groups", "servicePrincipals"]),
+        ("Group", ["groups", "users", "servicePrincipals"]),
+        ("ServicePrincipal", ["servicePrincipals", "users", "groups"]),
+        ("ManagedIdentity", ["servicePrincipals", "users", "groups"]),
+        ("Unknown", ["users", "groups", "servicePrincipals"]),
+    ],
+)
+def test_j3_fixed_endpoint_order(monkeypatch, ptype, order) -> None:
+    g = js.FakeGraph()  # Each endpoint gives 404.
+    out = _resolve(monkeypatch, g, ptype)
+    assert out["resolution"] == "not_found", out
+    assert g.kinds_for(P) == order, f"J3: {ptype} requests {g.kinds_for(P)}, expected {order}"
+
+
+@pytest.mark.parametrize("first", [("http", 403), ("http", 429), ("http", 500), ("timeout",), ("bad_json",)], ids=lambda a: "-".join(map(str, a)))
+def test_j3_a_later_200_after_an_error_is_resolved(monkeypatch, first) -> None:
+    g = js.FakeGraph().set("users", P, first).group(P, "judge-group")
+    out = _resolve(monkeypatch, g, "User")
+    assert out["resolution"] == "resolved" and out["name"] == "judge-group", f"J3: {first} then 200 gave {out}"
+    assert g.kinds_for(P) == ["users", "groups"], f"J3: requests {g.kinds_for(P)}"
+
+
+def test_j3_error_then_404_then_200_is_resolved(monkeypatch) -> None:
+    g = js.FakeGraph().set("groups", P, ("http", 403)).sp(P, "judge-app")
+    out = _resolve(monkeypatch, g, "Group")
+    assert out["resolution"] == "resolved" and out["name"] == "judge-app", f"J3: {out}"
+    assert g.kinds_for(P) == ["groups", "users", "servicePrincipals"], f"J3: requests {g.kinds_for(P)}"
+
+
+def test_j3_no_200_and_one_error_is_unresolved(monkeypatch) -> None:
+    g = js.FakeGraph().set("servicePrincipals", P, ("timeout",))
+    out = _resolve(monkeypatch, g, "User")
+    assert out["resolution"] == "unresolved", f"J3: 404, 404 and a time-out gave {out}"
+    assert g.kinds_for(P) == ["users", "groups", "servicePrincipals"], f"J3: requests {g.kinds_for(P)}"
 
 
 # ===========================================================================

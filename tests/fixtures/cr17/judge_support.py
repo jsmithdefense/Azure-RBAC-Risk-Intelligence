@@ -129,9 +129,13 @@ TIER_ORDER = ("change_access", "full_control", "other")
 
 
 def unresolved_line_re(count: int) -> re.Pattern:
-    """The O3 count line. The judge accepts "principal" for a count of 1."""
-    noun = "principals?" if count == 1 else "principals"
-    return re.compile(rf"\b{count} {noun} could not be checked; ARRI does not list them as orphans\.")
+    """
+    The O3 count line, checked by its facts (lead ruling J4): the count, the
+    noun in the singular for 1 and in the plural for other counts, "could
+    not be checked", and then a statement about orphans in the same line.
+    """
+    noun = "principal" if count == 1 else "principals"
+    return re.compile(rf"\b{count} {noun} could not be checked\b[^\n]{{0,120}}\borphans?\b", re.I)
 
 
 def remove_command(assignment_id: str) -> str:

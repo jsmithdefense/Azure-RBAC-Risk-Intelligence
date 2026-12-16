@@ -40,11 +40,13 @@ from __future__ import annotations
 
 import builtins
 import email.message
+import http.client
 import io
 import json
 import re
 import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -202,9 +204,13 @@ class FakeAssignment:
     principal_type: Optional[str]
     role_guid: str
     visible_in: list[str]
+    # J19: a test can give its own assignment ID (for example "").
+    id_override: Optional[str] = None
 
     @property
     def id(self) -> str:
+        if self.id_override is not None:
+            return self.id_override
         base = "" if self.scope == "/" else self.scope.rstrip("/")
         return f"{base}/providers/Microsoft.Authorization/roleAssignments/{self.name}"
 
@@ -235,6 +241,7 @@ class FakeTenant:
         scope: str,
         visible_in: Optional[list[str]] = None,
         role_guid: Optional[str] = None,
+        assignment_id: Optional[str] = None,
     ) -> str:
         """
         Add one role assignment. Give its role assignment ID.
@@ -249,7 +256,7 @@ class FakeTenant:
             m = re.match(r"^/subscriptions/([^/]+)", scope, re.I)
             assert m, f"judge: give visible_in for the scope {scope}"
             visible_in = [m.group(1)]
-        item = FakeAssignment(self._name(), scope, principal_id, principal_type, role_guid, list(visible_in))
+        item = FakeAssignment(self._name(), scope, principal_id, principal_type, role_guid, list(visible_in), assignment_id)
         self.assignments.append(item)
         return item.id
 
@@ -440,7 +447,12 @@ class FakeGraph:
         if what == "http":
             code = int(answer[1])
             body = json.dumps({"error": {"code": "judge", "message": f"judge HTTP {code}"}}).encode("utf-8")
-            raise urllib.error.HTTPError(full, code, f"judge HTTP {code}", email.message.Message(), io.BytesIO(body))
+            headers = email.message.Message()
+            if code == 429:
+                # J21: ARRI waits for Retry-After before one retry. A wait of
+                # 0 s keeps the tests fast.
+                headers["Retry-After"] = "0"
+            raise urllib.error.HTTPError(full, code, f"judge HTTP {code}", headers, io.BytesIO(body))
         if what == "timeout":
             raise TimeoutError("judge: timed out")
         if what == "urlerror":
@@ -460,6 +472,9 @@ def install_graph(monkeypatch, graph: FakeGraph) -> None:
     """Send each urllib.request request to the fake Graph. Block sockets."""
     monkeypatch.setattr(urllib.request, "urlopen", graph.urlopen)
     monkeypatch.setattr(urllib.request, "_opener", _FakeOpener(graph))
+    # J20: ARRI can make its own opener (for example with no redirect). The
+    # fake opener does not follow a redirect.
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: _FakeOpener(graph))
     block_network(monkeypatch)
 
 
@@ -669,12 +684,25 @@ def run_cli_demo(monkeypatch, tmp_path: Path, capsys, *, model: bool = False, en
     return CliRun(code, out, err, found)
 
 
-def run_cli_fake(monkeypatch, tmp_path: Path, capsys, tenant: FakeTenant, graph: FakeGraph) -> CliRun:
+def run_cli_fake(
+    monkeypatch,
+    tmp_path: Path,
+    capsys,
+    tenant: FakeTenant,
+    graph: FakeGraph,
+    *,
+    credential: Any = None,
+    model: Optional["FakeModelCalls"] = None,
+) -> CliRun:
     """
     Run `arri` (not demo mode) in this process on the fakes. The answers are
     the same as in run_cli_demo. The sign-in, the subscription list, the
     authorization client and Microsoft Graph are fakes. No browser opens, and
     no test reads the Keychain.
+
+    With model, a loopback model endpoint is set, the AI step selects all
+    principals (0) and says yes, and the fake model gives each reply. No
+    request goes to an endpoint.
     """
     from arri import engine
     from arri import main as main_mod
@@ -684,7 +712,7 @@ def run_cli_fake(monkeypatch, tmp_path: Path, capsys, tenant: FakeTenant, graph:
     work.mkdir(exist_ok=True)
     monkeypatch.chdir(work)
     monkeypatch.setattr(sys, "argv", ["arri"])
-    cred = FakeCredential()
+    cred = credential if credential is not None else FakeCredential()
     monkeypatch.setattr(
         main_mod.signin,
         "status",
@@ -693,6 +721,9 @@ def run_cli_fake(monkeypatch, tmp_path: Path, capsys, tenant: FakeTenant, graph:
     monkeypatch.setattr(main_mod.signin, "get_credential", lambda *a, **k: cred)
     monkeypatch.setattr(main_mod, "enumerate_subscriptions", lambda *a, **k: tenant.subscription_list())
     monkeypatch.setattr(main_mod, "AuthorizationManagementClient", tenant.client_class())
+    if model is not None:
+        monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:9/v1")
+        monkeypatch.setenv("LLM_MODEL", "judge-model")
 
     def fake_input(prompt: str = "") -> str:
         text = str(prompt).lower()
@@ -702,13 +733,15 @@ def run_cli_fake(monkeypatch, tmp_path: Path, capsys, tenant: FakeTenant, graph:
             return "0"
         if "without a key" in text:
             return "n"
-        return "S"
+        if model is not None and "proceed" in text:
+            return "y"
+        return "0" if model is not None else "S"
 
     def no_model(*args: Any, **kwargs: Any):
         raise AssertionError("judge: the CLI called the model")
 
     monkeypatch.setattr(builtins, "input", fake_input)
-    monkeypatch.setattr(engine, "complete_json_with_usage", no_model)
+    monkeypatch.setattr(engine, "complete_json_with_usage", model if model is not None else no_model)
     install_graph(monkeypatch, graph)
     capsys.readouterr()
     code = None
@@ -871,3 +904,158 @@ def old_report(sub: str) -> dict:
             {"role": "Owner", "bucket": "privilege_escalation", "triggering_action": "*", "subscriptions": ["judge-old-sub"]}
         ],
     }
+
+
+# ---------------------------------------------------------------------------
+# J18: a fake model at the seam engine.complete_json_with_usage
+# ---------------------------------------------------------------------------
+
+
+class FakeModelCalls:
+    """
+    A fake for engine.complete_json_with_usage(cfg, system_prompt, payload_text).
+    It records the payload text of each call and gives one reply. The reply
+    texts can hold a value (for example the tenant ID), so a test can see if
+    ARRI masks the model output.
+    """
+
+    def __init__(self, echo: str = ""):
+        self.payloads: list[str] = []
+        self.echo = echo
+        self._lock = __import__("threading").Lock()
+
+    def __call__(self, cfg: Any, system_prompt: Any, payload_text: Any, *args: Any, **kwargs: Any):
+        with self._lock:
+            self.payloads.append(str(payload_text))
+        text = f"judge summary at {self.echo}" if self.echo else "judge summary"
+        reply = {
+            "capability_summary": [text],
+            "if_compromised": [text],
+            "recommended_actions": [],
+            "remediation_actions": [],
+        }
+        return reply, None
+
+
+# ---------------------------------------------------------------------------
+# J20 and J21: a fake HTTPS wire under the real urllib
+# ---------------------------------------------------------------------------
+
+GRAPH_HOST = "graph.microsoft.com"
+OTHER_HOST = "judge-other.invalid"
+
+
+class _WireSock:
+    def __init__(self, data: bytes):
+        self._data = data
+
+    def makefile(self, *args: Any, **kwargs: Any):
+        return io.BytesIO(self._data)
+
+
+class WireGraph:
+    """
+    A fake for http.client.HTTPSConnection. The real urllib.request opener
+    (and each handler that ARRI adds, for example for redirects) runs on top
+    of it. Thus a test sees each request on the wire: the host, the path and
+    the headers. A route gives a list of answers (status, headers, body). The
+    last answer repeats. A path without a route gives HTTP 404.
+    """
+
+    def __init__(self):
+        self.routes: dict[tuple[str, str], list[tuple[int, dict, bytes]]] = {}
+        self.requests: list[dict[str, Any]] = []
+
+    def on(self, path: str, *answers: tuple[int, dict, bytes], host: str = GRAPH_HOST) -> "WireGraph":
+        self.routes[(host, path)] = list(answers)
+        return self
+
+    @staticmethod
+    def json(obj: Any, status: int = 200) -> tuple[int, dict, bytes]:
+        return (status, {"Content-Type": "application/json"}, json.dumps(obj).encode("utf-8"))
+
+    @staticmethod
+    def text(value: str) -> tuple[int, dict, bytes]:
+        return (200, {"Content-Type": "text/plain"}, value.encode("utf-8"))
+
+    @staticmethod
+    def status(code: int, headers: Optional[dict] = None) -> tuple[int, dict, bytes]:
+        body = json.dumps({"error": {"code": "judge", "message": f"judge HTTP {code}"}}).encode("utf-8")
+        return (code, dict(headers or {}), body)
+
+    def answer(self, host: str, path: str) -> tuple[int, dict, bytes]:
+        queue = self.routes.get((host, path))
+        if not queue:
+            return self.status(404)
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    def to(self, host: str, path: Optional[str] = None) -> list[dict[str, Any]]:
+        return [r for r in self.requests if r["host"] == host and (path is None or r["path"] == path)]
+
+
+def install_wire(monkeypatch, wire: WireGraph) -> None:
+    """Put the fake wire under urllib. No proxy. Block sockets."""
+    class Connection:
+        debuglevel = 0
+        default_port = 443
+        _http_vsn = 11
+        _http_vsn_str = "HTTP/1.1"
+
+        def __init__(self, host: str, port: Any = None, timeout: Any = None, *args: Any, **kwargs: Any):
+            self.host = str(host).split(":")[0]
+            self.sock = None
+            self._request: Optional[tuple] = None
+
+        def set_debuglevel(self, level: Any) -> None:
+            pass
+
+        def set_tunnel(self, host: str, port: Any = None, headers: Any = None) -> None:
+            raise AssertionError(f"judge: a proxy tunnel to {host}")
+
+        def request(self, method: str, url: str, body: Any = None, headers: Any = None, **kwargs: Any) -> None:
+            self._request = (method, url, dict(headers or {}))
+
+        def getresponse(self):
+            method, url, headers = self._request
+            path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+            wire.requests.append({"host": self.host, "method": method, "path": path, "url": url, "headers": headers})
+            status, extra, body = wire.answer(self.host, path)
+            lines = [f"HTTP/1.1 {status} judge"]
+            lines += [f"{k}: {v}" for k, v in extra.items()]
+            lines += [f"Content-Length: {len(body)}", "Connection: close", "", ""]
+            response = http.client.HTTPResponse(_WireSock("\r\n".join(lines).encode("latin-1") + body), method=method)
+            response.begin()
+            return response
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(http.client, "HTTPConnection", Connection)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    block_network(monkeypatch)
+
+
+class SleepRecorder:
+    """A fake time.sleep. It records each wait and does not wait."""
+
+    def __init__(self):
+        self.waits: list[float] = []
+
+    def __call__(self, seconds: Any) -> None:
+        self.waits.append(float(seconds))
+
+
+def install_sleep(monkeypatch) -> SleepRecorder:
+    """
+    Replace time.sleep, also in each arri module that holds its own name for
+    it (judge choice: ARRI waits with time.sleep).
+    """
+    fake = SleepRecorder()
+    real = time.sleep
+    monkeypatch.setattr(time, "sleep", fake)
+    for name, mod in list(sys.modules.items()):
+        if (name == "arri" or name.startswith("arri.")) and getattr(mod, "sleep", None) is real:
+            monkeypatch.setattr(mod, "sleep", fake)
+    return fake

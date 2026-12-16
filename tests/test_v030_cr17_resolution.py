@@ -17,10 +17,15 @@ How the judge reads the contract (judge choices, for the builder):
 - The endpoint of the type: User -> /users, Group -> /groups,
   ServicePrincipal and ManagedIdentity -> /servicePrincipals. Lead ruling
   J3: after the endpoint of the type, ARRI tries the other endpoints in the
-  fixed order users, groups, servicePrincipals. A type without an endpoint
-  (for example "Unknown") tries the three in that order. The first HTTP 200
-  gives resolved, whatever came before. Without a 200, the result is
-  not_found only if all three answered 404; otherwise unresolved.
+  fixed order users, groups, servicePrincipals. The first HTTP 200 gives
+  resolved, whatever came before. Without a 200, the result is not_found
+  only if all three answered 404; otherwise unresolved.
+- Lead ruling J17 replaces the J3 rule for a type without an endpoint:
+  each type other than User, Group, ServicePrincipal and ManagedIdentity
+  (ForeignGroup, Device, Unknown, an empty text, None or a new value) is
+  unresolved, with no Graph request.
+- Lead ruling J21: HTTP 429 gives one retry of the same request. Thus a
+  fixed 429 answer gives two requests to that endpoint.
 - run_analysis gives "resolution" for each principal, and display_name per
   P6. The report principal has "resolution" and "name".
 - P4 progress: the progress callback of run_analysis gets the message
@@ -129,13 +134,37 @@ def test_p2_stop_at_the_first_200(monkeypatch) -> None:
     assert g.kinds_for(P) == ["users", "groups"], f"J3: ARRI did not stop at the first 200: {g.kinds_for(P)}"
 
 
-def test_p2_unknown_type_tries_all_three(monkeypatch) -> None:
+@pytest.mark.parametrize("ptype", ["ForeignGroup", "Device", "Unknown", "", None, "JudgeNewType"], ids=repr)
+def test_j17_other_type_is_unresolved_with_no_request(monkeypatch, ptype) -> None:
+    # Each endpoint has a 200 answer. ARRI must not ask.
+    g = js.FakeGraph().user(P, "judge-user").group(P, "judge-group").sp(P, "judge-app")
+    out = _resolve(monkeypatch, g, ptype)
+    assert out["resolution"] == "unresolved", f"J17: the type {ptype!r} gave {out}"
+    assert out["name"] == P, f"P6: an unresolved principal shows its ID: {out}"
+    assert not g.requests, f"J17: the type {ptype!r} made Graph requests {g.kinds_for(P)}"
+
+
+@pytest.mark.parametrize("ptype", ["ForeignGroup", "Device", "Unknown", None])
+def test_j17_other_type_is_never_not_found(monkeypatch, ptype) -> None:
+    # Each endpoint gives 404. Before J17 this gave not_found.
     g = js.FakeGraph()
-    out = _resolve(monkeypatch, g, "Unknown")
-    assert out["resolution"] == "not_found", f"P2/P3: three 404 answers give not_found also for an Unknown type: {out}"
-    assert g.kinds_for(P) == ["users", "groups", "servicePrincipals"], f"J3: requests {g.kinds_for(P)}"
-    g = js.FakeGraph().group(P, "judge-group")
-    assert _resolve(monkeypatch, g, None)["resolution"] == "resolved"
+    out = _resolve(monkeypatch, g, ptype)
+    assert out["resolution"] == "unresolved", f"J17: the type {ptype!r} gave {out}"
+    assert not g.requests, f"J17: the type {ptype!r} made Graph requests {g.kinds_for(P)}"
+
+
+def test_j17_other_types_are_not_orphans(monkeypatch, tmp_path) -> None:
+    t = js.FakeTenant([(S1, "judge-sub-one")])
+    foreign, device = pid("36"), pid("37")
+    t.add(foreign, "ForeignGroup", "Contributor", js.sub_scope(S1, "rg-f"))
+    t.add(device, "Device", "Reader", js.sub_scope(S1, "rg-g"))
+    run = js.run_fake(monkeypatch, tmp_path, t, js.FakeGraph())
+    for p in (foreign, device):
+        assert run.rp(p)["resolution"] == "unresolved", run.rp(p)
+        assert not run.graph.object_requests(p), f"J17: Graph requests for {p}"
+    orphans = [o["principal_id"].lower() for o in run.report["orphaned_assignments"]]
+    assert foreign not in orphans and device not in orphans, f"J17: a false orphan: {orphans}"
+    assert run.report["metadata"]["unresolved_principal_count"] == 2, run.report["metadata"]
 
 
 @pytest.mark.parametrize(
@@ -145,7 +174,6 @@ def test_p2_unknown_type_tries_all_three(monkeypatch) -> None:
         ("Group", ["groups", "users", "servicePrincipals"]),
         ("ServicePrincipal", ["servicePrincipals", "users", "groups"]),
         ("ManagedIdentity", ["servicePrincipals", "users", "groups"]),
-        ("Unknown", ["users", "groups", "servicePrincipals"]),
     ],
 )
 def test_j3_fixed_endpoint_order(monkeypatch, ptype, order) -> None:
@@ -160,7 +188,9 @@ def test_j3_a_later_200_after_an_error_is_resolved(monkeypatch, first) -> None:
     g = js.FakeGraph().set("users", P, first).group(P, "judge-group")
     out = _resolve(monkeypatch, g, "User")
     assert out["resolution"] == "resolved" and out["name"] == "judge-group", f"J3: {first} then 200 gave {out}"
-    assert g.kinds_for(P) == ["users", "groups"], f"J3: requests {g.kinds_for(P)}"
+    # J21: a 429 gives one retry of the same request.
+    expected = ["users", "users", "groups"] if first == ("http", 429) else ["users", "groups"]
+    assert g.kinds_for(P) == expected, f"J3: requests {g.kinds_for(P)}"
 
 
 def test_j3_error_then_404_then_200_is_resolved(monkeypatch) -> None:

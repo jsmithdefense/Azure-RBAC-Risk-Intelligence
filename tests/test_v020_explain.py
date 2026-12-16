@@ -2320,7 +2320,12 @@ def test_z4d_g5_no_output_holds_the_tenant_id(ex) -> None:
     assert outputs[-1]["state"] == "done", outputs[-1]
     detail = api.principal(P_A)
     outputs += [detail, api.results(), api.progress(), api.model_settings(), api.status()]
-    assert TENANT in json.dumps(ex.model.calls[-1]["payload"]), "the judge data has no tenant ID to hide"
+    # CR-17 J18 (J32): the model never gets the tenant ID. The payload shows
+    # "<tenant-id>" in its place. The model text still names the tenant ID,
+    # and no GuiApi value can show it.
+    payload = json.dumps(ex.model.calls[-1]["payload"])
+    assert TENANT.lower() not in payload.lower(), "J18: the model payload holds the tenant ID"
+    assert "<tenant-id>" in payload, "J18: the model payload does not show <tenant-id>"
     assert isinstance(detail.get("ai"), dict), detail
     for item in outputs:
         assert TENANT not in _dump(item), f"a GuiApi value holds the tenant ID: {item!r}"

@@ -329,7 +329,7 @@ def _normalize_action(action: Any) -> dict[str, Any] | None:
 # Learn: "you can't create eligible role assignments for applications, service
 # principals, or managed identities". Azure gives a managed identity the
 # principal type ServicePrincipal. The type ManagedIdentity is also here,
-# because the principal modifiers in config/risk_weights.json name it.
+# because older ARRI data names it.
 # Source: https://learn.microsoft.com/azure/role-based-access-control/pim-integration
 PIM_SOURCE = "https://learn.microsoft.com/azure/role-based-access-control/pim-integration"
 _NO_PIM_PRINCIPAL_TYPES = frozenset({"ServicePrincipal", "ManagedIdentity"})
@@ -495,25 +495,37 @@ def build_principal_payload(
     """
     assignment_payloads = []
     for a in report_principal.get("assignments", []):
+        scope_display = a.get("scope_display_name") or extract_scope_display_name(a["scope"], a["scope_type"])
         assignment_payloads.append(
             {
+                "assignment_id": a.get("assignment_id", ""),
                 "role_name": a["role"],
                 "classification_bucket": a["classification"],
+                "access_tier": a.get("access_tier"),
                 "triggering_action": a.get("triggering_action") or "N/A",
-                "scope_display_name": extract_scope_display_name(a["scope"], a["scope_type"]),
+                "basis": a.get("basis"),
+                "source": a.get("source"),
+                "scope_display_name": scope_display,
                 "scope": a["scope"],
                 "scope_type": a["scope_type"],
                 "subscription_id": a["subscription_id"],
                 "subscription_name": sub_id_to_name.get(a["subscription_id"], a["subscription_id"]),
+                "direct_user": a.get("direct_user"),
             }
         )
 
+    # The facts of the ranking (CR-17 E1). ARRI gives no score to the model.
     return {
         "principal_id": report_principal["id"],
         "principal_name": report_principal["name"],
         "principal_type": report_principal["type"],
-        "severity": report_principal["severity"],
-        "cumulative_score": report_principal["cumulative_score"],
+        "rank": report_principal.get("rank"),
+        "resolution": report_principal.get("resolution"),
+        "access_tier": report_principal.get("access_tier"),
+        "breadth": report_principal.get("breadth"),
+        "spread": report_principal.get("spread"),
+        "access_summary": report_principal.get("access_summary"),
+        "capabilities": report_principal.get("capabilities"),
         "assignments": assignment_payloads,
     }
 

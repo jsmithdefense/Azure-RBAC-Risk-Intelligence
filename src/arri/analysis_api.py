@@ -8,10 +8,9 @@ the CLI does.
 These are the design rules:
 
 1. This module does not change `arri/main.py`. Thus the CLI operates as before.
-   This module uses the same parts in a different sequence:
-   `analyze_subscription`, `score_records`, `summarize_principal_risk` and
-   others. It never calls `select_subscriptions_interactive`,
-   `run_ai_enrichment` or the remediation engine.
+   This module uses the same scan as the CLI: `main.run_scan`. It never
+   calls `select_subscriptions_interactive`, `run_ai_enrichment` or the
+   remediation engine.
 2. This module writes nothing to stdout. Some functions in the analysis call
    `print()`. The MCP stdio transport sends the JSON-RPC data on stdout. Thus
    other text on stdout makes that data bad. For this reason, each call to a
@@ -31,7 +30,6 @@ import contextlib
 import os
 import sys
 import threading
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -40,24 +38,21 @@ from azure.mgmt.authorization import AuthorizationManagementClient
 from . import demo as _demo
 from . import engine
 from . import signin
-from .config_loader import load_risk_config
+from .config_loader import load_risk_config, print_weights_notice
 from .main import (
-    analyze_subscription,
-    apply_classifications,
-    calculate_subscription_risk_scores,
+    ScanResult,
     get_group_member_count,
-    resolve_principal_name,
+    resolve_principal,
+    run_scan,
 )
 from .rbac_collector import enumerate_subscriptions
-from .report_writer import write_report
-from .scope_utils import extract_scope_display_name
+from .report_writer import report_assignment, write_report
 from .risk_model import (
     CAPABILITY_BUCKETS,
     DEFAULT_BUCKET,
-    PrincipalRiskSummary,
-    ScoredAssignment,
-    score_records,
-    summarize_principal_risk,
+    ClassifiedAssignment,
+    PrincipalAccess,
+    access_tier,
 )
 from .role_taxonomy_generator import permission_lists, resolve_role_classification
 
@@ -202,80 +197,54 @@ def _resolve_target_subscriptions(
     return selected
 
 
-def _assignment_to_dict(sa: ScoredAssignment) -> dict[str, Any]:
-    """Change a ScoredAssignment to a dict that JSON can hold."""
+def _assignment_to_dict(sa: ClassifiedAssignment, tenant_id: Optional[str] = None) -> dict[str, Any]:
+    """Change a ClassifiedAssignment to a dict that JSON can hold."""
     record = sa.record
+    item = report_assignment(sa, tenant_id)
+    # The result uses role_name. The report uses role (CR-17 R4).
     return {
         "role_name": record.role_name,
         "classification": sa.bucket,
-        "score": sa.score,
-        "severity": sa.severity,
+        "access_tier": sa.access_tier,
         "triggering_action": sa.triggering_action or None,
         "basis": sa.basis,
         "source": sa.source,
         "classification_source": sa.classification_source,
         "scope": record.scope,
         "scope_type": record.scope_type,
-        "scope_display_name": extract_scope_display_name(record.scope, record.scope_type),
+        "scope_display_name": item["scope_display_name"],
         "subscription_id": record.subscription_id,
+        "found_in_subscriptions": item["found_in_subscriptions"],
+        "assignment_id": record.assignment_id,
+        "direct_user": sa.direct_user,
     }
 
 
-def _principal_to_dict(
-    principal: PrincipalRiskSummary,
-    display_name: str,
-    member_count: Optional[int] = None,
-) -> dict[str, Any]:
-    """Change a PrincipalRiskSummary to a dict that JSON can hold."""
+def _principal_to_dict(scan: ScanResult, principal: PrincipalAccess) -> dict[str, Any]:
+    """Change one principal of the scan to a dict that JSON can hold."""
+    pid = principal.principal_id
     return {
-        "display_name": display_name,
-        "principal_id": principal.principal_id,
+        "rank": principal.rank,
+        "display_name": scan.name(pid),
+        "principal_id": pid,
         "principal_type": principal.principal_type,
-        "cumulative_score": principal.cumulative_score,
-        "severity": principal.cumulative_severity,
-        "assignment_count": len(principal.risky_assignments),
-        "riskiest_role": principal.highest_assignment.record.role_name,
-        "group_member_count": member_count,
-        "assignments": [_assignment_to_dict(sa) for sa in principal.risky_assignments],
+        "resolution": scan.resolution(pid),
+        "group_member_count": scan.member_count(pid) if principal.principal_type == "Group" else None,
+        "access_tier": principal.access_tier,
+        "breadth": principal.breadth,
+        "spread": principal.spread,
+        "assignment_count": principal.assignment_count,
+        "access_summary": scan.access_summary(principal),
+        "capabilities": list(principal.capabilities),
+        "assignments": [_assignment_to_dict(a, scan.tenant_id) for a in principal.assignments],
     }
 
 
-def _enrich_principals(
-    credential: Any,
-    principals: list[PrincipalRiskSummary],
-    resolve_names: bool,
-) -> list[dict[str, Any]]:
-    """
-    Find the display name and the number of group members. Then make dicts.
-
-    Each name needs one request to Microsoft Graph. Thus this step is optional.
-    If a request fails, `resolve_principal_name` returns the id. Thus an absent
-    Graph permission does not stop the analysis.
-    """
-    out: list[dict[str, Any]] = []
-    name_lookup = _demo.principal_name if demo_mode() else resolve_principal_name
-    member_lookup = _demo.group_member_count if demo_mode() else get_group_member_count
-
-    for principal in principals:
-        display_name = principal.principal_id
-        member_count: Optional[int] = None
-
-        if resolve_names:
-            with _silenced():
-                display_name = name_lookup(
-                    credential,
-                    principal.principal_id,
-                    principal.principal_type,
-                )
-                if principal.principal_type == "Group":
-                    member_count = member_lookup(
-                        credential,
-                        principal.principal_id,
-                    )
-
-        out.append(_principal_to_dict(principal, display_name, member_count))
-
-    return out
+def _resolver() -> tuple[Any, Any]:
+    """Give the resolver and the member lookup of this mode."""
+    if demo_mode():
+        return _demo.resolve_principal, _demo.group_member_count
+    return resolve_principal, get_group_member_count
 
 
 def run_analysis(
@@ -289,15 +258,15 @@ def run_analysis(
     """
     Run the full read-only RBAC analysis and return structured results.
 
-    This is the single engine behind all three MCP tools. It mirrors the
-    collect -> score -> summarize sequence in `main.main()`, minus every
-    interactive step and minus AI enrichment.
+    This is the single engine behind the MCP tools and the GUI. It does the
+    same scan as the CLI (main.run_scan), minus every interactive step and
+    minus AI enrichment.
 
     Args:
         subscription_ids: Subscription ids to analyze. None means all visible.
-        top_n: How many principals to return, ranked by severity first, then by
-            cumulative score.
-        resolve_names: Resolve principal ids to display names via Graph.
+        top_n: How many principals to return, in rank order (CR-17 A3).
+        resolve_names: Check each principal in Microsoft Graph. Without
+            it, each principal is "unresolved" and ARRI lists no orphan.
         progress: Optional callback(current, total, message) for long runs.
         save_report: Write a report file with the top_n principals. The
             writer is the same as in the CLI. The result then also has
@@ -305,120 +274,69 @@ def run_analysis(
             with OSError, both are None, and report_error tells why.
 
     Returns:
-        A JSON-serializable dict with tenant summary, subscription ranking,
-        role classifications, and ranked principals.
+        A JSON-serializable dict with the tenant summary, the subscriptions,
+        the role classifications, the ranked principals and the orphaned
+        assignments.
     """
-    # Read the weights first. Thus a bad ARRI_RISK_WEIGHTS file stops the
-    # analysis before the first Azure call.
+    # v0.3.0 has no weights (CR-17 X2). Tell once on stderr, and continue.
+    print_weights_notice()
     cfg = load_risk_config()
 
     credential = _credential()
     selected_subs = _resolve_target_subscriptions(credential, subscription_ids)
+    tenant_id = None if demo_mode() else getattr(credential, "tenant_id", None)
+    resolver, member_lookup = _resolver()
 
-    # One step per subscription, plus scoring and name resolution.
-    total_steps = len(selected_subs) + 2
-    step = 0
-
-    def report(message: str) -> None:
-        nonlocal step
-        step += 1
-        if progress:
-            progress(float(step), float(total_steps), message)
-
-    all_records: list = []
-    all_taxonomies: dict[str, str] = {}
-    all_actions: dict[str, str] = {}
-    all_classifications: dict[str, dict[str, Any]] = {}
-
-    for sub in selected_subs:
-        report(f"Analyzing {sub['name']}")
-        with _silenced():
-            records, taxonomy, actions, classifications = analyze_subscription(
-                sub["id"],
-                sub["name"],
-                credential,
-                cfg,
-                client_factory=_client_factory(),
-            )
-        all_records.extend(records)
-        all_taxonomies.update(taxonomy)
-        all_actions.update(actions)
-        all_classifications.update(classifications)
-
-    report("Scoring assignments")
-
-    # Score against the runtime taxonomy, not the static config taxonomy. Each
-    # role went through resolve_role_classification. This is what main.py
-    # does.
-    runtime_cfg = replace(cfg, role_taxonomy=all_taxonomies)
-    scored = score_records(all_records, runtime_cfg)
-    scored = apply_classifications(scored, all_actions, all_classifications)
-
-    principal_summaries = summarize_principal_risk(scored, runtime_cfg)
-    top_principals = principal_summaries[:top_n]
-
-    report("Resolving principal names")
-    principals = _enrich_principals(credential, top_principals, resolve_names)
-
-    with _silenced():
-        subscription_risks = calculate_subscription_risk_scores(scored, selected_subs)
+    scan = run_scan(
+        selected_subs,
+        credential,
+        cfg,
+        client_factory=_client_factory(),
+        resolver=resolver,
+        member_lookup=member_lookup,
+        resolve=resolve_names,
+        tenant_id=tenant_id if isinstance(tenant_id, str) else None,
+        progress=progress,
+        wrap=_silenced,
+    )
+    top_principals = scan.principals[:top_n]
 
     result = {
         "summary": {
             "subscriptions_analyzed": len(selected_subs),
-            "total_assignments": len(all_records),
-            "unique_roles_assigned": len(all_taxonomies),
-            "principals_found": len(principal_summaries),
+            "total_assignments": len(scan.records),
+            "unique_roles_assigned": len(scan.taxonomies),
+            "principals_found": len(scan.principals),
             "ai_enrichment": False,
         },
-        "subscriptions": [
-            {"id": sub["id"], "name": sub["name"]} for sub in selected_subs
-        ],
-        "subscription_risk_ranking": subscription_risks,
+        "subscriptions": [dict(s) for s in scan.subscriptions],
         "role_classifications": [
             {
                 "role_name": role,
                 "classification": bucket,
-                "triggering_action": all_actions.get(role) or None,
-                "basis": all_classifications.get(role, {}).get("basis"),
-                "source": all_classifications.get(role, {}).get("source"),
+                "access_tier": access_tier(bucket),
+                "triggering_action": scan.actions.get(role) or None,
+                "basis": scan.classifications.get(role, {}).get("basis"),
+                "source": scan.classifications.get(role, {}).get("source"),
             }
-            for role, bucket in sorted(all_taxonomies.items())
+            for role, bucket in sorted(scan.taxonomies.items())
         ],
-        "principals": principals,
+        "principals": [_principal_to_dict(scan, p) for p in top_principals],
+        "orphaned_assignments": [dict(o) for o in scan.orphans],
+        "unresolved_principal_count": scan.unresolved_count,
     }
 
     if not demo_mode():
         # Tell the client which account the analysis used. The demo tenant
         # has no account.
         result["summary"]["signed_in_as"] = {
-            "username": credential.username,
-            "tenant_id": credential.tenant_id,
+            "username": getattr(credential, "username", None),
+            "tenant_id": tenant_id,
         }
 
     if save_report:
-        # Give the writer the names and the member counts that the step above
-        # found. Thus the report and the result agree.
-        names = {(p["principal_id"], p["principal_type"]): p["display_name"] for p in principals}
-        member_counts = {
-            p["principal_id"]: p["group_member_count"]
-            for p in principals
-            if p["group_member_count"] is not None
-        }
         try:
-            report_path = Path(
-                write_report(
-                    selected_subs=selected_subs,
-                    all_records=all_records,
-                    all_taxonomies=all_taxonomies,
-                    all_actions=all_actions,
-                    subscription_risks=subscription_risks,
-                    top_principals=top_principals,
-                    principal_names=names,
-                    group_member_counts=member_counts,
-                    custom_weights=cfg.custom_weights,
-                )
-            )
+            report_path = Path(write_report(scan, top_principals))
         except OSError as exc:
             # The analysis is still correct. Thus give it, and tell why no
             # report file exists.
@@ -435,7 +353,7 @@ def run_analysis(
     return result
 
 
-def get_high_risk_principals(
+def most_access_principals(
     limit: int = 10,
     subscription_ids: Optional[list[str]] = None,
     *,
@@ -443,10 +361,10 @@ def get_high_risk_principals(
     progress: Optional[Callable[[float, float, str], None]] = None,
 ) -> list[dict[str, Any]]:
     """
-    Return the top `limit` riskiest principals. The rank is by severity first
-    (Critical, High, Medium, Low), then by cumulative score.
+    Return the `limit` principals with the most access, in rank order: the
+    tier, then the breadth, then the spread (CR-17 A3).
 
-    Thin projection over run_analysis() so both tools always agree on scoring.
+    Thin projection over run_analysis(). Thus the tools always agree.
     """
     if limit < 1:
         raise ValueError("limit must be 1 or greater")
@@ -480,7 +398,6 @@ def explain_role(
         raise ValueError("role_name is required")
 
     role_name = role_name.strip()
-    # Read the weights first, as run_analysis does.
     cfg = load_risk_config()
     credential = _credential()
     selected = _resolve_target_subscriptions(
@@ -520,7 +437,6 @@ def explain_role(
     # bucket comes from the permissions.
     resolved = resolve_role_classification(match, match.role_name, cfg.role_taxonomy)
     classification = resolved["bucket"]
-    role_weight = cfg.role_weights.get(classification)
 
     return {
         "role_name": match.role_name,
@@ -530,7 +446,6 @@ def explain_role(
         "source": resolved["source"],
         "summary": CAPABILITY_BUCKETS.get(classification, CAPABILITY_BUCKETS[DEFAULT_BUCKET]),
         "triggering_action": resolved["trigger"] or None,
-        "role_weight": role_weight,
         "is_builtin": getattr(match, "role_type", None) == "BuiltInRole",
         "description": getattr(match, "description", None),
         "permissions": {

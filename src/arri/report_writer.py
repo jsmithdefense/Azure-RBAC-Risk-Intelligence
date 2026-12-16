@@ -4,44 +4,75 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from . import engine
-from .risk_model import scoring_metadata
+from .risk_model import ranking_metadata
+from .scope_utils import extract_scope_display_name
+
+# The format of the report file (CR-17 R1). Format 2 is the access ranking of
+# v0.3.0. An older file has no report_format, and the PDF export, the GUI and
+# the MCP export refuse it (R6).
+REPORT_FORMAT = 2
+OLD_REPORT_TEXT = "This report was made by an older ARRI version. Run a new scan."
 
 
-def _build_report_principal(
-    principal: Any,
-    principal_name: str,
-    member_count: int | None,
-) -> dict[str, Any]:
-    assignments = []
-    for sa in principal.risky_assignments:
-        record = sa.record
-        assignments.append(
-            {
-                "severity": sa.severity,
-                "score": sa.score,
-                "role": record.role_name,
-                "classification": sa.bucket,
-                "triggering_action": sa.triggering_action or "N/A",
-                "basis": sa.basis,
-                "source": sa.source,
-                "scope": record.scope,
-                "scope_type": record.scope_type,
-                "subscription_id": record.subscription_id,
-            }
-        )
+class OldReportError(ValueError):
+    """The report file does not have report_format 2 (CR-17 R6)."""
 
+    def __init__(self) -> None:
+        super().__init__(OLD_REPORT_TEXT)
+
+
+def check_report_format(report: Any) -> None:
+    """Raise OldReportError when the report is not of format 2. Convert nothing."""
+    metadata = report.get("metadata") if isinstance(report, dict) else None
+    value = metadata.get("report_format") if isinstance(metadata, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value != REPORT_FORMAT:
+        raise OldReportError()
+
+
+def report_assignment(a: Any, tenant_id: Optional[str] = None) -> dict[str, Any]:
+    """Make the R4 item of one classified assignment."""
+    record = a.record
     return {
-        "name": principal_name,
+        "assignment_id": record.assignment_id,
+        "role": record.role_name,
+        "classification": a.bucket,
+        "access_tier": a.access_tier,
+        "triggering_action": a.triggering_action or "N/A",
+        "basis": a.basis,
+        "source": a.source,
+        "scope": record.scope,
+        "scope_type": record.scope_type,
+        # The display name is made at scan time. Thus the PDF can show
+        # "Tenant root group" without the tenant ID (CR-17 S2).
+        "scope_display_name": extract_scope_display_name(record.scope, record.scope_type, tenant_id),
+        "subscription_id": record.subscription_id,
+        "found_in_subscriptions": list(record.found_in_subscriptions),
+        "direct_user": a.direct_user,
+    }
+
+
+def report_principal(scan: Any, principal: Any) -> dict[str, Any]:
+    """Make the R3 item of one principal."""
+    pid = principal.principal_id
+    return {
+        "rank": principal.rank,
+        "name": scan.name(pid),
         "type": principal.principal_type,
-        "id": principal.principal_id,
-        "member_count": member_count,
-        "severity": principal.cumulative_severity,
-        "cumulative_score": principal.cumulative_score,
-        "riskiest_role": principal.highest_assignment.record.role_name,
-        "assignments": assignments,
+        "id": pid,
+        "resolution": scan.resolution(pid),
+        # A group without a known count gets None: the count is not known.
+        # It is not 0 members (CR-17 P5).
+        "member_count": scan.member_count(pid) if principal.principal_type == "Group" else None,
+        "access_tier": principal.access_tier,
+        "breadth": principal.breadth,
+        "spread": principal.spread,
+        "assignment_count": principal.assignment_count,
+        "access_summary": scan.access_summary(principal),
+        "capabilities": list(principal.capabilities),
+        "assignments": [report_assignment(a, scan.tenant_id) for a in principal.assignments],
     }
 
 
@@ -57,25 +88,18 @@ def _role_subscriptions(
     sub_id_to_name = {sub["id"]: sub["name"] for sub in selected_subs}
     found: dict[str, set[str]] = {}
     for record in all_records:
-        found.setdefault(record.role_name, set()).add(
-            sub_id_to_name.get(record.subscription_id, record.subscription_id)
-        )
+        for sid in record.found_in_subscriptions or (record.subscription_id,):
+            found.setdefault(record.role_name, set()).add(sub_id_to_name.get(sid, sid))
     return {role: sorted(names) for role, names in found.items()}
 
 
-def write_report(
-    selected_subs: list[dict[str, str]],
-    all_records: list[Any],
-    all_taxonomies: dict[str, str],
-    all_actions: dict[str, str],
-    subscription_risks: list[dict[str, Any]],
-    top_principals: list[Any],
-    principal_names: dict[tuple[str, str], str],
-    group_member_counts: dict[str, int | None],
-    custom_weights: bool = False,
-) -> str:
+def write_report(scan: Any, top_principals: list[Any]) -> str:
     """
     Write a timestamped JSON report and return its path.
+
+    scan is the main.ScanResult of the run. top_principals are the principals
+    of the report, in the final order. The orphan list holds each orphan of
+    the scan, also outside top_principals (CR-17 P4).
 
     The folder is engine.reports_dir(): ARRI_REPORTS_DIR, or reports/ in the
     working directory. It is not in the package, because an installed package
@@ -87,53 +111,42 @@ def write_report(
 
     When ARRI_REPORTS_DIR is not set, the return value is the relative path
     reports/<file>, as before. Otherwise it is the path in that folder.
-
-    custom_weights is RiskConfig.custom_weights of the run. It goes into
-    metadata.scoring. The path of a custom weights file is never written.
     """
     now = datetime.now()
     generated_at = now.isoformat(timespec="seconds")
+    selected_subs = scan.selected_subs
 
     metadata = {
         "generated_timestamp": generated_at,
+        "report_format": REPORT_FORMAT,
         "subscriptions_analyzed": [
             {"name": sub["name"], "id": sub["id"]} for sub in selected_subs
         ],
-        "total_assignments": len(all_records),
-        "unique_roles": len(all_taxonomies),
-        "scoring": scoring_metadata(custom_weights),
+        "total_assignments": len(scan.records),
+        "unique_roles": len(scan.taxonomies),
+        "principals_found": len(scan.principals),
+        "unresolved_principal_count": scan.unresolved_count,
+        "ranking": ranking_metadata(),
     }
 
-    principals = []
-    for principal in top_principals:
-        cache_key = (principal.principal_id, principal.principal_type)
-        principal_name = principal_names.get(cache_key, principal.principal_id)
-        # A group without a count in group_member_counts gets None: the
-        # count is not known. It is not 0 members.
-        member_count = (
-            group_member_counts.get(principal.principal_id)
-            if principal.principal_type == "Group"
-            else None
-        )
-        principals.append(_build_report_principal(principal, principal_name, member_count))
-
-    role_subscriptions = _role_subscriptions(selected_subs, all_records)
+    role_subscriptions = _role_subscriptions(selected_subs, scan.records)
     role_classifications = []
-    for role_name in sorted(all_taxonomies.keys(), key=str.lower):
+    for role_name in sorted(scan.taxonomies.keys(), key=str.lower):
         role_classifications.append(
             {
                 "role": role_name,
-                "bucket": all_taxonomies.get(role_name, "custom_or_unknown"),
-                "triggering_action": all_actions.get(role_name, "") or "N/A",
+                "bucket": scan.taxonomies.get(role_name, "custom_or_unknown"),
+                "triggering_action": scan.actions.get(role_name, "") or "N/A",
                 "subscriptions": role_subscriptions.get(role_name, []),
             }
         )
 
     payload = {
         "metadata": metadata,
-        "subscription_risk_ranking": subscription_risks,
-        "principals": principals,
+        "subscriptions": [dict(s) for s in scan.subscriptions],
+        "principals": [report_principal(scan, p) for p in top_principals],
         "role_classifications": role_classifications,
+        "orphaned_assignments": [dict(o) for o in scan.orphans],
     }
 
     reports_dir = engine.reports_dir()

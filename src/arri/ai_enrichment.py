@@ -50,7 +50,8 @@ def _select_principals(
     print("=" * 90)
     for idx, p in enumerate(top_principals, 1):
         name = principal_names.get((p.principal_id, p.principal_type), p.principal_id)
-        print(f"{idx}. {name} | Severity = {p.cumulative_severity} | Score = {p.cumulative_score}")
+        # The rank and the access summary come from the ranking (CR-17 C1).
+        print(f"{idx}. {name} | Rank = {p.rank} | {p.access_summary}")
 
     print()
     print("Select principals to enrich:")
@@ -185,7 +186,7 @@ def _model_setup_note() -> str | None:
     if "LLM_BASE_URL" in missing:
         names = "LLM_BASE_URL and LLM_MODEL" if "LLM_MODEL" in missing else "LLM_BASE_URL"
         return (
-            "Note: no AI model is configured. The scan, the scores and the report do "
+            "Note: no AI model is configured. The scan, the ranking and the report do "
             "not need a model. ARRI skips the AI summaries and the remediation "
             f"actions. To use a model, set {names}. A hosted endpoint also needs "
             "LLM_API_KEY."

@@ -670,37 +670,41 @@ def test_w10_pdf_with_a_failed_principal_is_allowed(ex, monkeypatch) -> None:
 
 
 # ===========================================================================
-# W11. Back from step 5 or 6
+# W11. The question before a new scan (changed by R7 of the CR-16 review)
 # ===========================================================================
 
 
-def test_w11_back_asks_first_and_a_new_scan_clears_the_insight(tmp_path) -> None:
+def test_w11_scan_asks_first_and_a_new_scan_clears_the_insight(tmp_path) -> None:
+    # R7: Back asks nothing. A click on Scan while results exist asks first.
     out = _run_page(
         tmp_path,
         "?fast=1",
         TO_STEP5 + RUN_3 + BACK_TO_5 + [
             _click(BACK),
-            _snap("asked"),
-            _click(CANCEL),
-            _snap("cancel"),
-            _click(BACK),
-            _click(CONTINUE),
-            {"do": "flush"},
-            {"do": "if_not_current", "step": "Scan", "then": [_click(NEXT), _click(NEXT), {"do": "flush"}]},
-            {"do": "if_current", "step": "AI model", "then": [_click(SKIP_AI)]},
+            _settle(300),
+            _snap("back"),
             _wait_current("Scan"),
             {"do": "user_click", "id": "scan"},
+            _settle(300),
+            _snap("asked"),
+            _click(CANCEL),
+            _settle(400),
+            _snap("cancel"),
+            {"do": "user_click", "id": "scan"},
+            _settle(300),
+            _click(CONTINUE),
             _wait_current("Insight"),
             _settle(600),
             _snap("new"),
         ],
     )
-    asked, cancel, new = out["snaps"]["asked"], out["snaps"]["cancel"], out["snaps"]["new"]
-    assert W11_TEXT in asked["page_text"], f"W11: Back from step 5 does not ask first: {asked['page_text'][-400:]!r}"
+    back, asked, cancel, new = (out["snaps"][k] for k in ("back", "asked", "cancel", "new"))
+    assert W11_TEXT not in back["page_text"], "W11/R7: Back from step 5 asks the question"
+    assert W11_TEXT in asked["page_text"], f"W11/R7: Scan with results does not ask first: {asked['page_text'][-400:]!r}"
     assert _button(asked, CONTINUE) and _button(asked, CANCEL), "W11: the question has no Continue and Cancel"
-    assert _current(cancel) == ["Insight"] and cancel["rows"], "W11: Cancel did not keep step 5 and the results"
+    assert W11_TEXT not in cancel["page_text"] and _current(cancel) == ["Scan"], "W11/R7: Cancel did not close the question"
     _no_timeouts(out)
-    assert len(_calls(out, "start_scan")) == 2, "W11: no new scan"
+    assert len(_calls(out, "start_scan")) == 2, "W11: Continue did not start one new scan (or Cancel started one)"
     assert "(fake AI text)" not in new["page_text"], "W11: the insight of the old report still shows after a new scan"
 
 

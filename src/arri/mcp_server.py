@@ -60,7 +60,7 @@ from .analysis_api import run_analysis as _run_analysis
 from .config_loader import LLM_CONFIG_ENV, load_llm_defaults
 from .llm_client import LLMConfig, LLMError, operator_base_url, resolve_config
 from .pdf_report import generate_pdf_report
-from .report_writer import OldReportError
+from .report_writer import OldReportError, check_report_format
 from .risk_model import (
     CAPABILITY_BUCKETS,
     RANKING_BASIS_TEXT,
@@ -274,7 +274,11 @@ async def azure_rbac_analyze(
         "access, then full control, then other), then the breadth (the widest "
         "scope of that tier: root, management group, subscription, resource "
         "group, resource), then the spread (the number of scopes at that tier "
-        "and breadth). Use this to answer 'who has too much access'. Each "
+        "and breadth). Microsoft defines the two tiers and the scope "
+        "hierarchy. Tier before scope is ARRI's choice. ARRI does not expand "
+        "groups (it does not count group members), and it does not read PIM "
+        "eligible assignments, deny assignments or conditions. Use this to "
+        "answer 'who has too much access'. Each "
         "returned assignment carries a classification. Read-only. "
         + _VOCABULARY_NOTE
     ),
@@ -414,6 +418,11 @@ def _enrich(report_id: str, principal_ids: Optional[list[str]], dry_run: bool) -
 
     report = engine.load_report(path)
     try:
+        # A report of an older ARRI version gets no model call (CR-17 R6, J25).
+        check_report_format(report)
+    except OldReportError as exc:
+        raise ToolError(str(exc)) from exc
+    try:
         selected = engine.select_principals(report, principal_ids)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
@@ -525,6 +534,9 @@ def remediation_plan(
     """
     try:
         report = engine.load_report(engine.report_path_for(report_id))
+        # A report of an older ARRI version gives no prompt (CR-17 R6, J25).
+        # OldReportError is a ValueError.
+        check_report_format(report)
         selected = engine.select_principals(report, None if principal_id is None else [principal_id])
     except (ValueError, FileNotFoundError) as exc:
         raise PromptError(str(exc)) from exc

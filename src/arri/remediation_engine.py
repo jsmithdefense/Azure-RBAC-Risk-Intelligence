@@ -8,6 +8,7 @@ from typing import Any
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from .engine import reports_dir
+from .scope_utils import TENANT_MASK
 
 REMOVE_ACTION = "remove_role_assignment"
 
@@ -67,6 +68,14 @@ def _update_audit_record(path: Path, record_id: str, updates: dict[str, Any]) ->
 # Report check
 # ---------------------------------------------------------------------------
 
+# The reason for an action with "<tenant-id>" in its scope or its ID
+# (CR-17 J34).
+MASKED_ACTION_TEXT = (
+    "ARRI does not send the tenant ID to the model. Remove this assignment in the Azure portal, "
+    "or with the command in the report file."
+)
+
+
 def _norm_scope(scope: Any) -> str:
     """Make a scope comparable: no case, no trailing slash."""
     return str(scope or "").strip().rstrip("/").lower()
@@ -86,6 +95,7 @@ def check_action_against_report(action: dict, principal: dict) -> str | None:
     A remove_role_assignment action may run only when all of these hold:
     - parameters.principal_id is the ID of the principal.
     - parameters.principal_type is the type of the principal.
+    - no parameter holds "<tenant-id>" (CR-17 J34).
     - one assignment of the principal has the role parameters.role_name and
       the scope parameters.scope. The scope compare ignores case and a
       trailing "/".
@@ -97,6 +107,12 @@ def check_action_against_report(action: dict, principal: dict) -> str | None:
     params = action.get("parameters")
     if not isinstance(params, dict):
         return "the action has no parameters"
+
+    # The model gets "<tenant-id>" in place of the tenant ID (CR-17 J18).
+    # Thus an action with "<tenant-id>" in its scope or its ID does not
+    # name a real assignment. Refuse it before any Azure call (J34).
+    if any(isinstance(value, str) and TENANT_MASK in value for value in params.values()):
+        return MASKED_ACTION_TEXT
 
     principal_id = params.get("principal_id")
     if not principal_id or principal_id != principal.get("id"):

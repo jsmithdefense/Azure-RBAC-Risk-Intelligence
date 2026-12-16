@@ -2530,12 +2530,13 @@ def test_z7_readme_desktop_gui_section_covers_explain_and_model_setup() -> None:
     ), "the Desktop GUI section does not say that Explain sends the principal's data to the model"
 
 
-def test_z8_version_stays_020() -> None:
+def test_z8_version_is_030() -> None:
+    # CR-17 J14: the version is 0.3.0.
     data = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["project"]["version"] == "0.2.0"
+    assert data["project"]["version"] == "0.3.0"
     import arri
 
-    assert arri.__version__ == "0.2.0"
+    assert arri.__version__ == "0.3.0"
 
 
 def test_z8_python_311_syntax() -> None:

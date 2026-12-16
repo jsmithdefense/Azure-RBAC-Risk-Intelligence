@@ -969,14 +969,16 @@ def test_y1d_import_does_not_import_webview(tmp_path, module) -> None:
 
 
 def test_y1e_version_in_pyproject() -> None:
+    # CR-17 J14: the version is 0.3.0.
     version = _pyproject()["project"]["version"]
-    assert version == "0.2.0", version
+    assert version == "0.3.0", version
 
 
 def test_y1e_version_in_package() -> None:
     import arri
 
-    assert arri.__version__ == "0.2.0", arri.__version__
+    # CR-17 J14: the version is 0.3.0.
+    assert arri.__version__ == "0.3.0", arri.__version__
 
 
 # ===========================================================================

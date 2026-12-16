@@ -784,10 +784,12 @@ def test_x5d_other_answers_do_not_change(iso, monkeypatch, answer) -> None:
 
 def test_x6a_version_in_pyproject() -> None:
     data = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["project"]["version"] == "0.2.0", data["project"]["version"]
+    # CR-17 J14: the version is 0.3.0.
+    assert data["project"]["version"] == "0.3.0", data["project"]["version"]
 
 
 def test_x6a_version_in_package() -> None:
     import arri
 
-    assert arri.__version__ == "0.2.0", arri.__version__
+    # CR-17 J14: the version is 0.3.0.
+    assert arri.__version__ == "0.3.0", arri.__version__

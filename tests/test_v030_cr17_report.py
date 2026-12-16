@@ -120,7 +120,8 @@ def test_r1_report_format_2_and_no_scoring(run) -> None:
 def test_r1_ranking_block(run) -> None:
     ranking = run.report["metadata"].get("ranking")
     assert isinstance(ranking, dict), ranking
-    assert set(ranking) == {"basis_text", "keys", "tier_source"}, sorted(ranking)
+    # CR-17 J31: the keys include "sources" (J28).
+    assert set(ranking) == {"basis_text", "keys", "tier_source", "sources"}, sorted(ranking)
     assert ranking["keys"] == ["tier", "breadth", "spread"], ranking["keys"]
     assert ranking["tier_source"] == js.L1_URL, ranking["tier_source"]
     js.assert_ranking_basis(ranking["basis_text"], "metadata.ranking.basis_text")

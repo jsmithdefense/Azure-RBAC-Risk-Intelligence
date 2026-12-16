@@ -405,7 +405,8 @@ def test_p4_every_principal_is_checked_not_only_the_top(monkeypatch, tmp_path) -
     assert checked == {p.lower() for p in EXPECTED_RESOLUTION}, f"P4: Graph checked only {sorted(checked)}"
     for p in EXPECTED_RESOLUTION:
         n = len(graph.object_requests(p))
-        assert 1 <= n <= 3, f"P4: {n} requests for {p}"
+        # CR-17 J30: one to three lookups, and one retry for each 429.
+        assert 1 <= n <= 6, f"P4: {n} requests for {p}"
     orphan_ids = {o["principal_id"] for o in run.report.get("orphaned_assignments", [])}
     assert orphan_ids == {U_GONE, SP_GONE, U_LOW}, f"P4/O1: orphans outside the top 1: {orphan_ids}"
 
@@ -422,4 +423,16 @@ def test_p4_readme_states_the_request_count() -> None:
     text = " ".join((_ROOT / "README.md").read_text(encoding="utf-8").split())
     assert re.search(r"(one|1) to (three|3) (Microsoft )?Graph requests|up to (three|3) (Microsoft )?Graph requests", text, re.I), (
         "P4/T3: the README does not state the Graph request count per principal"
+    )
+
+
+def test_j30_readme_states_the_retry_count() -> None:
+    # CR-17 J30: each lookup with a 429 gets one retry. Thus one principal
+    # needs at most 6 lookup requests.
+    text = " ".join((_ROOT / "README.md").read_text(encoding="utf-8").split())
+    assert re.search(r"(up to|at most) (six|6) (Microsoft )?(Graph )?(lookup )?requests", text, re.I), (
+        "J30: the README does not state at most 6 Graph requests for each principal"
+    )
+    assert re.search(r"\b429\b|throttl", text, re.I) and re.search(r"\bretr(y|ies|ied)\b", text, re.I), (
+        "J30: the README does not state the retry after a 429 answer"
     )

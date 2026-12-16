@@ -28,7 +28,18 @@
   "use strict";
 
   var POLL_MS = 300;
-  var SEVERITIES = ["critical", "high", "medium", "low"];
+  // The texts of the access ranking (CR-17). Python gives the same texts.
+  var TIER_LABELS = { change_access: "change access", full_control: "full control", other: "other" };
+  var RESOLUTION_LABELS = { resolved: "Resolved", not_found: "Identity not found", unresolved: "Could not check" };
+  var NOT_CLASSIFIED_TEXT = "Not classified: review the actions";
+  var ORPHAN_NOTE =
+    "Microsoft does not remove these automatically. They can still grant access while tokens are valid. " +
+    "ARRI lists an assignment here only when Microsoft Graph answered 'not found' for its principal as a " +
+    "user, a group and a service principal.";
+  var NO_ORPHANS_TEXT = "No assignments of deleted principals found.";
+  // The name of the Microsoft Learn page "Assign roles to groups, not
+  // users". open_source() in Python knows its URL.
+  var GROUPS_SOURCE = "groups_not_users";
   var STEP_COUNT = 6;
   // The number of principals that are ticked after a scan (CR-16 W7).
   var FIRST_TICKS = 3;
@@ -128,13 +139,79 @@
     return td;
   }
 
-  // Make the severity label: the text and a color class. Only the four
-  // known values get a color class.
-  function severityLabel(severity) {
-    var text = severity === null || severity === undefined ? "" : String(severity);
-    var key = text.toLowerCase();
-    var cls = SEVERITIES.indexOf(key) >= 0 ? "sev sev-" + key : "sev sev-unknown";
-    return textEl("span", text || "Unknown", cls);
+  // Make the tier label: the text and a color class (CR-17 A1).
+  function tierLabel(tier) {
+    var key = TIER_LABELS.hasOwnProperty(tier) ? tier : "other";
+    return textEl("span", TIER_LABELS[key], "tier tier-" + key);
+  }
+
+  // The text of a Graph check result (CR-17 P6).
+  function resolutionLabel(resolution) {
+    return RESOLUTION_LABELS.hasOwnProperty(resolution) ? RESOLUTION_LABELS[resolution] : RESOLUTION_LABELS.unresolved;
+  }
+
+  // The count line of the unresolved principals (CR-17 O3).
+  function unresolvedLine(count) {
+    if (count === 1) {
+      return "1 principal could not be checked; ARRI does not list it as an orphan.";
+    }
+    return count + " principals could not be checked; ARRI does not list them as orphans.";
+  }
+
+  // The owner flags of one subscription as text (CR-17 F1).
+  function ownerFlagText(sub) {
+    var flags = Array.isArray(sub.owner_flags) ? sub.owner_flags : [];
+    var names = flags
+      .map(function (f) {
+        return f && typeof f.flag === "string" ? f.flag.replace(/_/g, " ") : "";
+      })
+      .filter(function (n) {
+        return n;
+      });
+    return names.length ? names.join(", ") : "none";
+  }
+
+  function ownerFlagTitle(sub) {
+    var flags = Array.isArray(sub.owner_flags) ? sub.owner_flags : [];
+    return flags
+      .map(function (f) {
+        return f && f.policy ? "Azure Policy: " + f.policy : "";
+      })
+      .filter(function (n) {
+        return n;
+      })
+      .join("\n");
+  }
+
+  // Show the assignments of deleted principals (CR-17 O2 to O4). The
+  // command is text. The page has no button that runs it.
+  function renderOrphans(orphans, unresolved) {
+    var list = $("orphans-list");
+    clear(list);
+    $("orphans-note").textContent = orphans.length ? ORPHAN_NOTE : NO_ORPHANS_TEXT;
+    orphans.forEach(function (o) {
+      var item = document.createElement("li");
+      item.appendChild(textEl("span", String(o.role || "") + " at " + String(o.scope || "") + " (" + String(o.scope_type || "") + ")", "block"));
+      item.appendChild(
+        textEl("span", "Principal " + String(o.principal_id || "") + " (" + String(o.principal_type || "Unknown") + ")", "muted block small")
+      );
+      item.appendChild(textEl("code", String(o.remove_command || ""), "mono block small"));
+      list.appendChild(item);
+    });
+    var count = typeof unresolved === "number" && isFinite(unresolved) ? unresolved : 0;
+    $("orphans-unresolved").textContent = count > 0 ? unresolvedLine(count) : "";
+    show("orphans-unresolved", count > 0);
+  }
+
+  // Open a Microsoft Learn page in the system browser: a source URL of the
+  // results, or the name of a fixed rule source.
+  function openLearn(url) {
+    hideError();
+    call(api.open_source(url)).then(function (res) {
+      if (!res.ok) {
+        showError(res.error);
+      }
+    });
   }
 
   function formatNumber(value) {
@@ -716,6 +793,7 @@
     hideLeave();
     clear($("ranking-body"));
     clear($("principal-body"));
+    clear($("orphans-list"));
     clear($("report-done"));
     clear($("report-failed"));
     show("report-failed-box", false);
@@ -745,21 +823,35 @@
       $("sum-assignments").textContent = formatNumber(s.total_assignments);
       $("sum-roles").textContent = formatNumber(s.unique_roles_assigned);
       $("sum-principals").textContent = formatNumber(s.principals_found);
-      $("scoring-basis").textContent = res.scoring_basis || "";
+      $("scoring-basis").textContent = res.ranking_basis || "";
 
+      // The subscriptions, in name order. The numbers are columns, not a
+      // rank (CR-17 R2).
       var ranking = $("ranking-body");
       clear(ranking);
-      (res.subscription_risk_ranking || []).forEach(function (sub, i) {
+      var subs = Array.isArray(res.subscriptions) ? res.subscriptions : [];
+      subs.forEach(function (sub) {
         subNames[sub.id] = sub.name;
         var row = document.createElement("tr");
-        cell(row, i + 1, "num");
         var nameCell = cell(row, sub.name);
         nameCell.title = sub.id;
-        cell(row, formatNumber(sub.total_score), "num");
         cell(row, formatNumber(sub.assignment_count), "num");
         cell(row, formatNumber(sub.principal_count), "num");
+        cell(row, formatNumber(sub.change_access_principals), "num");
+        cell(row, formatNumber(sub.full_control_principals), "num");
+        cell(row, formatNumber(sub.owner_count), "num");
+        cell(row, formatNumber(sub.direct_user_assignments), "num");
+        var flagCell = cell(row, ownerFlagText(sub));
+        flagCell.title = ownerFlagTitle(sub);
         ranking.appendChild(row);
       });
+      show(
+        "owner-zero",
+        subs.some(function (sub) {
+          return sub.owner_count === 0;
+        })
+      );
+      renderOrphans(Array.isArray(res.orphaned_assignments) ? res.orphaned_assignments : [], res.unresolved_principal_count);
 
       var principals = Array.isArray(res.principals) ? res.principals : [];
       if (fresh) {
@@ -816,22 +908,23 @@
     tickCell.appendChild(box);
     row.appendChild(tickCell);
 
+    // The rank comes first (CR-17 G1). Equal ranks show the same number.
+    cell(row, formatNumber(p.rank), "num");
     var nameCell = document.createElement("td");
     nameCell.appendChild(textEl("span", p.display_name, "principal-name"));
-    if (p.principal_type === "Group" && typeof p.group_member_count === "number" && p.group_member_count > 0) {
-      nameCell.appendChild(textEl("span", " (" + p.group_member_count + " members)", "muted"));
-    }
     if (p.explained === true) {
       nameCell.appendChild(textEl("span", "AI", "ai-badge"));
     }
     row.appendChild(nameCell);
     cell(row, p.principal_type);
-    var sevCell = document.createElement("td");
-    sevCell.appendChild(severityLabel(p.severity));
-    row.appendChild(sevCell);
-    cell(row, formatNumber(p.cumulative_score), "num");
+    cell(row, resolutionLabel(p.resolution), p.resolution === "resolved" ? "" : "attention");
+    var accessCell = document.createElement("td");
+    accessCell.appendChild(tierLabel(p.access_tier));
+    accessCell.appendChild(textEl("span", p.access_summary, "block small"));
+    row.appendChild(accessCell);
+    var caps = Array.isArray(p.capabilities) ? p.capabilities : [];
+    cell(row, caps.length ? caps.join(", ") : "none", "mono small");
     cell(row, formatNumber(p.assignment_count), "num");
-    cell(row, p.riskiest_role);
     row.addEventListener("click", function (event) {
       if (event && event.target === box) {
         return;
@@ -901,9 +994,11 @@
 
       var p = res.principal || {};
       $("detail-name").textContent = p.display_name || "";
-      var meta = [p.principal_type, (p.severity || "") + ", score " + formatNumber(p.cumulative_score)];
-      if (p.principal_type === "Group" && typeof p.group_member_count === "number") {
-        meta.push(p.group_member_count + " members");
+      var meta = ["Rank " + formatNumber(p.rank), p.principal_type, resolutionLabel(p.resolution), p.access_summary || ""];
+      if (p.principal_type === "Group") {
+        meta.push(
+          typeof p.group_member_count === "number" ? p.group_member_count + " direct members" : "unknown direct members"
+        );
       }
       meta.push("ID " + (p.principal_id || ""));
       $("detail-meta").textContent = meta.join(" | ");
@@ -912,18 +1007,18 @@
       clear(body);
       (res.assignments || []).forEach(function (a) {
         var tr = document.createElement("tr");
-        var sevCell = document.createElement("td");
-        sevCell.appendChild(severityLabel(a.severity));
-        tr.appendChild(sevCell);
-        cell(tr, formatNumber(a.score), "num");
         cell(tr, a.role_name);
-        cell(tr, a.classification, "mono");
+        var classCell = cell(tr, a.classification, "mono");
+        if (a.classification === "custom_or_unknown") {
+          classCell.appendChild(textEl("span", NOT_CLASSIFIED_TEXT, "muted block small"));
+        }
+        var tierCell = document.createElement("td");
+        tierCell.appendChild(tierLabel(a.access_tier));
+        tr.appendChild(tierCell);
         cell(tr, a.triggering_action || "N/A", "mono");
+        cell(tr, a.scope_type);
         var scopeCell = document.createElement("td");
         scopeCell.appendChild(textEl("span", a.scope_display_name));
-        if (a.scope_type && a.scope_type !== a.scope_display_name) {
-          scopeCell.appendChild(textEl("span", a.scope_type, "muted block small"));
-        }
         scopeCell.title = a.scope || "";
         tr.appendChild(scopeCell);
         var subCell = document.createElement("td");
@@ -1731,6 +1826,9 @@
       loadSubscriptions();
     });
     $("export").addEventListener("click", onExport);
+    $("groups-source").addEventListener("click", function () {
+      openLearn(GROUPS_SOURCE);
+    });
     $("detail-close").addEventListener("click", closeDetail);
     $("explain").addEventListener("click", onExplain);
     $("confirm-send").addEventListener("click", onConfirmSend);

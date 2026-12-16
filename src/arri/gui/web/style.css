@@ -468,18 +468,18 @@ table.detail-table th {
   letter-spacing: 0;
 }
 
-table.detail-table .sev {
+table.detail-table .tier {
   white-space: normal;
 }
 
-.col-sev { width: 12%; }
-.col-score { width: 8%; }
 .col-role { width: 14%; }
-.col-class { width: 13%; }
+.col-class { width: 14%; }
+.col-tier { width: 11%; }
 .col-action { width: 16%; }
+.col-scope-type { width: 10%; }
 .col-scope { width: 13%; }
-.col-sub { width: 12%; }
-.col-source { width: 12%; }
+.col-sub { width: 11%; }
+.col-source { width: 11%; }
 
 .source-link {
   padding: 0;
@@ -610,9 +610,9 @@ table.detail-table .sev {
   color: var(--muted);
 }
 
-/* Severity label: a colored dot, a colored background and the text. */
+/* Tier label: a colored dot, a colored background and the text (CR-17 A1). */
 
-.sev {
+.tier {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -623,56 +623,59 @@ table.detail-table .sev {
   white-space: nowrap;
 }
 
-.sev::before {
+.tier::before {
   content: "";
   width: 7px;
   height: 7px;
   border-radius: 50%;
 }
 
-.sev-critical {
+.tier-change_access {
   background: var(--sev-critical-bg);
   color: var(--sev-critical-text);
 }
 
-.sev-critical::before {
+.tier-change_access::before {
   background-color: var(--sev-critical-dot);
 }
 
-.sev-high {
+.tier-full_control {
   background: var(--sev-high-bg);
   color: var(--sev-high-text);
 }
 
-.sev-high::before {
+.tier-full_control::before {
   background-color: var(--sev-high-dot);
 }
 
-.sev-medium {
-  background: var(--sev-medium-bg);
-  color: var(--sev-medium-text);
-}
-
-.sev-medium::before {
-  background-color: var(--sev-medium-dot);
-}
-
-.sev-low {
-  background: var(--sev-low-bg);
-  color: var(--sev-low-text);
-}
-
-.sev-low::before {
-  background-color: var(--sev-low-dot);
-}
-
-.sev-unknown {
+.tier-other {
   background: var(--sev-unknown-bg);
   color: var(--sev-unknown-text);
 }
 
-.sev-unknown::before {
+.tier-other::before {
   background-color: var(--sev-unknown-dot);
+}
+
+/* An unresolved principal, or a principal that Graph did not find. */
+.attention {
+  color: var(--sev-high-text);
+  font-weight: 600;
+}
+
+/* The assignments of deleted principals (CR-17 O). */
+.orphan-list {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+
+.orphan-list li {
+  margin-bottom: 8px;
+}
+
+.orphan-list code {
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 @media (max-width: 900px) {

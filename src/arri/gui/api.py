@@ -53,7 +53,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .. import analysis_api, config_loader, engine, keystore, llm_client, pdf_report, risk_model, signin
+from .. import analysis_api, config_loader, engine, keystore, llm_client, pdf_report, report_writer, risk_model, signin
 from .. import demo as _demo
 
 # The keys that the page gets. They are the same as the success shapes of
@@ -66,22 +66,36 @@ _SUMMARY_KEYS = (
     "principals_found",
     "ai_enrichment",
 )
-_RANKING_KEYS = ("id", "name", "total_score", "assignment_count", "principal_count")
+# The R2 items of the subscriptions (CR-17 G4). The order is by name.
+_SUBSCRIPTION_KEYS = (
+    "id",
+    "name",
+    "assignment_count",
+    "principal_count",
+    "change_access_principals",
+    "full_control_principals",
+    "owner_count",
+    "owner_flags",
+    "direct_user_assignments",
+)
 _PRINCIPAL_KEYS = (
     "principal_id",
     "display_name",
     "principal_type",
-    "severity",
-    "cumulative_score",
-    "assignment_count",
-    "riskiest_role",
+    "rank",
+    "resolution",
     "group_member_count",
+    "access_tier",
+    "breadth",
+    "spread",
+    "assignment_count",
+    "access_summary",
+    "capabilities",
 )
 _ASSIGNMENT_KEYS = (
     "role_name",
     "classification",
-    "score",
-    "severity",
+    "access_tier",
     "triggering_action",
     "basis",
     "source",
@@ -90,7 +104,28 @@ _ASSIGNMENT_KEYS = (
     "scope_type",
     "scope_display_name",
     "subscription_id",
+    "assignment_id",
+    "direct_user",
 )
+# The orphaned assignments (CR-17 O1, O2). The page shows the command as
+# text. ARRI never runs it.
+_ORPHAN_KEYS = (
+    "assignment_id",
+    "principal_id",
+    "principal_type",
+    "role",
+    "role_definition_id",
+    "scope",
+    "scope_type",
+    "subscription_id",
+    "remove_command",
+)
+
+# The fixed Microsoft rule sources that the page can open by name (CR-17
+# F2, J5). The page names the source. The URL stays in Python.
+_RULE_SOURCES = {
+    "groups_not_users": risk_model.DIRECT_USER_SOURCE,
+}
 
 # signing_out is the state while sign_out() runs (CR-14 K11). It is busy:
 # no job can start while it holds.
@@ -434,9 +469,11 @@ class _GuiCore:
                 {
                     "ok": True,
                     "summary": copy.deepcopy(result["summary"]),
-                    "subscription_risk_ranking": copy.deepcopy(result["ranking"]),
-                    "scoring_basis": result["scoring_basis"],
+                    "subscriptions": copy.deepcopy(result["subscriptions"]),
+                    "ranking_basis": result["ranking_basis"],
                     "principals": principals,
+                    "orphaned_assignments": copy.deepcopy(result["orphaned_assignments"]),
+                    "unresolved_principal_count": result["unresolved_principal_count"],
                 }
             )
         except Exception as exc:  # noqa: BLE001
@@ -506,7 +543,11 @@ class _GuiCore:
                         f"The file {target.name} exists. ARRI does not overwrite it. "
                         "Export again and choose a different name."
                     )
-            made = Path(pdf_report.generate_pdf_report(report_path))
+            try:
+                made = Path(pdf_report.generate_pdf_report(report_path))
+            except report_writer.OldReportError as exc:
+                # A report of an older ARRI version (CR-17 R6).
+                return _error(str(exc))
             if made.resolve() != target.resolve():
                 shutil.copyfile(made, target)
             return {"ok": True, "path": str(target)}
@@ -694,14 +735,18 @@ class _GuiCore:
     def open_source(self, url: Any) -> dict[str, Any]:
         """
         Open one Microsoft Learn source of the results in the system browser.
-        The URL must be exactly a source of the current results.
+        The URL must be exactly a source of the current results, or the name
+        of a fixed Microsoft rule source (_RULE_SOURCES). The page holds no
+        outside URL, so it gives the name.
         """
         try:
             with self._lock:
                 result = self._result
             if result is None:
                 return _error(_NO_RESULTS_TEXT)
-            if not isinstance(url, str) or url not in self._learn_sources(result):
+            if isinstance(url, str) and url in _RULE_SOURCES:
+                url = _RULE_SOURCES[url]
+            elif not isinstance(url, str) or url not in self._learn_sources(result):
                 return _error("ARRI opens only a Microsoft Learn source from the results.")
             if not webbrowser.open(url):
                 return _error("ARRI cannot open the system browser.")
@@ -1143,23 +1188,16 @@ class _GuiCore:
             principals.append(detail)
         return {
             "summary": _pick(summary, _SUMMARY_KEYS),
-            "ranking": [_pick(r, _RANKING_KEYS) for r in result.get("subscription_risk_ranking") or []],
-            "scoring_basis": self._scoring_basis(),
+            "subscriptions": [_pick(r, _SUBSCRIPTION_KEYS) for r in result.get("subscriptions") or []],
+            "ranking_basis": risk_model.RANKING_BASIS_TEXT,
             "principals": principals,
+            "orphaned_assignments": [_pick(o, _ORPHAN_KEYS) for o in result.get("orphaned_assignments") or []],
+            "unresolved_principal_count": int(result.get("unresolved_principal_count") or 0),
             "report_path": result.get("report_path"),
             "report_error": result.get("report_error"),
             # principal id -> the AI result of an Explain in this session.
             "ai": {},
         }
-
-    @staticmethod
-    def _scoring_basis() -> str:
-        """Give the line that says the weights are ARRI's judgment."""
-        try:
-            custom = config_loader.load_risk_config().custom_weights
-        except Exception:  # noqa: BLE001  (the line is still true)
-            custom = False
-        return risk_model.scoring_label(risk_model.scoring_metadata(custom))
 
     # -----------------------------------------------------------------
     # The tenant ID

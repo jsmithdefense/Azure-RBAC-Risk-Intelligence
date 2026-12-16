@@ -188,18 +188,23 @@
         <div class="tile"><span id="sum-subs" class="tile-value">0</span><span class="tile-label">Subscriptions</span></div>
         <div class="tile"><span id="sum-assignments" class="tile-value">0</span><span class="tile-label">Role assignments</span></div>
         <div class="tile"><span id="sum-roles" class="tile-value">0</span><span class="tile-label">Unique roles</span></div>
-        <div class="tile"><span id="sum-principals" class="tile-value">0</span><span class="tile-label">Principals with risk</span></div>
+        <div class="tile"><span id="sum-principals" class="tile-value">0</span><span class="tile-label">Principals</span></div>
       </div>
+      <!-- The ranking basis (CR-17 A9). The text comes from results(). -->
       <p id="scoring-basis" class="scoring"></p>
 
+      <!-- The subscriptions (CR-17 R2). The numbers are columns, not a rank. -->
       <div class="card">
-        <h2>Subscription ranking</h2>
+        <h2>Subscriptions</h2>
         <table class="data">
           <thead>
-            <tr><th class="num">Rank</th><th>Subscription</th><th class="num">Risk score</th><th class="num">Assignments</th><th class="num">Principals</th></tr>
+            <tr><th>Subscription</th><th class="num">Assignments</th><th class="num">Principals</th><th class="num">Change access</th><th class="num">Full control</th><th class="num">Owners</th><th class="num">Direct user assignments</th><th>Owner flags</th></tr>
           </thead>
           <tbody id="ranking-body"></tbody>
         </table>
+        <p class="muted small">Owners: the distinct principals with the built-in Owner role at the subscription or above it. A group counts as one principal. The Azure Policy count can be different. The owner flags are Azure Policy rules.</p>
+        <p id="owner-zero" class="muted small" hidden>No Owner assignment visible to this sign-in.</p>
+        <p class="muted small">Direct user assignments: Microsoft says to assign roles to groups, not users. <button id="groups-source" type="button" class="link-button source-link" title="Assign roles to groups, not users">Microsoft Learn</button></p>
       </div>
 
       <!-- AI is off: no usable AI model endpoint (CR-16 W5). -->
@@ -214,19 +219,19 @@
 
       <div class="card">
         <div class="card-head">
-          <h2>Top 10 principals</h2>
+          <h2>Principals with the most access</h2>
           <div class="actions">
             <button id="explain-ticked" type="button" class="primary">Explain the ticked principals (0)</button>
           </div>
         </div>
-        <p class="muted small">ARRI order: severity first, then score. Tick the principals to explain. Select a principal to see its assignments and its insight.</p>
+        <p class="muted small">Equal rank means the same access by ARRI's keys. Tick the principals to explain. Select a principal to see its assignments and its insight.</p>
         <div id="run-box" class="run-box" hidden>
           <p id="run-line" class="run-line"></p>
           <button id="run-stop" type="button">Stop after this principal</button>
         </div>
         <table class="data">
           <thead>
-            <tr><th class="tick-col"><span class="sr-only">Tick</span></th><th>Name</th><th>Type</th><th>Severity</th><th class="num">Score</th><th class="num">Assignments</th><th>Riskiest role</th></tr>
+            <tr><th class="tick-col"><span class="sr-only">Tick</span></th><th class="num">Rank</th><th>Name</th><th>Type</th><th>Resolution</th><th>Access</th><th>Capabilities</th><th class="num">Assignments</th></tr>
           </thead>
           <tbody id="principal-body"></tbody>
         </table>
@@ -248,10 +253,10 @@
         <div class="table-fit">
           <table class="data detail-table">
             <colgroup>
-              <col class="col-sev"><col class="col-score"><col class="col-role"><col class="col-class"><col class="col-action"><col class="col-scope"><col class="col-sub"><col class="col-source">
+              <col class="col-role"><col class="col-class"><col class="col-tier"><col class="col-action"><col class="col-scope-type"><col class="col-scope"><col class="col-sub"><col class="col-source">
             </colgroup>
             <thead>
-              <tr><th>Severity</th><th class="num">Score</th><th>Role</th><th>Class</th><th>Action that decided the class</th><th>Scope</th><th>Subscription</th><th>Source</th></tr>
+              <tr><th>Role</th><th>Class</th><th>Tier</th><th>Action that decided the class</th><th>Scope type</th><th>Scope</th><th>Subscription</th><th>Source</th></tr>
             </thead>
             <tbody id="detail-body"></tbody>
           </table>
@@ -266,6 +271,17 @@
           <p id="ai-label" class="ai-label"></p>
           <div id="ai-summary" class="ai-summary"></div>
         </div>
+      </section>
+
+      <!--
+        The assignments of deleted principals (CR-17 O). The page shows the
+        command as text. ARRI never runs it, and the page has no button for it.
+      -->
+      <section id="orphans" class="card">
+        <h2>Assignments of deleted principals (Identity not found)</h2>
+        <p id="orphans-note" class="muted small"></p>
+        <ul id="orphans-list" class="orphan-list"></ul>
+        <p id="orphans-unresolved" class="muted small" hidden></p>
       </section>
     </section>
 

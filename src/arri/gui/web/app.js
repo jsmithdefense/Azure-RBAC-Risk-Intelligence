@@ -36,6 +36,11 @@
     "Microsoft does not remove these automatically. They can still grant access while tokens are valid. " +
     "ARRI lists an assignment here only when Microsoft Graph answered 'not found' for its principal as a " +
     "user, a group and a service principal.";
+  // "Identity not found" also shows for a new principal that Microsoft
+  // Entra ID still replicates (CR-18 K8). Python gives the same text.
+  var ORPHAN_REPLICATION_TEXT =
+    '"Identity not found" also shows for a new principal while Microsoft Entra ID replicates it. ' +
+    "If the principal is new, wait some minutes and scan again.";
   var NO_ORPHANS_TEXT = "No assignments of deleted principals found.";
   // The name of the Microsoft Learn page "Assign roles to groups, not
   // users". open_source() in Python knows its URL.
@@ -190,7 +195,7 @@
   function renderOrphans(orphans, unresolved) {
     var list = $("orphans-list");
     clear(list);
-    $("orphans-note").textContent = orphans.length ? ORPHAN_NOTE : NO_ORPHANS_TEXT;
+    $("orphans-note").textContent = orphans.length ? ORPHAN_NOTE + " " + ORPHAN_REPLICATION_TEXT : NO_ORPHANS_TEXT;
     orphans.forEach(function (o) {
       var item = document.createElement("li");
       item.appendChild(textEl("span", String(o.role || "") + " at " + String(o.scope || "") + " (" + String(o.scope_type || "") + ")", "block"));

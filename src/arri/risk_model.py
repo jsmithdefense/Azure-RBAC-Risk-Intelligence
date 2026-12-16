@@ -539,6 +539,13 @@ ORPHAN_NOTE = (
     "Graph answered 'not found' for its principal as a user, a group and a "
     "service principal."
 )
+# "Identity not found" also shows for a principal that Microsoft Entra ID
+# still replicates (CR-18 K8). Source: Microsoft Learn, Troubleshoot Azure
+# RBAC, "Symptom - Role assignments with identity not found", cause 1.
+ORPHAN_REPLICATION_TEXT = (
+    '"Identity not found" also shows for a new principal while Microsoft Entra ID replicates it. '
+    "If the principal is new, wait some minutes and scan again."
+)
 NO_ORPHANS_TEXT = "No assignments of deleted principals found."
 ORPHAN_SOURCE = (
     "https://learn.microsoft.com/azure/role-based-access-control/"
@@ -604,7 +611,7 @@ def unresolved_line(count: int) -> str:
 
 def orphan_lines(orphans: list[dict[str, Any]], unresolved_count: int) -> list[str]:
     """Give the note lines of the orphan section (O3, O4), without the rows."""
-    lines = [ORPHAN_NOTE] if orphans else [NO_ORPHANS_TEXT]
+    lines = [ORPHAN_NOTE, ORPHAN_REPLICATION_TEXT] if orphans else [NO_ORPHANS_TEXT]
     if unresolved_count:
         lines.append(unresolved_line(unresolved_count))
     return lines

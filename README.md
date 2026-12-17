@@ -49,7 +49,7 @@ arri            # scan the subscriptions that you select
 arri logout     # remove the saved sign-in
 ```
 
-- Sign in with an account that has the `Reader` role on the subscriptions. For the names of principals, ARRI also uses the directory read permissions that a member user has by default. A guest account sees IDs in place of names. ARRI needs no write permission.
+- Sign in with an account that has the `Reader` role on the subscriptions. For the names of principals, ARRI also uses the directory read permissions that a member user has by default. A guest account sees IDs in place of names. ARRI only reads Azure.
 - ARRI keeps the tokens in the encrypted store of the operating system. Later scans open no browser, unless Microsoft asks for a new sign-in.
 - `~/.arri/signin.json` holds who signed in and when. It holds no token.
 - If your account is in more than one tenant, or a scan finds no subscriptions, use `arri login --tenant TENANT`. `TENANT` is the tenant ID or the domain name.
@@ -102,7 +102,7 @@ Limits:
 - **The key:** the GUI keeps the key in the secret store of the operating system: the Keychain on macOS, DPAPI on Windows, libsecret on Linux. The saved key is used only for the endpoint it was saved for: ARRI saves the key with the origin (scheme, host and port) of the endpoint, and sends it only to that origin. After you change the endpoint, save the key again. A non-empty `LLM_API_KEY` in the environment comes first and goes to any endpoint. The CLI and the MCP server read the key only from `LLM_API_KEY`, never from the secret store.
 - **The settings file:** the GUI writes the endpoint URL and the model name to `llm.json` in the ARRI state folder (`~/.arri/llm.json`, or `$ARRI_STATE_DIR/llm.json`). The file never holds a key. The order: if `ARRI_LLM_CONFIG` is set, that file replaces all files. Else ARRI reads the packaged settings, and the keys of `~/.arri/llm.json` replace them. `LLM_BASE_URL` and `LLM_MODEL` in the environment replace both. The screen names each variable that replaces a saved value.
 - **The CLI and the MCP server also read this file.** For the MCP server and the model run tool, an endpoint in this file counts as set by the operator.
-- **The PDF:** each principal that you explained in this report shows in Section 6 (also a principal that you explained from its detail), with the model name and the line "This section is AI output. Check it before you act." A PDF with failed principals is allowed.
+- **The PDF:** each principal that you explained in this report shows in Section 5 (also a principal that you explained from its detail), with the model name and the line "This section is AI output. Check it before you act." A PDF with failed principals is allowed.
 - **Demo:** Explain works on the demo tenant too, but it still needs a model endpoint. For example, start a local Ollama server, then choose **Ollama (local)** and a model name in the AI model settings.
 
 ## What ARRI needs access to
@@ -110,7 +110,7 @@ Limits:
 | What | Why | Access |
 |---|---|---|
 | Sign-in | A browser sign-in with the public "Microsoft Azure CLI" application. ARRI registers no application. | Delegated: ARRI has the access of the signed-in user, no more. Your Conditional Access policies for Azure management and Microsoft Graph apply. |
-| Azure Resource Manager | Lists subscriptions, and reads role assignments and role definitions | The built-in `Reader` role includes these read operations. A remove action needs `Microsoft.Authorization/roleAssignments/delete`. |
+| Azure Resource Manager | Lists subscriptions, and reads role assignments and role definitions | Read only. The built-in `Reader` role includes these read operations. |
 | Microsoft Graph | The names of principals, the check for deleted principals and the member counts of groups | Read only. Microsoft documents that a member user with the default permissions has enough. ARRI sends one to three Graph lookups for each principal of the scan. When Graph answers a lookup with HTTP 429 (throttled), ARRI waits for the Retry-After time (at most 10 seconds) and retries that lookup one time. Thus one principal needs at most 6 Graph requests. A group also needs one request for its member count, and one retry of it after a 429. |
 | AI endpoint | The optional AI step, only when you set an endpoint | The CLI sends data only after your `y`. The GUI sends data only after **Send** in the confirm step (once for each endpoint in a window). The MCP tool sends data only when the client sets `dry_run` to false. |
 | Your machine | The tokens, `~/.arri/signin.json`, and the reports | The reports hold names, IDs and scope paths. Protect them. |

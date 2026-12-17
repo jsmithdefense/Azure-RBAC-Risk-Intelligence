@@ -88,10 +88,10 @@ _TOOLS = {_ANALYZE, _ENRICH, _EXPORT, _HIGH, _EXPLAIN}
 _UNKNOWN_ID = "00000000-0000-0000-0000-0000000000ff"
 
 # v0.3.0 (CR-17 R2, O1, O3): no subscription_risk_ranking; the orphans and the
-# count of the unresolved principals are new.
+# count of the unresolved principals are new. CR-18 K16 adds orphan_note.
 _ANALYZE_TODAY_KEYS = {
     "summary", "subscriptions", "role_classifications", "principals",
-    "orphaned_assignments", "unresolved_principal_count",
+    "orphaned_assignments", "unresolved_principal_count", "orphan_note",
 }
 _SUMMARY_KEYS = {"subscriptions_analyzed", "total_assignments", "unique_roles_assigned", "principals_found", "ai_enrichment"}
 # v0.3.0 (CR-17 R3): the access facts replace the score and the severity.

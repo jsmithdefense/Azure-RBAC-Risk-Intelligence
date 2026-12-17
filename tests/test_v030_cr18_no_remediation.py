@@ -656,11 +656,27 @@ def test_k8_mcp_shows_the_sentence_with_the_note(monkeypatch, tmp_path) -> None:
         b = await c.call_tool("azure_rbac_most_access", {"limit": 100}, raise_on_error=False)
         return a, b
 
+    seen_note = False
     for res in _mcp(go):
         assert not res.is_error, _tool_text(res)
-        text = json.dumps(_payload(res))
-        if js.ORPHAN_NOTE[:40] in text:
-            assert K8_SENTENCE[:40] in text, "K8: the MCP output has the orphan note but not the sentence"
+        # Check the decoded strings. json.dumps escapes the quotes of the
+        # K8 sentence.
+        texts = _strings(_payload(res))
+        if any(js.ORPHAN_NOTE[:40] in t for t in texts):
+            seen_note = True
+            assert any(K8_SENTENCE in t for t in texts), "K8: the MCP output has the orphan note but not the sentence"
+    assert seen_note, "judge: no MCP output shows the orphan note"
+
+
+def _strings(value) -> list[str]:
+    """Give each string in a JSON value (keys not included)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
 
 
 # ===========================================================================

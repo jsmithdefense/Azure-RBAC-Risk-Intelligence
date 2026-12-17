@@ -36,6 +36,11 @@ How the judge reads the contract (judge choices, for the builder):
 - K11: "stdin closed" is read as: the demo gets "0" for the subscription
   question and then the end of the input. A fully closed stdin stops at the
   subscription question with exit code 1 (an earlier ruling).
+- K16: the no-orphan case runs azure_rbac_analyze outside demo mode on the
+  fakes (one resolved user).
+- K17: a README line with "Section N" and "AI", "explained" or "model" is a
+  reference to the PDF AI section. Its N is the N of "Section N: AI
+  Enrichment Summary" in pdf_report.py.
 """
 
 from __future__ import annotations
@@ -789,3 +794,97 @@ def test_k12_page_and_fake_api_name_no_remediation(path) -> None:
     text = path.read_text(encoding="utf-8")
     assert not _REMEDIATION.search(text), f"K12: {path.name} names a remediation"
     assert not re.search(r"recommended actions", text, re.I), f"K12: {path.name} holds 'Recommended Actions'"
+
+
+# ===========================================================================
+# K16. MCP: orphan_note with the orphan list
+# ===========================================================================
+
+
+def _risk_model():
+    from arri import risk_model
+
+    return risk_model
+
+
+def test_k16_replication_text_is_the_k8_sentence() -> None:
+    assert _risk_model().ORPHAN_REPLICATION_TEXT == K8_SENTENCE, "K16: ORPHAN_REPLICATION_TEXT is not the K8 sentence"
+
+
+def test_k16_demo_mcp_output_has_the_two_note_strings(monkeypatch, tmp_path) -> None:
+    rm = _risk_model()
+    js.clean_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ARRI_DEMO", "1")
+    js.block_network(monkeypatch)
+
+    async def go(c):
+        a = await c.call_tool("azure_rbac_analyze", {"top_n": 100}, raise_on_error=False)
+        b = await c.call_tool("azure_rbac_most_access", {"limit": 100}, raise_on_error=False)
+        return a, b
+
+    analyze, most = (_payload(r) for r in _mcp(go))
+    assert analyze.get("orphaned_assignments"), "judge: the demo analyze output has no orphan"
+    want = [rm.ORPHAN_NOTE, rm.ORPHAN_REPLICATION_TEXT]
+    assert analyze.get("orphan_note") == want, f"K16: azure_rbac_analyze orphan_note is {analyze.get('orphan_note')!r}"
+    if "orphaned_assignments" in most:
+        assert most.get("orphan_note") == want, f"K16: azure_rbac_most_access orphan_note is {most.get('orphan_note')!r}"
+
+
+def test_k16_mcp_output_without_orphans_has_the_no_orphans_text(monkeypatch, tmp_path) -> None:
+    from arri import analysis_api
+
+    rm = _risk_model()
+    js.clean_env(monkeypatch, tmp_path)
+    tenant = js.FakeTenant([(S1, "judge-sub-one")])
+    tenant.add(P_SUB, "User", "Contributor", js.sub_scope(S1))
+    graph = js.FakeGraph().user(P_SUB, "judge-sub-user")
+    cred = js.FakeCredential()
+    factory = tenant.client_class()
+    monkeypatch.setattr(analysis_api, "_credential", lambda *a, **k: cred)
+    monkeypatch.setattr(analysis_api, "_client_factory", lambda *a, **k: factory)
+    monkeypatch.setattr(analysis_api, "enumerate_subscriptions", lambda *a, **k: tenant.subscription_list())
+    js.install_graph(monkeypatch, graph)
+
+    async def go(c):
+        return await c.call_tool("azure_rbac_analyze", {"top_n": 100}, raise_on_error=False)
+
+    res = _mcp(go)
+    assert not res.is_error, _tool_text(res)
+    data = _payload(res)
+    assert data.get("orphaned_assignments") == [], f"judge: the scan found orphans: {data.get('orphaned_assignments')!r}"
+    assert data.get("orphan_note") == [rm.NO_ORPHANS_TEXT], f"K16: orphan_note is {data.get('orphan_note')!r}"
+
+
+# ===========================================================================
+# K17. README: read access only, and the PDF AI section number
+# ===========================================================================
+
+
+def test_k17_readme_names_no_write_permission() -> None:
+    text = " ".join(_readme().split())
+    assert "roleAssignments/delete" not in text, "K17: the README names Microsoft.Authorization/roleAssignments/delete"
+    bad = re.findall(r"[^.]*\b(needs?|requires?)\b[^.]*\b(write|delete) (access|permission)[^.]*\.", text, re.I)
+    assert not bad, f"K17: the README says that ARRI needs a write permission: {bad[:3]}"
+
+
+def test_k17_access_section_states_read_access_only() -> None:
+    hits = [body for head, _, body in _sections(_readme()) if head.startswith("What ARRI needs access to")]
+    assert len(hits) == 1, "judge: the README has no 'What ARRI needs access to' section"
+    body = " ".join(hits[0].split())
+    assert re.search(r"\bread\b", body, re.I), "K17: the access section does not state read access"
+    for pattern in (r"/delete\b", r"/write\b", r"\bwrite (access|permission)", r"\bremove action", r"\bdelete permission"):
+        assert not re.search(pattern, body, re.I), f"K17: the access section names a write access: {pattern}"
+
+
+def test_k17_readme_pdf_ai_section_number_matches_the_pdf() -> None:
+    source = (_SRC / "pdf_report.py").read_text(encoding="utf-8")
+    found = re.findall(r"Section (\d+): AI Enrichment Summary", source)
+    assert len(set(found)) == 1, f"judge: pdf_report.py AI section numbers: {found}"
+    number = found[0]
+    refs = []
+    for line in _readme().splitlines():
+        for m in re.finditer(r"\bSection (\d+)\b", line):
+            if re.search(r"\b(AI|explained|model)\b", line):
+                refs.append(m.group(1))
+    assert refs, "judge: the README has no reference to the PDF AI section"
+    assert all(r == number for r in refs), f"K17: the README AI section numbers {refs}, the PDF has {number}"

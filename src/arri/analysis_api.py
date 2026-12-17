@@ -52,6 +52,7 @@ from .risk_model import (
     ClassifiedAssignment,
     PrincipalAccess,
     access_tier,
+    orphan_note,
 )
 from .role_taxonomy_generator import permission_lists, resolve_role_classification
 
@@ -322,6 +323,8 @@ def run_analysis(
         ],
         "principals": [_principal_to_dict(scan, p) for p in top_principals],
         "orphaned_assignments": [dict(o) for o in scan.orphans],
+        # The client shows this note with the orphan list (CR-18 K16).
+        "orphan_note": orphan_note(scan.orphans),
         "unresolved_principal_count": scan.unresolved_count,
     }
 

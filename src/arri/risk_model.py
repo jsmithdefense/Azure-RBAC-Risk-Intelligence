@@ -609,9 +609,19 @@ def unresolved_line(count: int) -> str:
     return f"{count} principals could not be checked; ARRI does not list them as orphans."
 
 
+def orphan_note(orphans: list[Any]) -> list[str]:
+    """
+    Give the note of the orphan list (CR-18 K16).
+
+    With orphans: ORPHAN_NOTE, then ORPHAN_REPLICATION_TEXT. With no orphan:
+    NO_ORPHANS_TEXT only.
+    """
+    return [ORPHAN_NOTE, ORPHAN_REPLICATION_TEXT] if orphans else [NO_ORPHANS_TEXT]
+
+
 def orphan_lines(orphans: list[dict[str, Any]], unresolved_count: int) -> list[str]:
     """Give the note lines of the orphan section (O3, O4), without the rows."""
-    lines = [ORPHAN_NOTE, ORPHAN_REPLICATION_TEXT] if orphans else [NO_ORPHANS_TEXT]
+    lines = orphan_note(orphans)
     if unresolved_count:
         lines.append(unresolved_line(unresolved_count))
     return lines

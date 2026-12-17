@@ -642,7 +642,9 @@ def ex(monkeypatch, tmp_path):
                 "persistence object). The judge cannot replace the store, so the test stops."
             )
         else:
-            c.original_persistence = keystore._persistence
+            # tests/conftest.py puts an in-memory stub on the attribute. The
+            # real function is on its __wrapped__ attribute.
+            c.original_persistence = getattr(keystore._persistence, "__wrapped__", keystore._persistence)
             monkeypatch.setattr(keystore, "_persistence", lambda *a, **k: c.store)
     try:
         yield c

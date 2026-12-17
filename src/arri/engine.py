@@ -1,7 +1,7 @@
 """
 The shared engine for the AI step and for the report files.
 
-The CLI and the MCP server both use this module. Thus the two give the same
+The CLI, the GUI and the MCP server use this module. Thus they give the same
 payload, the same prompt and the same result for one report.
 
 Read these rules before you change this module:
@@ -16,7 +16,7 @@ Read these rules before you change this module:
    empty lines and the punctuation of each title. Then it used a regular
    expression to find a JSON block in that text. This is not reliable with a
    large model, and it fails with a small local model. Now the model sends data,
-   and `_render_summary_text` makes the text. Thus the result is the same after
+   and `_render_insight_text` makes the text. Thus the result is the same after
    each analysis, and the data is easy to read.
 
 3. **The text keeps its layout exactly.** `pdf_report` divides the text at
@@ -24,12 +24,12 @@ Read these rules before you change this module:
    keeps the text in the field `capability_summary`. Do not change the
    layout. If you change it, you must change those two users also.
 
+4. **A report id opens one file only.** `report_path_for` accepts only the
+   exact report id form. It never opens a path that a caller gives.
+
 5. **ARRI describes and never recommends (CR-18).** Each AI call uses
    INSIGHT_PROMPT. ARRI ignores each action key of the model reply, and it
    has no code that writes to Azure.
-
-4. **A report id opens one file only.** `report_path_for` accepts only the
-   exact report id form. It never opens a path that a caller gives.
 """
 
 from __future__ import annotations

@@ -4,7 +4,8 @@ The conditions of role assignments and of role definitions (v0.3.0, CR-20).
 A condition can limit which roles a principal can assign. This module answers
 two questions:
 1. role_allow_list: which roles does the text of one condition permit? (N1, N2)
-2. RoleConditions.check: do the conditions limit an assignment? (N7 to N9)
+2. RoleConditions.check: do the conditions limit an assignment?
+   (N7, N8, N27, N28)
 
 The worst error is a real administrator ranked too low. Thus the parser
 accepts only the one shape of N2, and each doubt gives None: the assignment
@@ -36,7 +37,6 @@ from .role_taxonomy_generator import (
     _block_grants,
     _permissions,
     _role_name,
-    broad_action,
     explain_permissions,
     permission_blocks,
 )
@@ -259,7 +259,7 @@ def role_allow_list(condition: Any, version: Any = None) -> Optional[tuple[str, 
 
 
 # ---------------------------------------------------------------------------
-# The check of an assignment (N7 to N9, N12)
+# The check of an assignment (N7, N8, N12, N27 to N31)
 # ---------------------------------------------------------------------------
 
 NOT_EVALUATED_TEXT = "Has a condition, not evaluated."
@@ -271,6 +271,62 @@ MAX_CHAIN = 50
 # A list fails when it holds a role of one of these buckets (N8). A
 # privilege_escalation role has its own check.
 _FAILING_BUCKETS = (TIER_BUCKETS[TIER_FULL_CONTROL], DEFAULT_BUCKET)
+
+
+# An action that touches access control is an operation, other than a read,
+# in one of these namespaces (N27, N31). The text is in lower case.
+_ACCESS_NAMESPACES = (
+    # Role assignments, role definitions, PIM requests and policies, Azure
+    # Policy assignments and locks.
+    # https://learn.microsoft.com/azure/role-based-access-control/permissions/management-and-governance#microsoftauthorization
+    "microsoft.authorization/",
+    # A subscription that moves to a management group inherits the access of
+    # that group.
+    # https://learn.microsoft.com/azure/governance/management-groups/manage#move-management-groups-and-subscriptions
+    "microsoft.management/",
+    # Azure Lighthouse: a registration assignment gives access to principals
+    # of another tenant.
+    # https://learn.microsoft.com/azure/lighthouse/concepts/architecture#delegation-resources-created-in-the-customer-tenant
+    "microsoft.managedservices/",
+)
+
+# The operations in these namespaces that give no access to a principal (N28).
+_NO_NEW_ACCESS = frozenset(
+    {
+        # Removes access. The holder cannot add access with it.
+        # https://learn.microsoft.com/azure/role-based-access-control/permissions/management-and-governance#microsoftauthorization
+        _DELETE,
+        # A lock stops changes and deletes of a resource. It gives no access.
+        # https://learn.microsoft.com/azure/azure-resource-manager/management/lock-resources
+        "microsoft.authorization/locks/write",
+        "microsoft.authorization/locks/delete",
+    }
+)
+
+# The operations that a limited role can have (N27). The condition limits
+# roleAssignments/write.
+# https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview
+_PERMITTED = _NO_NEW_ACCESS | {_WRITE}
+
+
+def _touches_access_control(action: str) -> bool:
+    """
+    Tell if an action pattern can match an access-control operation that is not a read (N27).
+
+    Only the text before the first "*" counts (N29). Thus the answer can be
+    True for a pattern that matches no such operation: doubt keeps the tier.
+    The caller does not apply the notActions.
+    """
+    action = action.lower()
+    if action.endswith("/read"):
+        return False
+    start, star, _ = action.partition("*")
+    return any(start.startswith(name) or (star and name.startswith(start)) for name in _ACCESS_NAMESPACES)
+
+
+def _access_actions(blocks: Iterable[PermissionBlock]) -> set[str]:
+    """Give each action of each block that touches access control."""
+    return {action for block in blocks for action in block.actions if _touches_access_control(action)}
 
 
 def _exists(condition: Any) -> bool:
@@ -315,8 +371,7 @@ class RoleConditions:
             )
         names = sorted({_role_name(self._roles[g]) or g for g in roles})
         return ConditionCheck(
-            # N9: the role can also have full control.
-            limited_tier=TIER_FULL_CONTROL if broad_action(blocks) else TIER_LIMITED,
+            limited_tier=TIER_LIMITED,
             info={
                 "status": "limited",
                 "on": on,
@@ -334,13 +389,15 @@ class RoleConditions:
         self, blocks: list[PermissionBlock], from_assignment: tuple[str, ...], step: int
     ) -> Optional[set[str]]:
         """
-        Give the roles that the holder can assign, or None without a limit (N7).
+        Give the roles that the holder can assign, or None without a limit (N7, N27).
 
-        Each block that grants an escalation operation must grant only
+        Each action that touches access control must be in _PERMITTED. Each block that grants an escalation operation must grant only
         roleAssignments/write, and must have a list that passes: its own list
         or the list of the assignment. With two lists, the result is the
         union (N23).
         """
+        if not _access_actions(blocks) <= _PERMITTED:
+            return None
         roles: set[str] = set()
         for block in blocks:
             granted = [op for op in ESCALATION_OPERATIONS if _block_grants(block, op)]
@@ -360,7 +417,7 @@ class RoleConditions:
         return listed if all(self._can_be_listed(guid, step + 1) for guid in listed) else ()
 
     def _can_be_listed(self, guid: str, step: int) -> bool:
-        """Tell if a list can hold this role (N8, N21)."""
+        """Tell if a list can hold this role (N8, N28)."""
         if guid in self._assignable:
             return self._assignable[guid]
         # The value during the check is False. Thus a loop fails. Each role
@@ -373,10 +430,9 @@ class RoleConditions:
         blocks = self._blocks(guid)
         bucket = explain_permissions(blocks)["bucket"]
         if bucket == TIER_BUCKETS[TIER_CHANGE_ACCESS]:
-            # Only the conditions of the definition count. A role that also
-            # keeps full control fails (N21).
-            passes = self._limited_to(blocks, (), step) is not None and not broad_action(blocks)
+            # Only the conditions of the definition count.
+            passes = self._limited_to(blocks, (), step) is not None
         else:
-            passes = bucket not in _FAILING_BUCKETS
+            passes = bucket not in _FAILING_BUCKETS and _access_actions(blocks) <= _NO_NEW_ACCESS
         self._assignable[guid] = passes
         return passes

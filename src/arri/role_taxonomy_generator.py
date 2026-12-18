@@ -493,15 +493,6 @@ def _not_removed(actions: Iterable[str], not_actions: Iterable[str]) -> List[str
     return [a for a in actions if not any(_matches(n, a) for n in not_actions)]
 
 
-def broad_action(blocks: Iterable[PermissionBlock]) -> str | None:
-    """Give the first action of BROAD_ACTIONS that the role keeps after its notActions, or None."""
-    for block in blocks:
-        for action in _not_removed(block.actions, block.not_actions):
-            if action in BROAD_ACTIONS:
-                return action
-    return None
-
-
 def _is_verb_write(action: str) -> bool:
     """
     Return True if Microsoft's meaning of the pattern makes it a write.
@@ -585,9 +576,9 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
 
     # 2) Broad resource control. The role keeps "*", "*/write" or "*/delete"
     #    after the notActions.
-    broad = broad_action(blocks)
-    if broad:
-        return _rule("resource_control_broad", broad, PRIVILEGED_ADMIN_SOURCE)
+    for a in actions:
+        if a in BROAD_ACTIONS:
+            return _rule("resource_control_broad", a, PRIVILEGED_ADMIN_SOURCE)
 
     # 3) Credential access. The role effectively grants an operation in
     #    CREDENTIAL_OPERATIONS. The test expands the wildcards and applies

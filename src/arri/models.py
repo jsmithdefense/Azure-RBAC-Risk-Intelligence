@@ -7,8 +7,8 @@ from typing import Any, Optional
 @dataclass(frozen=True)
 class ConditionCheck:
     """
-    What the conditions of one assignment or one role change (CR-20 N7 to
-    N9, N12). role_conditions.RoleConditions makes it.
+    What the conditions of one assignment or one role change (CR-20 N7,
+    N8, N12, N27). role_conditions.RoleConditions makes it.
     """
 
     # The tier of a privilege_escalation role that a condition limits. None

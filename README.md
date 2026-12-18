@@ -113,7 +113,7 @@ Limits:
 | Azure Resource Manager | Lists subscriptions, and reads role assignments and role definitions | Read only. The built-in `Reader` role includes these read operations. |
 | Microsoft Graph | The names of principals, the check for deleted principals and the member counts of groups | Read only. Microsoft documents that a member user with the default permissions has enough. ARRI sends one to three Graph lookups for each principal of the scan. When Graph answers a lookup with HTTP 429 (throttled), ARRI waits for the Retry-After time (at most 10 seconds) and retries that lookup one time. Thus one principal needs at most 6 Graph requests. A group also needs one request for its member count, and one retry of it after a 429. |
 | AI endpoint | The optional AI step, only when you set an endpoint | The CLI sends data only after your `y`. The GUI sends data only after **Send** in the confirm step (once for each endpoint in a window). The MCP tool sends data only when the client sets `dry_run` to false. |
-| Your machine | The tokens, `~/.arri/signin.json`, and the reports | The reports hold names, IDs and scope paths. Protect them. |
+| Your machine | The tokens, `~/.arri/signin.json`, and the reports | The reports hold names, IDs and scope paths. Protect them. On macOS and Linux, only your user can read the report files (mode 600). |
 
 ARRI's own code contacts only the Microsoft sign-in host, `management.azure.com`, `graph.microsoft.com`, and the AI endpoint that you set. The demo contacts no Microsoft host.
 
@@ -210,7 +210,7 @@ ARRI sends a request for a local endpoint directly, never through a proxy. Thus 
 | `azure-rbac://taxonomy` | resource | The classes, with the meaning and the tier of each one. |
 
 - The server never opens a browser. It uses the sign-in that `arri login` saved.
-- The tools give names, IDs and scope paths to the MCP client. A client that uses a hosted model sends them to that provider.
+- The tools give names, IDs and scope paths to the MCP client. A client that uses a hosted model sends them to that provider. The analysis tools show `<tenant-id>` in place of the tenant ID.
 - `ARRI_DEMO=1` makes the tools read the demo tenant.
 - `AZURE_SUBSCRIPTION_ID` sets the subscription for a tool call that names none. The demo ignores it.
 - `ARRI_MCP_MAX_PRINCIPALS` sets the maximum number of principals in one `azure_rbac_enrich` call.

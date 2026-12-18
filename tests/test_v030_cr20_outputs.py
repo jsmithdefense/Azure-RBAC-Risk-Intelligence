@@ -685,6 +685,17 @@ def test_n34_readme() -> None:
     assert re.search(r"\brole definition\b", model), "N34: 'What ARRI sends' does not say where the condition is"
 
 
+def test_n39_readme_says_that_arri_checks_each_assignment_alone() -> None:
+    lines = [line for line in _section("Known limits").splitlines() if line.strip()]
+    found = [i for i, line in enumerate(lines) if re.search(r"escalation paths?\b", line, re.I)]
+    assert found, "N39: Known limits does not name the escalation paths"
+    # The fact can be in the same item or in the item before or after it.
+    text = " ".join(" ".join(lines[max(at - 1, 0) : at + 2]) for at in found)
+    alone = r"\b(alone|separately|individually|by itself|on its own|one at a time)\b"
+    assert re.search(alone, text, re.I) and re.search(r"\bassignments?\b", text), f"N39: each assignment alone: {text}"
+    assert re.search(r"\b(together|combin\w+)\b", text, re.I), f"N39: two assignments together: {text}"
+
+
 def test_n20_other_places() -> None:
     model = [line for line in _section("AI model (optional)").splitlines() if "What ARRI sends" in line]
     assert len(model) == 1 and "condition" in model[0], f"N20: 'What ARRI sends' does not name the condition: {model}"

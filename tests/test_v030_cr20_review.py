@@ -1,6 +1,6 @@
 """
 Judge tests for v0.3.0, CR-20: the lead rulings after the verifier and the code
-review, N30, N36 and N37 (an incomplete preview reply), N32 and N36 (a known role
+review, N30 and N36 to N38 (an incomplete preview reply), N32 and N36 (a known role
 wins) and N33 (a ScanResult without role-level data).
 
 N29 and N31 are in tests/test_v030_cr20_rulings.py. N34 and N35 are in
@@ -15,6 +15,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,6 +43,12 @@ def _guid(definition) -> str:
 # ===========================================================================
 
 _GONE = object()
+# N38: a block with None for its four lists, as a dict and as an SDK object.
+_NONE_BLOCK = {"actions": None, "notActions": None, "dataActions": None, "notDataActions": None}
+_NONE_OBJECT = SimpleNamespace(
+    actions=None, not_actions=None, data_actions=None, not_data_actions=None, condition=None, condition_version=None
+)
+_GOOD_BLOCK = {"actions": ["*/read"], "notActions": [], "dataActions": [], "notDataActions": []}
 BAD_FIELDS = {
     "id_none": ("id", None),
     "id_empty": ("id", ""),
@@ -52,6 +59,10 @@ BAD_FIELDS = {
     "permissions_none": ("permissions", None),
     "permissions_empty": ("permissions", []),
     "permissions_absent": ("permissions", _GONE),
+    "none_block": ("permissions", [_NONE_BLOCK]),
+    "none_block_of_the_sdk": ("permissions", [_NONE_OBJECT]),
+    "none_block_after_a_good_block": ("permissions", [_GOOD_BLOCK, _NONE_BLOCK]),
+    "none_block_before_a_good_block": ("permissions", [_NONE_BLOCK, _GOOD_BLOCK]),
 }
 
 
@@ -182,6 +193,28 @@ def test_n30_explain_role(monkeypatch, name) -> None:
         t.edit = _break(*BAD_FIELDS[name], broken)
         out = cs.explain(monkeypatch, t, cs.KV_ADMIN)
         assert (out["access_tier"], out["condition"], out["condition_note"]) == ("change_access", None, cs.NOTE), f"N30: {out}"
+
+
+_EMPTY = {"actions": [], "notActions": [], "dataActions": [], "notDataActions": []}
+VALID_BLOCKS = {
+    "empty_lists": [_EMPTY],
+    "empty_lists_of_the_sdk": [SimpleNamespace(actions=[], not_actions=[], data_actions=[], not_data_actions=[])],
+    "empty_lists_after_a_good_block": [_GOOD_BLOCK, _EMPTY],
+    "only_actions": [{**_NONE_BLOCK, "actions": ["*/read"]}],
+    "only_data_actions": [{**_NONE_BLOCK, "dataActions": ["Microsoft.Storage/*/read"]}],
+}
+
+
+@pytest.mark.parametrize("name", list(VALID_BLOCKS))
+def test_n38_a_block_with_a_list_is_valid(monkeypatch, tmp_path, name) -> None:
+    t = _tenant()
+    t.edit = _break("permissions", VALID_BLOCKS[name], cs.READER)
+    run = cs.scan(monkeypatch, tmp_path, t)
+    got = _facts(run)
+    assert (got[U1], got[U2][1], got[U3]) == (_FALLBACK[U1], cs.LIMITED, _FALLBACK[U3]), f"N38: {name}: {got}"
+    _notice(run, None)
+    out = cs.explain(monkeypatch, t, cs.KV_ADMIN)
+    assert (out["access_tier"], out["condition_note"]) == (cs.LIMITED, None), f"N38: {name}: {out}"
 
 
 # ===========================================================================

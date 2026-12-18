@@ -172,11 +172,17 @@ def private_opener(path: str, flags: int) -> int:
     Open a new report file for open(opener=...) with mode 600 (CR-21 Q2).
 
     The file has the mode from the start. Thus no other user can read it
-    during the write. fchmod sets the same mode with each umask.
+    during the write. fchmod sets the same mode with each umask. If that
+    fails, no empty file stays (Q4).
     """
     handle = os.open(path, flags, 0o600)
-    if os.name == "posix":
-        os.fchmod(handle, 0o600)
+    try:
+        if os.name == "posix":
+            os.fchmod(handle, 0o600)
+    except BaseException:
+        os.close(handle)
+        os.unlink(path)
+        raise
     return handle
 
 
@@ -185,11 +191,12 @@ def replace_private_file(target: Path, data: str | bytes) -> None:
     Write data to target through a temporary file and os.replace.
 
     On macOS and Linux, the file has mode 600, also when an old target had
-    an other mode (CR-21 Q2).
+    an other mode (CR-21 Q2). If the write fails, the old target stays and
+    the temporary file goes away.
     """
-    handle, tmp_name = tempfile.mkstemp(
-        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
-    )
+    # The name has a short fixed part. With the name of the target in it, a
+    # long name is over the limit of the file system, 255 bytes (Q4).
+    handle, tmp_name = tempfile.mkstemp(prefix=".arri-", suffix=".tmp", dir=target.parent)
     try:
         # mkstemp makes the file with mode 600. Thus it is private before
         # the first byte is in it.

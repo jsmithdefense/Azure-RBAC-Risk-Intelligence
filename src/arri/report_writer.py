@@ -173,11 +173,19 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
             # Mode "x" makes the file only if it does not exist. Thus two
             # reports in the same second cannot write the same file. The
             # opener makes the file private from the start (CR-21 Q2).
-            with open(output_path, "x", encoding="utf-8", opener=engine.private_opener) as handle:
-                handle.write(json.dumps(payload, indent=2))
-            break
+            handle = open(output_path, "x", encoding="utf-8", opener=engine.private_opener)
         except FileExistsError:
             suffix += 1
+            continue
+        try:
+            with handle:
+                handle.write(json.dumps(payload, indent=2))
+        except BaseException:
+            # This call made the file. An empty or partial report must not
+            # stay (CR-21 Q4).
+            output_path.unlink(missing_ok=True)
+            raise
+        break
 
     if os.environ.get(engine.REPORTS_DIR_ENV, "").strip():
         return str(output_path)

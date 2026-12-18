@@ -2406,7 +2406,7 @@ def test_z5c_confirm_step_is_in_the_page() -> None:
 
 def test_z5_screen_texts() -> None:
     text = _page_text()
-    for label in ("Explain", "AI model settings", "A key is saved", "Key from the environment", "No key",
+    for label in ("Summarize with AI", "AI model settings", "A key is saved", "Key from the environment", "No key",
                   "Clear key", "Save", "Microsoft Learn"):
         assert label in text, f"the page has no {label!r}"
     # CR-16 (W8): the confirm panel says "no cost estimate" for no price.
@@ -2503,7 +2503,7 @@ def test_z6a_pdf_section5_has_ai_line_and_model_lines(ex, monkeypatch) -> None:
 def test_z7_readme_desktop_gui_section_covers_explain_and_model_setup() -> None:
     section = _readme_gui_section()
     checks = {
-        "Explain": r"\bExplain\b",
+        "Summarize with AI": r"\bSummarize with AI\b",
         "the confirm step": r"(?i)\bconfirm",
         "model setup": r"(?i)AI model settings|model settings|model setup",
         "the OS secret store": r"(?i)keychain|secret store|credential (?:store|manager)",
@@ -2520,7 +2520,7 @@ def test_z7_readme_desktop_gui_section_covers_explain_and_model_setup() -> None:
         re.search(r"(?i)\bsen[dt]s?\b|\bgoes\b", s) and re.search(r"(?i)\bmodel\b", s)
         and re.search(r"(?i)\bdata\b|\bprincipal", s)
         for s in sentences
-    ), "the Desktop GUI section does not say that Explain sends the principal's data to the model"
+    ), "the Desktop GUI section does not say that Summarize with AI sends the principal's data to the model"
 
 
 def test_z8_version_is_030() -> None:

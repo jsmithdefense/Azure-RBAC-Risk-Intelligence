@@ -499,9 +499,9 @@ def _gui_explain_text() -> str:
 def test_i8_readme_gui_explain_gives_insight_only() -> None:
     section = _gui_explain_text()
     sentences = re.split(r"(?<=[.!?])\s+|\n\s*[-*]\s+|\n\n", section)
-    assert re.search(r"(?i)\binsight\b", section), "I8: the GUI section does not say that Explain gives insight"
-    assert any(re.search(r"(?i)\bExplain\b", s) and re.search(r"(?i)\binsight\b", s) for s in sentences), (
-        "I8: no sentence says that Explain in the GUI gives insight"
+    assert re.search(r"(?i)\binsight\b", section), "I8: the GUI section does not say that the AI summary gives insight"
+    assert any(re.search(r"\bSummarize with AI\b", s) and re.search(r"(?i)\binsight\b", s) for s in sentences), (
+        "I8: no sentence says that Summarize with AI in the GUI gives insight"
     )
     assert re.search(r"(?i)what the principal can do|what (it|this principal) can do", section), (
         "I8: the GUI section does not say that the insight tells what the principal can do"

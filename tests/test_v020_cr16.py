@@ -14,7 +14,7 @@ store. No test runs `arri login`, `arri logout` or `az`.
 How the judge reads the contract (assumptions where a ruling is silent):
 - The new controls have no element id in the contract. The harness finds
   them by their text: the step bar (the six step names in order), "Back",
-  "Next", "Skip AI", "Explain the ticked principals (N)", "Stop",
+  "Next", "Skip AI", "Summarize with AI (N)", "Stop",
   "Continue", "Cancel", "Set up the AI model", "Go to the report",
   "Export PDF", "Sign out". A button text can have more words after these
   words (for example "Stop after this principal").
@@ -34,7 +34,7 @@ How the judge reads the contract (assumptions where a ruling is silent):
   remote plans of the fake).
 - W9: the contract does not say where the run ends (step 5 or step 6).
   The tests go to the step that they need with Back or Next.
-- W9: the progress line "Explaining k of N: <name>" can show for a short
+- W9: the progress line "Summarizing k of N: <name>" can show for a short
   time only. The harness records each text that the page writes.
 - W12: the step bar can have no button; then only Back and Next are
   checked.
@@ -146,7 +146,8 @@ AI_LABEL = f"AI output from {FAKE_MODEL}. Check it before you act."
 NEXT = r"^next\b"
 BACK = r"^(←\s*)?back\b"
 SKIP_AI = r"^skip ai\b"
-EXPLAIN_TICKED = r"^explain the ticked principals"
+# CR-19 (L1): the count makes the difference from the button of one principal.
+EXPLAIN_TICKED = r"^summarize with ai \(\d+\)"
 STOP = r"^stop\b"
 CONTINUE = r"^continue\b"
 CANCEL = r"^cancel\b"
@@ -209,7 +210,7 @@ def _snap(label: str) -> dict:
 TO_STEP3 = [_settle(400), _click(NEXT), _wait_current("AI model")]
 TO_STEP4 = TO_STEP3 + [_click(SKIP_AI), _wait_current("Scan")]
 TO_STEP5 = TO_STEP4 + [{"do": "user_click", "id": "scan"}, _wait_current("Insight"), _settle(500)]
-# From step 5: Explain the ticked principals, then Send, then the run ends.
+# From step 5: Summarize with AI (N), then Send, then the run ends.
 RUN_3 = [
     _click(EXPLAIN_TICKED),
     {"do": "wait_for", "visible": "confirm", "timeout": 5000, "label": "confirm panel"},
@@ -471,7 +472,7 @@ def test_w7_first_three_are_ticked_and_the_count_follows_the_ticks(tmp_path) -> 
         assert name in rows[i]["text"], f"W7: row {i} is not {name} (ARRI order): {rows[i]['text']!r}"
     for label, count in (("start", 3), ("two", 2), ("again", 3)):
         b = _button(out["snaps"][label], EXPLAIN_TICKED)
-        assert b, f"W8: no 'Explain the ticked principals (N)' button ({label})"
+        assert b, f"W8: no 'Summarize with AI (N)' button ({label})"
         assert f"({count})" in b["text"], f"W8: the button text is {b['text']!r}, expected the count ({count})"
     assert [r["checked"] for r in out["snaps"]["again"]["rows"][:5]] == [False, True, True, False, True]
     assert not out["snaps"]["two"]["visible"]["detail"], "W7: a click on a tick box opened the detail"
@@ -563,8 +564,8 @@ def test_w9_one_principal_at_a_time_with_progress(tmp_path) -> None:
     assert not bad, f"W9: an explain() call did not wait for the job before it: {bad}"
     writes = " | ".join(out["writes"])
     for k, name in enumerate(FAKE_NAMES[:3], 1):
-        assert re.search(rf"Explaining {k} of 3: {re.escape(name)}\b", writes), (
-            f"W9: the page did not show 'Explaining {k} of 3: {name}'"
+        assert re.search(rf"Summarizing {k} of 3: {re.escape(name)}\b", writes), (
+            f"W9: the page did not show 'Summarizing {k} of 3: {name}'"
         )
 
 

@@ -605,7 +605,7 @@
   var changeMode = params.get("change");
   var progressMode = params.get("progress");
   var failText = {
-    settings_changed: "The AI model settings changed. Click Explain again.",
+    settings_changed: "The AI model settings changed. Click Summarize with AI again.",
     server_endpoint_changed: "Fake model server: the endpoint changed upstream (HTTP 502).",
     server_settings_changed: "Fake model server: the settings changed on the server side."
   }[params.get("fail")] || null;
@@ -957,7 +957,7 @@
     },
 
     // ---------------------------------------------------------------
-    // CR-13: Explain and the AI model settings (Z3a to Z3g)
+    // CR-13: the AI summary and the AI model settings (Z3a to Z3g)
     // ---------------------------------------------------------------
 
     model_settings: function () {
@@ -1063,7 +1063,7 @@
       if (failEndpointChanged && explainCalls === 2) {
         // The error of lead ruling E15. Nothing starts.
         return error(
-          "The AI model endpoint changed after the confirm step. Click Explain again to see where the data goes. ARRI sent nothing."
+          "The AI model endpoint changed after the confirm step. Click Summarize with AI again to see where the data goes. ARRI sent nothing."
         );
       }
       if (failCallText && explainCalls === 2) {
@@ -1074,7 +1074,7 @@
         confirmed[settings.base_url] = true;
       }
       var failThis = failExplain || ((failExplainOne || failText) && explainCalls === 2);
-      job = { state: "explaining", fraction: 0, message: "Explaining " + found.display_name, error: null };
+      job = { state: "explaining", fraction: 0, message: "Waiting for the model (" + settings.model + ") to summarize " + found.display_name + ".", error: null };
       // A job of some steps (CR-16, W9).
       runSteps([[0.3, "Sending the data"], [0.6, "Waiting for the model"], [0.9, "Saving the result"]], function () {
         if (failThis) {
@@ -1087,7 +1087,7 @@
           return;
         }
         explained[found.principal_id] = fakeAi(found);
-        job = { state: "done", fraction: 1, message: "Explain complete.", error: null };
+        job = { state: "done", fraction: 1, message: "AI summary complete.", error: null };
         changeSettings();
       });
       return later({ ok: true });

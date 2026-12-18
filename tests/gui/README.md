@@ -45,7 +45,7 @@ Add them to the page URL, for example `index.html?mode=signin&fail=scan`.
 | `fail=scan` | The scan ends in the error state. |
 | `fail=signin` | The sign-in ends in the error state (with `mode=signin`). |
 | `cancel=export` | Export PDF gives `{ok: false, error: "cancelled"}`. |
-| `model=none` | No AI endpoint and no model at the start. Explain gives the error that points to the AI model settings. |
+| `model=none` | No AI endpoint and no model at the start. The AI summary gives the error that points to the AI model settings. |
 | `model=remote` | A remote AI endpoint at the start (the confirm step shows "remote" and a cost). |
 | `key=env` | The API key comes from the environment: `key_source` is `"environment"` and `overridden_by` names `LLM_API_KEY`. |
 | `fail=explain` | The explain job ends in the error state. |
@@ -161,5 +161,5 @@ No value of the seven CR-13 methods and of the two CR-14 methods holds the
 API key (Z2e, K10c). `key_endpoint` is an origin (`scheme://host[:port]`),
 never the key. `endpoint` is
 the `describe_endpoint()` line: `<model> via <url> (local address|remote)`.
-`needs_confirm` is true for the first Explain to an endpoint (base_url) in the
+`needs_confirm` is true for the first AI summary to an endpoint (base_url) in the
 life of one `GuiApi` object.

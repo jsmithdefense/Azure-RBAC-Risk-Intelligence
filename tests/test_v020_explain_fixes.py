@@ -152,8 +152,8 @@ def test_e15_endpoint_change_after_the_plan_refuses_the_confirm(ex, how) -> None
     _set_endpoint(ex, api, how, OTHER_LOCAL_URL)
     refused = api.explain(DEMO_OWNER, True)
     _assert_error(refused, "explain(id, True) after the endpoint changed")
-    assert re.search(r"(?i)\bexplain\b", refused["error"]), (
-        f"the error does not tell the user to click Explain again: {refused['error']!r}"
+    assert re.search(r"\bClick Summarize with AI again\b", refused["error"]), (
+        f"the error does not tell the user to click Summarize with AI again: {refused['error']!r}"
     )
     time.sleep(0.2)
     assert _progress(api)["state"] == "done", "a refused explain() started a job"

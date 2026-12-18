@@ -4,6 +4,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from .models import UNKNOWN_ROLE, RoleAssignmentRecord
+from .role_taxonomy_generator import _value
 from .scope_utils import classify_scope
 
 def enumerate_subscriptions(credential: Any) -> List[Dict[str, str]]:
@@ -78,9 +79,25 @@ def get_subscription_id() -> str:
 CONDITIONS_API_VERSION = "2022-05-01-preview"
 
 
+# The four action lists of a permission block, as (export key, SDK key).
+_ACTION_LISTS = (
+    ("actions", "actions"),
+    ("notActions", "not_actions"),
+    ("dataActions", "data_actions"),
+    ("notDataActions", "not_data_actions"),
+)
+
+
 def _is_complete(definition: Any) -> bool:
-    """Tell if a role definition has the data that ARRI needs (CR-20 N30)."""
-    return all(getattr(definition, name, None) for name in ("id", "role_name", "permissions"))
+    """
+    Tell if a role definition has the data that ARRI needs (CR-20 N30).
+
+    A permission block with None for all four lists has no data. An empty
+    list is valid data (N38).
+    """
+    if not all(getattr(definition, name, None) for name in ("id", "role_name", "permissions")):
+        return False
+    return all(any(_value(block, *keys) is not None for keys in _ACTION_LISTS) for block in definition.permissions)
 
 
 def read_role_definitions(
@@ -91,23 +108,28 @@ def read_role_definitions(
     absent: Callable[[List[Any]], Set[str]],
 ) -> Tuple[List[Any], bool]:
     """
-    Read the role definitions of one subscription (CR-20 N3, N30, N36).
+    Read the role definitions of one subscription (CR-20 N3, N30, N36, N37).
 
     Give (definitions, conditions_read). The definitions come from the
-    preview API version. If that read fails, they all come from authz, the
+    preview API version. If that read fails, they come from authz, the
     client with the default API version, and conditions_read is False. A
     failure of the default read goes to the caller.
 
     absent(definitions) gives the roles that the caller needs and that the
     definitions do not have. An incomplete preview reply is a failed read: a
     definition without its data, or a necessary role that only the default
-    reply has. A role that is absent from both replies is not a failure.
+    reply has. ARRI then adds each complete preview definition that the
+    default reply does not have: a role must not become unknown, and rank too
+    low, because of the fallback. A role that is absent from both replies is
+    not a failure.
     """
     scope = f"/subscriptions/{subscription_id}"
     definitions: List[Any] = []
+    complete: List[Any] = []
     try:
         preview = client_factory(credential, subscription_id, api_version=CONDITIONS_API_VERSION)
         definitions = list(preview.role_definitions.list(scope))
+        complete = [d for d in definitions if _is_complete(d)]
     except Exception:  # noqa: BLE001
         # Each exception counts, on purpose. Microsoft can change or remove a
         # preview version at any time, and the form of that failure is not
@@ -120,14 +142,15 @@ def read_role_definitions(
     # Azure always has the built-in roles. Thus an empty reply is a failed
     # read. If ARRI used it, each role would be unknown and rank too low.
     missing: Set[str] = set()
-    if definitions and all(_is_complete(d) for d in definitions):
+    if definitions and len(complete) == len(definitions):
         missing = absent(definitions)
         if not missing:
             return definitions, True
     default = list(authz.role_definitions.list(scope))
     if missing and missing <= absent(default):
         return definitions, True
-    return default, False
+    known = {definition_guid(d.id) for d in default}
+    return default + [d for d in complete if definition_guid(d.id) not in known], False
 
 
 def build_role_definition_lookup(

@@ -127,6 +127,12 @@
       "name": "demo-auditor",
       "type": "User",
       "note": "Reader at the demo management group above both subscriptions."
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000020",
+      "name": "demo-vault-admin",
+      "type": "User",
+      "note": "Key Vault Data Access Administrator on one resource group. A condition inside the role limits the roles that it can assign."
     }
   ],
   "role_assignments": [
@@ -313,6 +319,14 @@
       "role": "Reader",
       "role_definition_id": "/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7",
       "scope": "/providers/Microsoft.Management/managementGroups/demo-mg"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000058",
+      "principal_id": "00000000-0000-0000-0000-000000000020",
+      "principal": "demo-vault-admin",
+      "role": "Key Vault Data Access Administrator",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/8b54135c-b56d-4d72-a534-26097cfdc8d8",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app"
     }
   ]
 }

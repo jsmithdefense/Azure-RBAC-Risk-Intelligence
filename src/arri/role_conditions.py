@@ -66,8 +66,9 @@ _ATTRIBUTES = {
 }
 
 # The tokens. Each class holds ASCII characters only (re.ASCII keeps the match
-# without case in ASCII too). A character that fits no token stops the parser. A text value holds no bracket, no quote and no
-# backslash. Thus it cannot hide a test or the end of the text.
+# without case in ASCII too). A character that fits no token stops the
+# parser. A text value holds no bracket, no quote and no backslash. Thus it
+# cannot hide a test or the end of the text.
 _TOKEN = re.compile(
     r"""
     (?P<space>[ \t\r\n]+)
@@ -78,7 +79,8 @@ _TOKEN = re.compile(
     """,
     re.VERBOSE | re.ASCII,
 )
-_GUID = re.compile(r"([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})")
+# A GUID has all its hyphens or none.
+_GUID = re.compile(r"([0-9a-f]{8})(-?)([0-9a-f]{4})\2([0-9a-f]{4})\2([0-9a-f]{4})\2([0-9a-f]{12})")
 
 
 class _Refused(Exception):
@@ -187,7 +189,7 @@ class _Parser:
         match = _GUID.fullmatch(self._take("word"))
         if match is None:
             raise _Refused()
-        return "-".join(match.groups())
+        return "-".join(match.group(1, 3, 4, 5, 6))
 
 
 def _open(node: tuple) -> tuple:

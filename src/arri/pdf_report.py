@@ -96,8 +96,13 @@ def _split_ai_sections(summary_text: str) -> tuple[list[str], list[str]]:
 _HEADER_BG = colors.HexColor("#E8EEF8")
 
 
-def _table(rows: list, widths: list[float], repeat: bool = True) -> Table:
-    table = Table(rows, colWidths=[w * inch for w in widths], repeatRows=1 if repeat else 0)
+def _table(rows: list, widths: list[float], repeat: bool = True, split_rows: bool = False) -> Table:
+    table = Table(
+        rows,
+        colWidths=[w * inch for w in widths],
+        repeatRows=1 if repeat else 0,
+        splitInRow=1 if split_rows else 0,
+    )
     table.setStyle(
         TableStyle(
             [
@@ -147,6 +152,16 @@ def _scope_text(item: dict) -> str:
         else:
             name = extract_scope_display_name(scope, scope_type)
     return f"{name} ({_text(scope_type)})"
+
+
+def _tier_cell(assignment: dict, cell: ParagraphStyle) -> list:
+    """The tier cell of one assignment: the label, then the text of its condition (CR-20 N14)."""
+    tier = assignment.get("access_tier")
+    out = [_p(TIER_LABELS.get(tier, str(tier or "")), cell)]
+    condition = assignment.get("condition")
+    if isinstance(condition, dict) and condition.get("text"):
+        out.append(_p(condition["text"], cell))
+    return out
 
 
 def _orphan_scope_cell(orphan: dict, cell: ParagraphStyle, mono: ParagraphStyle) -> Any:
@@ -286,6 +301,8 @@ def generate_pdf_report(report_path: str) -> str:
     # The ranking basis comes from the report file (CR-17 A9).
     ranking = metadata.get("ranking") if isinstance(metadata.get("ranking"), dict) else {}
     story.append(_p(str(ranking.get("basis_text") or RANKING_BASIS_TEXT), note_style))
+    if metadata.get("condition_note"):
+        story.append(_p(metadata["condition_note"], note_style))
     story.append(_p(EQUAL_RANK_TEXT, note_style))
     story.append(Spacer(1, 0.16 * inch))
 
@@ -369,13 +386,15 @@ def generate_pdf_report(report_path: str) -> str:
                 [
                     _p(a.get("role", ""), tbl_cell),
                     _p(classification, tbl_cell),
-                    _p(TIER_LABELS.get(a.get("access_tier"), str(a.get("access_tier", ""))), tbl_cell),
+                    _tier_cell(a, tbl_cell),
                     _p(a.get("triggering_action") or "N/A", tbl_cell),
                     Paragraph(f"<font name='Courier'>{escape(_scope_text(a))}</font>", tbl_cell_mono),
                     _p(sub_nm, tbl_cell),
                 ]
             )
-        story.append(_table(assign_rows, [1.15, 1.25, 0.8, 1.1, 1.6, 1.1]))
+        # A condition can list many roles (CR-20 N14). Without split_rows, a
+        # row that is higher than one page stops the export.
+        story.append(_table(assign_rows, [1.05, 1.25, 1.25, 1.0, 1.45, 1.0], split_rows=True))
         story.append(Spacer(1, 0.12 * inch))
 
     # The deleted principals are part of Section 4 (CR-17 O3). Section 5

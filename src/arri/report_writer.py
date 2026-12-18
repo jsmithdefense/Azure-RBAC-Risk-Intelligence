@@ -40,6 +40,8 @@ def report_assignment(a: Any, tenant_id: Optional[str] = None) -> dict[str, Any]
         "role": record.role_name,
         "classification": a.bucket,
         "access_tier": a.access_tier,
+        # None, or the result of the check (CR-20 N12). Never the raw text.
+        "condition": a.condition,
         "triggering_action": a.triggering_action or "N/A",
         "basis": a.basis,
         "source": a.source,
@@ -127,6 +129,8 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
         "principals_found": len(scan.principals),
         "unresolved_principal_count": scan.unresolved_count,
         "ranking": ranking_metadata(),
+        # The notice of CR-20 N5, or None.
+        "condition_note": scan.condition_note,
         # The tenant of the sign-in, or None (demo mode, or not known). The
         # CLI, the PDF, the GUI and the model payloads show "<tenant-id>" in
         # place of it (CR-17 J33). Only the report file keeps it.
@@ -140,6 +144,9 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
             {
                 "role": role_name,
                 "bucket": scan.taxonomies.get(role_name, "custom_or_unknown"),
+                # From the role definition alone (CR-20 N13).
+                "access_tier": scan.role_access[role_name][0],
+                "condition": scan.role_access[role_name][1],
                 "triggering_action": scan.actions.get(role_name, "") or "N/A",
                 "subscriptions": role_subscriptions.get(role_name, []),
             }

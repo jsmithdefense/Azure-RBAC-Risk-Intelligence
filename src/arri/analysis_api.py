@@ -44,14 +44,16 @@ from .main import (
     resolve_principal,
     run_scan,
 )
-from .rbac_collector import enumerate_subscriptions
+from .rbac_collector import enumerate_subscriptions, read_role_definitions
 from .report_writer import report_assignment, write_report
+from .role_conditions import RoleConditions
 from .risk_model import (
     CAPABILITY_BUCKETS,
+    CONDITIONS_NOT_READ_TEXT,
     DEFAULT_BUCKET,
     ClassifiedAssignment,
     PrincipalAccess,
-    access_tier,
+    checked_tier,
     orphan_note,
 )
 from .role_taxonomy_generator import permission_lists, resolve_role_classification
@@ -206,6 +208,7 @@ def _assignment_to_dict(sa: ClassifiedAssignment, tenant_id: Optional[str] = Non
         "role_name": record.role_name,
         "classification": sa.bucket,
         "access_tier": sa.access_tier,
+        "condition": sa.condition,
         "triggering_action": sa.triggering_action or None,
         "basis": sa.basis,
         "source": sa.source,
@@ -308,13 +311,17 @@ def run_analysis(
             "unique_roles_assigned": len(scan.taxonomies),
             "principals_found": len(scan.principals),
             "ai_enrichment": False,
+            # The notice of CR-20 N5, or None.
+            "condition_note": scan.condition_note,
         },
         "subscriptions": [dict(s) for s in scan.subscriptions],
         "role_classifications": [
             {
                 "role_name": role,
                 "classification": bucket,
-                "access_tier": access_tier(bucket),
+                # From the role definition alone (CR-20 N13).
+                "access_tier": scan.role_access[role][0],
+                "condition": scan.role_access[role][1],
                 "triggering_action": scan.actions.get(role) or None,
                 "basis": scan.classifications.get(role, {}).get("basis"),
                 "source": scan.classifications.get(role, {}).get("source"),
@@ -408,12 +415,13 @@ def explain_role(
     )
     target_sub = selected[0]
 
-    authz = _client_factory()(credential, target_sub["id"])
-    scope = f"/subscriptions/{target_sub['id']}"
+    factory = _client_factory()
+    authz = factory(credential, target_sub["id"])
+    definitions, conditions_read = read_role_definitions(factory, credential, target_sub["id"], authz)
 
     match = None
     available: list[str] = []
-    for rd in authz.role_definitions.list(scope):
+    for rd in definitions:
         current = (getattr(rd, "role_name", None) or "").strip()
         if not current:
             continue
@@ -439,10 +447,15 @@ def explain_role(
     # bucket comes from the permissions.
     resolved = resolve_role_classification(match, match.role_name, cfg.role_taxonomy)
     classification = resolved["bucket"]
+    check = RoleConditions(definitions).check(match.id)
 
     return {
         "role_name": match.role_name,
         "classification": classification,
+        # From the role definition alone (CR-20 N13).
+        "access_tier": checked_tier(classification, check),
+        "condition": check.info,
+        "condition_note": None if conditions_read else CONDITIONS_NOT_READ_TEXT,
         "classification_source": resolved["classification_source"],
         "basis": resolved["basis"],
         "source": resolved["source"],

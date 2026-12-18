@@ -211,6 +211,7 @@ Rules:
 - Give no recommendations, no remediation, no steps and no commands. Describe what is possible, not what to change.
 - Do not add recommended_actions, remediation_actions or action_type keys.
 - Make no claim about business impact. You have no business data.
+- If an assignment has a condition with the status "limited", the principal can assign only the roles in assignable_roles. Do not say that it can assign any other role. If the status is "not_evaluated", say that a condition exists and that its effect is not known.
 - Copy role names, scope paths, subscription names and the principal name EXACTLY from the input. Never invent or abbreviate an identifier.
 - Return only the JSON object. No prose, no markdown fence, no commentary."""
 
@@ -329,6 +330,8 @@ def build_principal_payload(
                 "role_name": a["role"],
                 "classification_bucket": a["classification"],
                 "access_tier": a.get("access_tier"),
+                # CR-20 N12. A report without this key gives None.
+                "condition": a.get("condition"),
                 "triggering_action": a.get("triggering_action") or "N/A",
                 "basis": a.get("basis"),
                 "source": a.get("source"),

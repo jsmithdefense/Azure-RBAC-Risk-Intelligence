@@ -127,8 +127,9 @@ mcp = FastMCP(
         "Azure RBAC access analysis. Enumerates role assignments, classifies "
         "roles by what their permissions actually allow, and ranks principals "
         "by their access. The rank keys are the tier (change access, then "
-        "full control, then other), the breadth (the widest scope of that "
-        "tier) and the spread (the number of scopes at that tier and breadth). "
+        "full control, then change access that a condition limits, then "
+        "other), the breadth (the widest scope of that tier) and the spread "
+        "(the number of scopes at that tier and breadth). "
         "Equal keys give an equal rank. It also lists the assignments of "
         "deleted principals (Identity not found). "
         "Use azure_rbac_most_access for 'who has the most access', azure_rbac_analyze "
@@ -149,8 +150,8 @@ mcp = FastMCP(
     name="capability_taxonomy",
     description=(
         "The complete set of role capability classifications this server can "
-        "return, each with its meaning and its access tier. Also the two "
-        "named tiers (change_access, full_control) and their Microsoft source. "
+        "return, each with its meaning and its access tier. Also the list of "
+        "the tiers, and the Microsoft source of change_access and full_control. "
         "Use this to interpret any 'classification' or 'access_tier' field."
     ),
     mime_type="application/json",
@@ -163,7 +164,8 @@ def capability_taxonomy() -> dict[str, Any]:
             for bucket, description in CAPABILITY_BUCKETS.items()
         ],
         # The tiers, the most access first (CR-17 A1). Each bucket that is
-        # not named here is tier "other".
+        # not named here is tier "other". The limited tier has no bucket,
+        # because it comes from a condition (CR-20 N14).
         "tiers": [
             {"name": tier, "label": TIER_LABELS[tier], "bucket": TIER_BUCKETS.get(tier)}
             for tier in TIER_ORDER
@@ -272,13 +274,16 @@ async def azure_rbac_analyze(
     description=(
         "Return the principals with the most access across all accessible "
         "subscriptions, in rank order. The rank keys are the tier (change "
-        "access, then full control, then other), then the breadth (the widest "
+        "access, then full control, then change access that a condition "
+        "limits, then other), then the breadth (the widest "
         "scope of that tier: root, management group, subscription, resource "
         "group, resource), then the spread (the number of scopes at that tier "
-        "and breadth). Microsoft defines the two tiers and the scope "
-        "hierarchy. Tier before scope is ARRI's choice. ARRI does not expand "
-        "groups (it does not count group members), and it does not read PIM "
-        "eligible assignments, deny assignments or conditions. Use this to "
+        "and breadth). Microsoft defines the tiers change access and full "
+        "control, and the scope hierarchy. The limited tier and tier before "
+        "scope are ARRI's choice. ARRI ranks by a condition only when the "
+        "condition is a list of the roles that the holder can assign. ARRI "
+        "does not expand groups (it does not count group members), and it "
+        "does not read PIM eligible assignments or deny assignments. Use this to "
         "answer 'who has too much access'. Each "
         "returned assignment carries a classification. Read-only. "
         + _VOCABULARY_NOTE
@@ -308,7 +313,11 @@ async def azure_rbac_most_access(
         progress=_progress_reporter(ctx),
     )
 
-    out: dict[str, Any] = {"principals": result["principals"]}
+    out: dict[str, Any] = {
+        "principals": result["principals"],
+        # The notice of CR-20 N5, or None.
+        "condition_note": result["summary"]["condition_note"],
+    }
     # Outside demo mode, tell the client which account the analysis used.
     if "signed_in_as" in result["summary"]:
         out["signed_in_as"] = result["summary"]["signed_in_as"]

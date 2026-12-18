@@ -4,7 +4,8 @@ of the principals (v0.3.0, CR-17).
 
 ARRI ranks principals by their access. It does not compute a score. The rank
 keys are, in this order (CR-17 A3):
-1. the tier: change_access, then full_control, then other;
+1. the tier: change_access, then full_control, then limited_change_access,
+   then other;
 2. the breadth: the widest scope of the assignments of that tier;
 3. the spread: the number of distinct scopes at that tier and breadth.
 The display name and the principal ID give a fixed order inside one rank.
@@ -19,7 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional
 
 from .config_loader import RiskConfig
-from .models import RoleAssignmentRecord
+from .models import ConditionCheck, RoleAssignmentRecord
 from .scope_utils import (
     extract_scope_display_name,
     holds_tenant_id,
@@ -39,7 +40,7 @@ CAPABILITY_BUCKETS: dict[str, str] = {
     "privilege_escalation": (
         "Can modify access control. A principal with this role can grant itself "
         "or others additional permissions, which makes it the highest-impact "
-        "class of assignment."
+        "class of assignment. A condition can limit this; see the access tier."
     ),
     "resource_control_broad": (
         "Can create, modify, or delete resources of all types: the role keeps "
@@ -81,19 +82,25 @@ CAPABILITY_BUCKETS: dict[str, str] = {
 DEFAULT_BUCKET = "custom_or_unknown"
 
 # ---------------------------------------------------------------------------
-# The access tiers (CR-17 A1)
+# The access tiers (CR-17 A1, CR-20 N6)
 # ---------------------------------------------------------------------------
 
 TIER_CHANGE_ACCESS = "change_access"
 TIER_FULL_CONTROL = "full_control"
+TIER_LIMITED = "limited_change_access"
 TIER_OTHER = "other"
 
-# The tiers, the most access first. Microsoft defines both named tiers as
-# privileged administrator roles (L1). change_access is first: a role that
-# can assign roles can assign itself or others the Owner role.
-TIER_ORDER: tuple[str, ...] = (TIER_CHANGE_ACCESS, TIER_FULL_CONTROL, TIER_OTHER)
+# The tiers, the most access first. Microsoft defines change_access and
+# full_control as privileged administrator roles (L1). change_access is
+# first: a holder can get more access than the role shows, and no condition
+# that ARRI can check limits that. limited_change_access is ARRI's choice: a
+# condition permits only a list of roles, and no role in the list is in the
+# first two tiers.
+TIER_ORDER: tuple[str, ...] = (TIER_CHANGE_ACCESS, TIER_FULL_CONTROL, TIER_LIMITED, TIER_OTHER)
 
-# The bucket of each named tier. Each other bucket is tier "other".
+# The bucket of each tier that Microsoft defines. limited_change_access has no
+# bucket: it comes from a condition, not from the actions of the role. Each
+# other bucket is tier "other".
 TIER_BUCKETS: dict[str, str] = {
     TIER_CHANGE_ACCESS: "privilege_escalation",
     TIER_FULL_CONTROL: "resource_control_broad",
@@ -104,6 +111,7 @@ _TIER_OF_BUCKET = {bucket: tier for tier, bucket in TIER_BUCKETS.items()}
 TIER_LABELS: dict[str, str] = {
     TIER_CHANGE_ACCESS: "change access",
     TIER_FULL_CONTROL: "full control",
+    TIER_LIMITED: "change access, limited by a condition",
     TIER_OTHER: "other",
 }
 
@@ -119,7 +127,7 @@ SCOPE_LABELS: dict[str, str] = {
     "resource": "resource",
 }
 
-# The source of the two named tiers (CR-17 R1).
+# The source of the tiers change access and full control (CR-17 R1).
 TIER_SOURCE = (
     "https://learn.microsoft.com/azure/role-based-access-control/"
     "role-definitions#privileged-administrator-role-definition"
@@ -133,8 +141,9 @@ ORDERING_SOURCES: tuple[dict[str, str], ...] = (
             "Microsoft defines a privileged administrator role: a role with '*', "
             "'*/write' or '*/delete', or with a write or delete action on role "
             "assignments, role definitions or deny assignments. ARRI puts these "
-            "roles in the two tiers change access and full control, above the "
-            "other roles."
+            "roles in the tiers change access and full control, above the other "
+            "roles. A condition can limit the roles that a holder can assign. "
+            "Then ARRI uses the limited tier, which is ARRI's choice."
         ),
         "url": TIER_SOURCE,
     },
@@ -169,12 +178,23 @@ ORDERING_SOURCES: tuple[dict[str, str], ...] = (
 # GUI show it.
 RANKING_BASIS_TEXT = (
     "Ranking: principals that can change access come first, then principals "
-    "with full control, then the rest. Inside each tier, a wider scope ranks "
-    "higher, then more scopes of that width. Microsoft defines both tiers "
-    "(privileged administrator roles) and the scope hierarchy; putting the "
-    "tier before the scope is ARRI's choice. ARRI reads Azure RBAC role "
-    "assignments as assigned: it does not expand group members, and it does "
-    "not read PIM eligible assignments, deny assignments or conditions."
+    "with full control, then principals that can change access only within a "
+    "condition, then the rest. Inside each tier, a wider scope ranks higher, "
+    "then more scopes of that width. Microsoft defines the first two tiers "
+    "(privileged administrator roles) and the scope hierarchy; the limited "
+    "tier and putting the tier before the scope are ARRI's choice. ARRI reads "
+    "Azure RBAC role assignments as assigned: it does not expand group "
+    "members, and it does not read PIM eligible assignments or deny "
+    "assignments. It ranks by a condition only when the condition is a list "
+    "of the roles that the holder can assign. Each other condition gets a "
+    "label and does not change the rank."
+)
+
+# The notice when the read of the conditions in the role definitions failed
+# (CR-20 N5). Each output of the scan shows it one time.
+CONDITIONS_NOT_READ_TEXT = (
+    "ARRI could not read the conditions inside role definitions, so a role "
+    "that a condition limits can rank too high."
 )
 
 # The sentence about equal ranks (CR-17 A4).
@@ -202,6 +222,19 @@ def ranking_metadata() -> dict[str, Any]:
 def access_tier(bucket: str) -> str:
     """Give the access tier of one classification bucket (CR-17 A1)."""
     return _TIER_OF_BUCKET.get(bucket, TIER_OTHER)
+
+
+def checked_tier(bucket: str, check: Optional[ConditionCheck]) -> str:
+    """
+    Give the access tier of a bucket after the check of the conditions.
+
+    This is the only place where a condition changes a tier. It changes only
+    the tier change_access (CR-20 N10).
+    """
+    tier = access_tier(bucket)
+    if tier == TIER_CHANGE_ACCESS and check is not None and check.limited_tier:
+        return check.limited_tier
+    return tier
 
 
 def _tier_index(tier: str) -> int:
@@ -241,7 +274,12 @@ class ClassifiedAssignment:
 
     @property
     def access_tier(self) -> str:
-        return access_tier(self.bucket)
+        return checked_tier(self.bucket, self.record.check)
+
+    @property
+    def condition(self) -> Optional[dict[str, Any]]:
+        """The value of the key "condition" in the outputs (CR-20 N12)."""
+        return self.record.check.info if self.record.check else None
 
     @property
     def direct_user(self) -> bool:
@@ -257,6 +295,28 @@ def _scope_key(scope: str) -> str:
     return (scope or "").strip().rstrip("/").lower()
 
 
+def higher_access(
+    first: tuple[str, Optional[dict[str, Any]]], second: tuple[str, Optional[dict[str, Any]]]
+) -> tuple[str, Optional[dict[str, Any]]]:
+    """
+    Give the (tier, condition) pair with the higher tier (CR-20 N13, N24).
+
+    With equal tiers, a pair with a condition wins over a pair without one.
+    Else the first pair wins.
+    """
+    return min(first, second, key=lambda pair: (_tier_index(pair[0]), pair[1] is None))
+
+
+def _higher_check(first: Optional[ConditionCheck], second: Optional[ConditionCheck]) -> Optional[ConditionCheck]:
+    """Give the check that leaves the higher tier (CR-20 N22). No limit is the highest."""
+
+    def key(check: Optional[ConditionCheck]) -> tuple[int, bool]:
+        tier = check.limited_tier if check else None
+        return _tier_index(tier or TIER_CHANGE_ACCESS), check is None or check.info is None
+
+    return min(first, second, key=key)
+
+
 def dedupe_records(records: Iterable[RoleAssignmentRecord]) -> list[RoleAssignmentRecord]:
     """
     Keep each role assignment once (CR-17 S4).
@@ -266,6 +326,9 @@ def dedupe_records(records: Iterable[RoleAssignmentRecord]) -> list[RoleAssignme
     function keeps the first record of each ID, and sets
     found_in_subscriptions to the sorted IDs of all subscriptions that gave
     it (lead ruling J2). A record without an ID stays as it is.
+
+    The checks of the conditions can differ between the subscriptions. Then
+    the check with the higher tier wins (CR-20 N22).
     """
     out: list[RoleAssignmentRecord] = []
     index: dict[str, int] = {}
@@ -274,7 +337,9 @@ def dedupe_records(records: Iterable[RoleAssignmentRecord]) -> list[RoleAssignme
         key = (record.assignment_id or "").strip().lower()
         subs = set(record.found_in_subscriptions or ((record.subscription_id,) if record.subscription_id else ()))
         if key and key in index:
-            found[index[key]] |= subs
+            at = index[key]
+            found[at] |= subs
+            out[at] = replace(out[at], check=_higher_check(out[at].check, record.check))
             continue
         if key:
             index[key] = len(out)
@@ -422,6 +487,9 @@ def access_summary(principal: PrincipalAccess, member_count: Optional[int] = Non
     text = f"{first.record.role_name} at {label} scope"
     if principal.spread > 1:
         text += f" on {principal.spread} scopes"
+    if principal.access_tier == TIER_LIMITED:
+        # CR-20 N15.
+        text += ", limited by a condition"
     if principal.principal_type == "Group" and isinstance(member_count, int) and not isinstance(member_count, bool):
         text += f"; group, {member_count} direct members"
     return text

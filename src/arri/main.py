@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, NoReturn, Optional
 
 from azure.core.exceptions import ClientAuthenticationError
@@ -20,12 +20,14 @@ from .ai_enrichment import model_setup_note, run_ai_enrichment
 from .config_loader import load_risk_config, print_weights_notice
 from .pdf_report import generate_pdf_report
 from .rbac_collector import (
-    build_role_definition_lookup,
     collect_role_assignments,
     enumerate_subscriptions,
+    read_role_definitions,
+    role_names_by_id,
     select_subscriptions_interactive,
 )
 from .risk_model import (
+    CONDITIONS_NOT_READ_TEXT,
     DEFAULT_BUCKET,
     DIRECT_USER_NOTE,
     DIRECT_USER_SOURCE,
@@ -47,8 +49,10 @@ from .risk_model import (
     UNRESOLVED,
     access_summary,
     access_tier,
+    checked_tier,
     classify_records,
     dedupe_records,
+    higher_access,
     member_count_text,
     order_by_name,
     display_orphan,
@@ -61,10 +65,11 @@ from .risk_model import (
 )
 from .scope_utils import extract_scope_display_name, guid_group_names, mask_tenant
 from .report_writer import write_report
+from .role_conditions import RoleConditions
 from .role_taxonomy_generator import resolve_role_classification
 
 
-def build_runtime_taxonomy(records, authz, subscription_id, analyst_taxonomy):
+def build_runtime_taxonomy(records, definitions, analyst_taxonomy):
     """
     Build runtime classification data only for assigned roles.
 
@@ -82,13 +87,7 @@ def build_runtime_taxonomy(records, authz, subscription_id, analyst_taxonomy):
             resolve_role_classification dict (bucket, trigger, basis,
             source, classification_source)
     """
-    scope = f"/subscriptions/{subscription_id}"
-
-    role_defs = {
-        rd.role_name: rd
-        for rd in authz.role_definitions.list(scope)
-        if getattr(rd, "role_name", None)
-    }
+    role_defs = {rd.role_name: rd for rd in definitions if getattr(rd, "role_name", None)}
 
     assigned_roles = {r.role_name for r in records}
     taxonomy = {}
@@ -378,13 +377,16 @@ def print_subscription_table(subscriptions: list[dict[str, Any]]) -> None:
 def print_assigned_role_classifications(
     runtime_taxonomy: dict[str, str],
     runtime_actions: dict[str, str],
+    role_access: Optional[dict[str, tuple]] = None,
 ) -> None:
     """
     Print each assigned role and the reason for its classification.
 
-    The roles of the tier change_access come first, then full_control, then
-    the other roles (CR-17 A1). Inside one tier, the order is by role name.
+    The order is the order of the tiers, then the role name (CR-17 A1).
+    role_access gives the tier of each role from its definition (CR-20 N13).
     """
+    role_access = role_access or {}
+
     print("Assigned roles:")
     print()
     print(f"{'Role':<45} {'Classification':<28} {'Reason'}")
@@ -392,7 +394,10 @@ def print_assigned_role_classifications(
 
     rows = sorted(
         runtime_taxonomy.items(),
-        key=lambda item: (TIER_ORDER.index(access_tier(item[1])), item[0].lower()),
+        key=lambda item: (
+            TIER_ORDER.index(role_access.get(item[0], (access_tier(item[1]),))[0]),
+            item[0].lower(),
+        ),
     )
 
     for role, bucket in rows:
@@ -408,7 +413,7 @@ def analyze_subscription(
     credential: Any,
     cfg,
     client_factory=None,
-) -> tuple[list, dict, dict, dict]:
+) -> tuple[list, dict, dict, dict, dict, bool]:
     """
     Analyze one subscription.
 
@@ -416,26 +421,40 @@ def analyze_subscription(
     AuthorizationManagementClient. Demo mode gives the fake demo client.
 
     Returns:
-        (records, taxonomy, actions, classifications). See
-        build_runtime_taxonomy for the last three.
+        (records, taxonomy, actions, classifications, role_access,
+        conditions_read). See build_runtime_taxonomy for the dicts 2 to 4.
+        role_access: role_name -> (tier, condition) from the role definition
+        alone (CR-20 N13). conditions_read is False when the read of the
+        conditions in the role definitions failed (CR-20 N5).
     """
     print(f"\nAnalyzing subscription: {subscription_name} ({subscription_id})")
     
     factory = client_factory or AuthorizationManagementClient
     authz = factory(credential, subscription_id)
-    role_lookup = build_role_definition_lookup(authz, subscription_id)
-    records = collect_role_assignments(authz, subscription_id, role_lookup)
-    
+    definitions, conditions_read = read_role_definitions(factory, credential, subscription_id, authz)
+    records = collect_role_assignments(authz, subscription_id, role_names_by_id(definitions))
+
     runtime_taxonomy, runtime_actions, runtime_classifications = build_runtime_taxonomy(
         records,
-        authz,
-        subscription_id,
+        definitions,
         cfg.role_taxonomy,
     )
-    
+
+    # Check the conditions here, because a list of roles is valid only with
+    # the role definitions of this subscription (CR-20 N8).
+    conditions = RoleConditions(definitions)
+    role_access: dict = {}
+    for role, rd_id in {(r.role_name, r.role_definition_id) for r in records}:
+        check = conditions.check(rd_id)
+        access = (checked_tier(runtime_taxonomy[role], check), check.info)
+        role_access[role] = higher_access(role_access.get(role, access), access)
+    records = [
+        replace(r, check=conditions.check(r.role_definition_id, r.condition, r.condition_version)) for r in records
+    ]
+
     print(f"  Found {len(records)} role assignments across {len(runtime_taxonomy)} roles")
     
-    return records, runtime_taxonomy, runtime_actions, runtime_classifications
+    return records, runtime_taxonomy, runtime_actions, runtime_classifications, role_access, conditions_read
 
 
 @dataclass
@@ -460,6 +479,10 @@ class ScanResult:
     orphans: list
     unresolved_count: int
     tenant_id: Optional[str] = None
+    # role_name -> (tier, condition) from the role definition (CR-20 N13).
+    role_access: dict = field(default_factory=dict)
+    # CONDITIONS_NOT_READ_TEXT, or None when all reads were good (CR-20 N5).
+    condition_note: Optional[str] = None
 
     def name(self, principal_id: str) -> str:
         return str(self.facts.get(principal_id, {}).get("name") or principal_id)
@@ -550,16 +573,22 @@ def run_scan(
     taxonomies: dict = {}
     actions: dict = {}
     classifications: dict = {}
+    role_access: dict = {}
+    condition_note: Optional[str] = None
     for sub in selected_subs:
         report(f"Analyzing {sub['name']}")
         with wrap():
-            records, taxonomy, acts, classes = analyze_subscription(
+            records, taxonomy, acts, classes, access, conditions_read = analyze_subscription(
                 sub["id"], sub["name"], credential, cfg, client_factory=client_factory
             )
         collected.extend(records)
         taxonomies.update(taxonomy)
         actions.update(acts)
         classifications.update(classes)
+        for role, pair in access.items():
+            role_access[role] = higher_access(role_access.get(role, pair), pair)
+        if not conditions_read:
+            condition_note = CONDITIONS_NOT_READ_TEXT
 
     # An assignment at a management group or at root comes back from the
     # list of each subscription. Keep it once (CR-17 S4).
@@ -614,6 +643,8 @@ def run_scan(
         orphans=orphaned_assignments(principals, resolutions, tenant_id),
         unresolved_count=sum(1 for r in resolutions.values() if r == UNRESOLVED),
         tenant_id=tenant_id,
+        role_access=role_access,
+        condition_note=condition_note,
     )
 
 
@@ -683,6 +714,8 @@ def print_principals(scan: ScanResult, principals: list) -> None:
                     f"Sub = ...{r.subscription_id[-8:]}"
                 )
             )
+            if a.condition:
+                print(scan.mask(f"    {a.condition['text']}"))
         print()
     print(EQUAL_RANK_TEXT)
     print()
@@ -962,7 +995,7 @@ def _run() -> None:
     top_principals = scan.principals[:10]
 
     if not args.quiet:
-        print_assigned_role_classifications(scan.taxonomies, scan.actions)
+        print_assigned_role_classifications(scan.taxonomies, scan.actions, scan.role_access)
         print_principals(scan, top_principals)
 
     print_orphan_section(scan.orphans, scan.unresolved_count, scan.mask_ids())
@@ -971,6 +1004,8 @@ def _run() -> None:
     # This line tells the user how ARRI ranks (CR-17 A9). Print it before
     # the AI step, also with --quiet.
     print(RANKING_BASIS_TEXT)
+    if scan.condition_note:
+        print(scan.condition_note)
     print(f"Report saved to {report_path}")
     names = {(p.principal_id, p.principal_type): scan.name(p.principal_id) for p in top_principals}
     run_ai_enrichment(

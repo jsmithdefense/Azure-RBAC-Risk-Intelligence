@@ -141,7 +141,7 @@ _mspec.loader.exec_module(mt)
 from arri.llm_client import LLMError, resolve_config, without_user_info  # noqa: E402
 
 _ANALYZE = "azure_rbac_analyze"
-_HIGH = "azure_rbac_get_high_risk"
+_HIGH = "azure_rbac_most_access"  # v0.3.0: the renamed tool (CR-17 M1)
 _EXPLAIN = "azure_rbac_explain_role"
 _ENRICH = "azure_rbac_enrich"
 _TOOLS = [(_ANALYZE, {}), (_HIGH, {"limit": 3}), (_EXPLAIN, {"role_name": "Owner"})]

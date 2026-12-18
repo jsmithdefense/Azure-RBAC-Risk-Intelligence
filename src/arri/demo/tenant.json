@@ -5,7 +5,12 @@
     "placeholder of the form 00000000-0000-0000-0000-0000000000NN.",
     "Each role definition ID is the real ID of a built-in role in",
     "data/azure_builtin_roles.json. The demo loader examines each one.",
-    "Do not put a real tenant, subscription or object ID in this file."
+    "Do not put a real tenant, subscription or object ID in this file.",
+    "v0.3.0 (CR-17 D1): a principal can have \"status\": \"not_found\" or \"unresolved\".",
+    "The demo makes no Microsoft Graph call: the status comes from this file.",
+    "A group without member_count has an unknown member count.",
+    "A management group lists the subscriptions below it. An assignment at a",
+    "management group comes back from the list of each of these subscriptions."
   ],
   "subscriptions": [
     {
@@ -17,6 +22,15 @@
       "id": "00000000-0000-0000-0000-000000000002",
       "name": "demo-sub-dev",
       "state": "Enabled"
+    }
+  ],
+  "management_groups": [
+    {
+      "name": "demo-mg",
+      "subscriptions": [
+        "00000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002"
+      ]
     }
   ],
   "principals": [
@@ -61,7 +75,7 @@
       "id": "00000000-0000-0000-0000-000000000017",
       "name": "demo-stacker",
       "type": "User",
-      "note": "No single assignment is Critical. The sum of the assignments is Critical."
+      "note": "Many assignments, but none can change access. Contributor at two resource groups, plus secret and data access."
     },
     {
       "id": "00000000-0000-0000-0000-000000000018",
@@ -79,8 +93,7 @@
       "id": "00000000-0000-0000-0000-00000000001a",
       "name": "demo-network-team",
       "type": "Group",
-      "member_count": 3,
-      "note": "Group with Network Contributor on one resource group."
+      "note": "Group with Network Contributor on one resource group. The member count is not known."
     },
     {
       "id": "00000000-0000-0000-0000-00000000001b",
@@ -94,6 +107,26 @@
       "type": "Group",
       "member_count": 2,
       "note": "Group with Monitoring Reader on both subscriptions."
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000001d",
+      "name": "demo-deleted-user",
+      "type": "User",
+      "status": "not_found",
+      "note": "A deleted user. Its Contributor assignment stays (Identity not found)."
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000001e",
+      "name": "demo-unchecked-app",
+      "type": "ServicePrincipal",
+      "status": "unresolved",
+      "note": "A service principal that the sign-in could not check in Microsoft Graph."
+    },
+    {
+      "id": "00000000-0000-0000-0000-00000000001f",
+      "name": "demo-auditor",
+      "type": "User",
+      "note": "Reader at the demo management group above both subscriptions."
     }
   ],
   "role_assignments": [
@@ -256,6 +289,30 @@
       "role": "Monitoring Reader",
       "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleDefinitions/43d0d8ad-25c7-4714-9337-8ba259a9fe05",
       "scope": "/subscriptions/00000000-0000-0000-0000-000000000002"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000055",
+      "principal_id": "00000000-0000-0000-0000-00000000001d",
+      "principal": "demo-deleted-user",
+      "role": "Contributor",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000056",
+      "principal_id": "00000000-0000-0000-0000-00000000001e",
+      "principal": "demo-unchecked-app",
+      "role": "Reader",
+      "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7",
+      "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.KeyVault/vaults/kv-demo-app"
+    },
+    {
+      "name": "00000000-0000-0000-0000-000000000057",
+      "principal_id": "00000000-0000-0000-0000-00000000001f",
+      "principal": "demo-auditor",
+      "role": "Reader",
+      "role_definition_id": "/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7",
+      "scope": "/providers/Microsoft.Management/managementGroups/demo-mg"
     }
   ]
 }

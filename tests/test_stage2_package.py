@@ -49,7 +49,7 @@ _IMPORT_SRC = re.compile(r"^\s*(import\s+src\b|from\s+src(\.|\s+import\b))", re.
 # These files must be in the package. The paths are relative to src/arri/.
 _REQUIRED_DATA = [
     "config/llm.json",
-    "config/risk_weights.json",
+    # v0.3.0 (CR-17 X1) removes config/risk_weights.json.
     "config/role_taxonomy.json",
     "data/azure_builtin_roles.json",
 ]
@@ -109,7 +109,7 @@ def _req_name(line: str) -> str:
 
 def test_package_is_src_arri() -> None:
     assert (_PKG / "__init__.py").is_file(), "src/arri/__init__.py is missing"
-    for name in ("main.py", "mcp_server.py", "remediation_engine.py"):
+    for name in ("main.py", "mcp_server.py"):
         assert (_PKG / name).is_file(), f"src/arri/{name} is missing"
     left = sorted(p.name for p in (_ROOT / "src").glob("*.py"))
     assert not left, f"modules are still directly under src/: {left}"
@@ -147,7 +147,7 @@ def test_import_arri_from_outside_repo() -> None:
             [
                 sys.executable,
                 "-c",
-                "import arri, arri.main, arri.mcp_server, arri.remediation_engine; "
+                "import arri, arri.main, arri.mcp_server; "
                 "print(arri.__file__)",
             ],
             cwd=tmp,
@@ -307,9 +307,7 @@ def test_arri_help_exits_zero() -> None:
         )
     assert result.returncode == 0, f"arri --help: rc {result.returncode}\n{result.stderr[-2000:]}"
     assert "--demo" in result.stdout, "arri --help does not list --demo"
-    assert "--allow-remove-assignments" in result.stdout, (
-        "arri --help does not list --allow-remove-assignments"
-    )
+    # CR-18 K5 removed --allow-remove-assignments. See test_v030_cr18.
 
 
 def test_arri_mcp_help_exits_zero() -> None:

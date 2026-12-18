@@ -3,7 +3,7 @@ Judge tests for sections M and N of the stage 4 contract (change requests
 CR-4 and CR-5).
 
 Section N changes two labels in the tenant summary of a CLI scan:
-- N1: the block `TENANT-LEVEL RISK SUMMARY` prints `Role assignments: <n>`
+- N1: the block `TENANT-LEVEL ACCESS SUMMARY` (CR-17 J13) prints `Role assignments: <n>`
   and then `Unique roles: <n>`, after the line `Subscriptions analyzed: <n>`.
   The old texts `Assigned roles: <n>` and `Unique Assignments:` are not in
   the output. The heading `Assigned roles:` of the role table stays.
@@ -85,7 +85,7 @@ mt = importlib.util.module_from_spec(_mspec)
 _mspec.loader.exec_module(mt)
 
 _EXPLAIN = "azure_rbac_explain_role"
-_STAGE2_TOOLS = {"azure_rbac_analyze", "azure_rbac_get_high_risk", _EXPLAIN}
+_STAGE2_TOOLS = {"azure_rbac_analyze", "azure_rbac_most_access", _EXPLAIN}  # v0.3.0: the renamed tool (CR-17 M1)
 _TIMEOUT = 60
 
 # The child gets no variable with one of these prefixes. FASTMCP_ variables
@@ -102,10 +102,11 @@ _PERMISSION_NAMES = (
     ("notDataActions", "not_data_actions"),
 )
 
-# The keys of the tool result today (section M: they do not change).
+# The keys of the tool result (section M). CR-17 X1 (J11) removes the role
+# weight, so the result has no "role_weight".
 _RESULT_KEYS = {
     "role_name", "classification", "classification_source", "basis", "source", "summary",
-    "triggering_action", "role_weight", "is_builtin", "description", "permissions",
+    "triggering_action", "is_builtin", "description", "permissions",
     "evaluated_in_subscription",
 }
 _PERMISSION_KEYS = {"actions", "not_actions", "data_actions", "not_data_actions"}
@@ -494,7 +495,8 @@ def test_m2_sdk_shape_role_definition_gives_the_same_result(iso) -> None:
 # N1 and N2: the two labels in the tenant summary of a CLI scan
 # ---------------------------------------------------------------------------
 
-_SUMMARY_HEADING = "TENANT-LEVEL RISK SUMMARY"
+# CR-17 J13: the heading is "TENANT-LEVEL ACCESS SUMMARY".
+_SUMMARY_HEADING = "TENANT-LEVEL ACCESS SUMMARY"
 
 
 @pytest.fixture(scope="module")

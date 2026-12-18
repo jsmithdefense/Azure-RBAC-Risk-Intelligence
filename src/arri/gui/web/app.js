@@ -13,7 +13,7 @@
  * - The API key goes only to save_api_key(). The page does not keep it in a
  *   variable and clears the field after the call. No value from the API
  *   holds the key.
- * - The confirm step of Explain is a part of the page (no browser dialog).
+ * - The confirm step of the AI summary is a part of the page (no browser dialog).
  * - The provider list and the Ollama URL come from model_settings(). The
  *   page has no copy of a preset URL (CR-14 K1b).
  * - The page calls list_models() only when the user clicks Load models
@@ -28,7 +28,25 @@
   "use strict";
 
   var POLL_MS = 300;
-  var SEVERITIES = ["critical", "high", "medium", "low"];
+  // The texts of the access ranking (CR-17). Python gives the same texts.
+  var TIER_LABELS = { change_access: "change access", full_control: "full control", other: "other" };
+  var RESOLUTION_LABELS = { resolved: "Resolved", not_found: "Identity not found", unresolved: "Could not check" };
+  var NOT_CLASSIFIED_TEXT = "Not classified: review the actions";
+  var ORPHAN_NOTE =
+    "Microsoft does not remove these automatically. They can still grant access while tokens are valid. " +
+    "ARRI lists an assignment here only when Microsoft Graph answered 'not found' for its principal as a " +
+    "user, a group and a service principal.";
+  // "Identity not found" also shows for a new principal that Microsoft
+  // Entra ID still replicates (CR-18 K8). Python gives the same text.
+  var ORPHAN_REPLICATION_TEXT =
+    '"Identity not found" also shows for a new principal while Microsoft Entra ID replicates it. ' +
+    "If the principal is new, wait some minutes and scan again.";
+  var NO_ORPHANS_TEXT = "No assignments of deleted principals found.";
+  // The name of the Microsoft Learn page "Assign roles to groups, not
+  // users". open_source() in Python knows its URL.
+  var GROUPS_SOURCE = "groups_not_users";
+  // The name of the Azure Policy page of the owner flags (CR-17 L6, J26).
+  var OWNER_SOURCE = "owner_count";
   var STEP_COUNT = 6;
   // The number of principals that are ticked after a scan (CR-16 W7).
   var FIRST_TICKS = 3;
@@ -93,11 +111,11 @@
   // stop a run. The page does not look for words in other error texts
   // (CR-16 R5).
   var E15_ENDPOINT_TEXT =
-    "The AI model endpoint changed after the confirm step. Click Explain again to see where the data goes. ARRI sent nothing.";
-  var E15_SETTINGS_TEXT = "The AI model settings changed. Click Explain again.";
+    "The AI model endpoint changed after the confirm step. Click Summarize with AI again to see where the data goes. ARRI sent nothing.";
+  var E15_SETTINGS_TEXT = "The AI model settings changed. Click Summarize with AI again.";
   // The run reads the settings before each principal. A change stops the
   // run with this text (CR-16 R2).
-  var SETTINGS_CHANGED = "The AI settings changed. Explain the ticked principals again to see a new confirm.";
+  var SETTINGS_CHANGED = "The AI settings changed. Summarize the ticked principals again to see a new confirm.";
 
   function $(id) {
     return document.getElementById(id);
@@ -128,13 +146,79 @@
     return td;
   }
 
-  // Make the severity label: the text and a color class. Only the four
-  // known values get a color class.
-  function severityLabel(severity) {
-    var text = severity === null || severity === undefined ? "" : String(severity);
-    var key = text.toLowerCase();
-    var cls = SEVERITIES.indexOf(key) >= 0 ? "sev sev-" + key : "sev sev-unknown";
-    return textEl("span", text || "Unknown", cls);
+  // Make the tier label: the text and a color class (CR-17 A1).
+  function tierLabel(tier) {
+    var key = TIER_LABELS.hasOwnProperty(tier) ? tier : "other";
+    return textEl("span", TIER_LABELS[key], "tier tier-" + key);
+  }
+
+  // The text of a Graph check result (CR-17 P6).
+  function resolutionLabel(resolution) {
+    return RESOLUTION_LABELS.hasOwnProperty(resolution) ? RESOLUTION_LABELS[resolution] : RESOLUTION_LABELS.unresolved;
+  }
+
+  // The count line of the unresolved principals (CR-17 O3).
+  function unresolvedLine(count) {
+    if (count === 1) {
+      return "1 principal could not be checked; ARRI does not list it as an orphan.";
+    }
+    return count + " principals could not be checked; ARRI does not list them as orphans.";
+  }
+
+  // The owner flags of one subscription as text (CR-17 F1).
+  function ownerFlagText(sub) {
+    var flags = Array.isArray(sub.owner_flags) ? sub.owner_flags : [];
+    var names = flags
+      .map(function (f) {
+        return f && typeof f.flag === "string" ? f.flag.replace(/_/g, " ") : "";
+      })
+      .filter(function (n) {
+        return n;
+      });
+    return names.length ? names.join(", ") : "none";
+  }
+
+  function ownerFlagTitle(sub) {
+    var flags = Array.isArray(sub.owner_flags) ? sub.owner_flags : [];
+    return flags
+      .map(function (f) {
+        return f && f.policy ? "Azure Policy: " + f.policy : "";
+      })
+      .filter(function (n) {
+        return n;
+      })
+      .join("\n");
+  }
+
+  // Show the assignments of deleted principals (CR-17 O2 to O4). The
+  // command is text. The page has no button that runs it.
+  function renderOrphans(orphans, unresolved) {
+    var list = $("orphans-list");
+    clear(list);
+    $("orphans-note").textContent = orphans.length ? ORPHAN_NOTE + " " + ORPHAN_REPLICATION_TEXT : NO_ORPHANS_TEXT;
+    orphans.forEach(function (o) {
+      var item = document.createElement("li");
+      item.appendChild(textEl("span", String(o.role || "") + " at " + String(o.scope || "") + " (" + String(o.scope_type || "") + ")", "block"));
+      item.appendChild(
+        textEl("span", "Principal " + String(o.principal_id || "") + " (" + String(o.principal_type || "Unknown") + ")", "muted block small")
+      );
+      item.appendChild(textEl("code", String(o.remove_command || ""), "mono block small"));
+      list.appendChild(item);
+    });
+    var count = typeof unresolved === "number" && isFinite(unresolved) ? unresolved : 0;
+    $("orphans-unresolved").textContent = count > 0 ? unresolvedLine(count) : "";
+    show("orphans-unresolved", count > 0);
+  }
+
+  // Open a Microsoft Learn page in the system browser: a source URL of the
+  // results, or the name of a fixed rule source.
+  function openLearn(url) {
+    hideError();
+    call(api.open_source(url)).then(function (res) {
+      if (!res.ok) {
+        showError(res.error);
+      }
+    });
   }
 
   function formatNumber(value) {
@@ -660,7 +744,7 @@
     jobEnd = onEnd || null;
     polling = true;
     refreshControls();
-    $("progress-title").textContent = kind === "signin" ? "Sign-in" : kind === "explain" ? "Explain" : "Scan";
+    $("progress-title").textContent = kind === "signin" ? "Sign-in" : kind === "explain" ? "AI summary" : "Scan";
     $("progress-bar").value = 0;
     $("progress-message").textContent = "";
     show("progress", true);
@@ -716,6 +800,7 @@
     hideLeave();
     clear($("ranking-body"));
     clear($("principal-body"));
+    clear($("orphans-list"));
     clear($("report-done"));
     clear($("report-failed"));
     show("report-failed-box", false);
@@ -745,21 +830,35 @@
       $("sum-assignments").textContent = formatNumber(s.total_assignments);
       $("sum-roles").textContent = formatNumber(s.unique_roles_assigned);
       $("sum-principals").textContent = formatNumber(s.principals_found);
-      $("scoring-basis").textContent = res.scoring_basis || "";
+      $("ranking-basis").textContent = res.ranking_basis || "";
 
+      // The subscriptions, in name order. The numbers are columns, not a
+      // rank (CR-17 R2).
       var ranking = $("ranking-body");
       clear(ranking);
-      (res.subscription_risk_ranking || []).forEach(function (sub, i) {
+      var subs = Array.isArray(res.subscriptions) ? res.subscriptions : [];
+      subs.forEach(function (sub) {
         subNames[sub.id] = sub.name;
         var row = document.createElement("tr");
-        cell(row, i + 1, "num");
         var nameCell = cell(row, sub.name);
         nameCell.title = sub.id;
-        cell(row, formatNumber(sub.total_score), "num");
         cell(row, formatNumber(sub.assignment_count), "num");
         cell(row, formatNumber(sub.principal_count), "num");
+        cell(row, formatNumber(sub.change_access_principals), "num");
+        cell(row, formatNumber(sub.full_control_principals), "num");
+        cell(row, formatNumber(sub.owner_count), "num");
+        cell(row, formatNumber(sub.direct_user_assignments), "num");
+        var flagCell = cell(row, ownerFlagText(sub));
+        flagCell.title = ownerFlagTitle(sub);
         ranking.appendChild(row);
       });
+      show(
+        "owner-zero",
+        subs.some(function (sub) {
+          return sub.owner_count === 0;
+        })
+      );
+      renderOrphans(Array.isArray(res.orphaned_assignments) ? res.orphaned_assignments : [], res.unresolved_principal_count);
 
       var principals = Array.isArray(res.principals) ? res.principals : [];
       if (fresh) {
@@ -816,22 +915,23 @@
     tickCell.appendChild(box);
     row.appendChild(tickCell);
 
+    // The rank comes first (CR-17 G1). Equal ranks show the same number.
+    cell(row, formatNumber(p.rank), "num");
     var nameCell = document.createElement("td");
     nameCell.appendChild(textEl("span", p.display_name, "principal-name"));
-    if (p.principal_type === "Group" && typeof p.group_member_count === "number" && p.group_member_count > 0) {
-      nameCell.appendChild(textEl("span", " (" + p.group_member_count + " members)", "muted"));
-    }
     if (p.explained === true) {
       nameCell.appendChild(textEl("span", "AI", "ai-badge"));
     }
     row.appendChild(nameCell);
     cell(row, p.principal_type);
-    var sevCell = document.createElement("td");
-    sevCell.appendChild(severityLabel(p.severity));
-    row.appendChild(sevCell);
-    cell(row, formatNumber(p.cumulative_score), "num");
+    cell(row, resolutionLabel(p.resolution), p.resolution === "resolved" ? "" : "attention");
+    var accessCell = document.createElement("td");
+    accessCell.appendChild(tierLabel(p.access_tier));
+    accessCell.appendChild(textEl("span", p.access_summary, "block small"));
+    row.appendChild(accessCell);
+    var caps = Array.isArray(p.capabilities) ? p.capabilities : [];
+    cell(row, caps.length ? caps.join(", ") : "none", "mono small");
     cell(row, formatNumber(p.assignment_count), "num");
-    cell(row, p.riskiest_role);
     row.addEventListener("click", function (event) {
       if (event && event.target === box) {
         return;
@@ -863,7 +963,8 @@
   function updateExplainTicked() {
     var count = tickedIds().length;
     var button = $("explain-ticked");
-    button.textContent = "Explain the ticked principals (" + count + ")";
+    // Change only the label. The button also holds the icon (CR-19).
+    $("explain-ticked-label").textContent = "Summarize with AI (" + count + ")";
     button.hidden = aiUsable === false;
     button.disabled = isBusy() || count === 0 || aiUsable === false;
   }
@@ -901,9 +1002,11 @@
 
       var p = res.principal || {};
       $("detail-name").textContent = p.display_name || "";
-      var meta = [p.principal_type, (p.severity || "") + ", score " + formatNumber(p.cumulative_score)];
-      if (p.principal_type === "Group" && typeof p.group_member_count === "number") {
-        meta.push(p.group_member_count + " members");
+      var meta = ["Rank " + formatNumber(p.rank), p.principal_type, resolutionLabel(p.resolution), p.access_summary || ""];
+      if (p.principal_type === "Group") {
+        meta.push(
+          typeof p.group_member_count === "number" ? p.group_member_count + " direct members" : "unknown direct members"
+        );
       }
       meta.push("ID " + (p.principal_id || ""));
       $("detail-meta").textContent = meta.join(" | ");
@@ -912,18 +1015,18 @@
       clear(body);
       (res.assignments || []).forEach(function (a) {
         var tr = document.createElement("tr");
-        var sevCell = document.createElement("td");
-        sevCell.appendChild(severityLabel(a.severity));
-        tr.appendChild(sevCell);
-        cell(tr, formatNumber(a.score), "num");
         cell(tr, a.role_name);
-        cell(tr, a.classification, "mono");
+        var classCell = cell(tr, a.classification, "mono");
+        if (a.classification === "custom_or_unknown") {
+          classCell.appendChild(textEl("span", NOT_CLASSIFIED_TEXT, "muted block small"));
+        }
+        var tierCell = document.createElement("td");
+        tierCell.appendChild(tierLabel(a.access_tier));
+        tr.appendChild(tierCell);
         cell(tr, a.triggering_action || "N/A", "mono");
+        cell(tr, a.scope_type);
         var scopeCell = document.createElement("td");
         scopeCell.appendChild(textEl("span", a.scope_display_name));
-        if (a.scope_type && a.scope_type !== a.scope_display_name) {
-          scopeCell.appendChild(textEl("span", a.scope_type, "muted block small"));
-        }
         scopeCell.title = a.scope || "";
         tr.appendChild(scopeCell);
         var subCell = document.createElement("td");
@@ -983,7 +1086,7 @@
   }
 
   // -------------------------------------------------------------------
-  // Explain: the AI result of one principal
+  // The AI result of one principal
   // -------------------------------------------------------------------
 
   // The headings of the insight text (engine._render_insight_text) and the
@@ -1035,19 +1138,19 @@
     if (!ai || typeof ai !== "object") {
       $("ai-label").textContent = "";
       show("ai-section", false);
-      $("explain").textContent = "Explain";
+      $("explain-label").textContent = "Summarize with AI";
       return;
     }
     $("ai-label").textContent = "AI output from " + (ai.model || "an unknown model") + ". Check it before you act.";
     var parts = splitInsight(ai.summary);
     insightPart(box, "Capability summary", parts.cap.length ? parts.cap : ["The model gave no capability summary."]);
     insightPart(box, "If compromised", parts.comp.length ? parts.comp : ["The model gave no if-compromised analysis."]);
-    $("explain").textContent = "Explain again";
+    $("explain-label").textContent = "Summarize again with AI";
     show("ai-section", true);
   }
 
   // -------------------------------------------------------------------
-  // Explain one principal (the detail) and the confirm step
+  // Summarize one principal (the detail) and the confirm step
   // -------------------------------------------------------------------
 
   function onExplain() {
@@ -1090,7 +1193,7 @@
       sum.sends_key === true
         ? "ARRI sends the API key to " + (sum.key_endpoint || "this endpoint") + "."
         : "ARRI sends no API key to this endpoint.";
-    $("confirm-count").textContent = "Principals to explain: " + count + ".";
+    $("confirm-count").textContent = "Principals to summarize: " + count + ".";
     var cost =
       typeof sum.estimated_cost_usd === "number" && isFinite(sum.estimated_cost_usd)
         ? "about $" + sum.estimated_cost_usd.toFixed(4)
@@ -1099,8 +1202,8 @@
       "Estimated tokens: " + formatNumber(sum.input_tokens) + " in, " + formatNumber(sum.output_tokens) +
       " out. Estimated cost: " + cost + ".";
     $("confirm-note").textContent = batch
-      ? "ARRI shows this step before each run. The run explains one principal at a time."
-      : "ARRI asks once for each endpoint in this window. Later Explain calls to the same endpoint run at once.";
+      ? "ARRI shows this step before each run. The run summarizes one principal at a time."
+      : "ARRI asks once for each endpoint in this window. Later AI summaries with the same endpoint run at once.";
     show("confirm", true);
     $("confirm").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -1143,7 +1246,7 @@
       }
       startPolling("explain", function (p) {
         if (p.state === "error") {
-          showError(p.error || "Explain did not complete.");
+          showError(p.error || "The AI summary did not complete.");
           return;
         }
         delete failures[principalId];
@@ -1162,7 +1265,7 @@
   }
 
   // -------------------------------------------------------------------
-  // Explain the ticked principals (CR-16 W8, W9)
+  // Summarize the ticked principals (CR-16 W8, W9)
   // -------------------------------------------------------------------
 
   // The exact E15 texts of gui/api.py and the R2 text stop the run. Other
@@ -1261,7 +1364,7 @@
     runNext();
   }
 
-  // Explain the next principal of the run. Wait for the end of its job
+  // Summarize the next principal of the run. Wait for the end of its job
   // before the next one starts.
   function runNext() {
     if (!run) {
@@ -1274,7 +1377,7 @@
     var id = run.ids[run.k];
     run.k += 1;
     var name = principalNames[id] || id;
-    $("run-line").textContent = "Explaining " + run.k + " of " + run.ids.length + ": " + name;
+    $("run-line").textContent = "Summarizing " + run.k + " of " + run.ids.length + ": " + name;
     // Read the settings before each principal. A different endpoint or
     // model stops the run before ARRI sends data (CR-16 R2).
     call(api.model_settings()).then(function (st) {
@@ -1296,7 +1399,7 @@
     });
   }
 
-  // Explain one principal of the run.
+  // Summarize one principal of the run.
   function explainInRun(id, name) {
     // The confirm step of this run confirmed the endpoint. Thus each call
     // gives confirm true.
@@ -1307,7 +1410,7 @@
           showError(res.error);
           return;
         }
-        failures[id] = { name: name, error: String(res.error || "Explain did not start.") };
+        failures[id] = { name: name, error: String(res.error || "The AI summary did not start.") };
         runNext();
         return;
       }
@@ -1316,7 +1419,7 @@
           // progress() failed. The state of the job is not known. Stop the
           // run and do not mark the principals that did not run (CR-16 R4).
           endRun(false);
-          showError(p.error || "ARRI cannot read the progress of Explain.");
+          showError(p.error || "ARRI cannot read the progress of the AI summary.");
           return;
         }
         if (p.state === "done") {
@@ -1327,7 +1430,7 @@
           runNext();
           return;
         }
-        failures[id] = { name: name, error: String(p.error || "Explain did not complete.") };
+        failures[id] = { name: name, error: String(p.error || "The AI summary did not complete.") };
         if (stopsTheRun(p.error)) {
           endRun(false);
           showError(p.error);
@@ -1647,7 +1750,7 @@
   // -------------------------------------------------------------------
 
   // List the principals with insight in this report (also the principals
-  // of a click on Explain in the detail), and the principals that failed.
+  // of a click on Summarize with AI in the detail), and the principals that failed.
   function renderReport() {
     return call(api.results()).then(function (res) {
       var done = $("report-done");
@@ -1731,6 +1834,12 @@
       loadSubscriptions();
     });
     $("export").addEventListener("click", onExport);
+    $("groups-source").addEventListener("click", function () {
+      openLearn(GROUPS_SOURCE);
+    });
+    $("owner-source").addEventListener("click", function () {
+      openLearn(OWNER_SOURCE);
+    });
     $("detail-close").addEventListener("click", closeDetail);
     $("explain").addEventListener("click", onExplain);
     $("confirm-send").addEventListener("click", onConfirmSend);

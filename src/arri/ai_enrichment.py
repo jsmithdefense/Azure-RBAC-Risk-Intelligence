@@ -7,13 +7,12 @@ arri/llm_client.py. A remote service and a local model server use the same code.
 There is no special condition for one or the other. Thus a company can use its
 own endpoint. ARRI cannot know where that endpoint sends the data next.
 
-The work is in arri/engine.py: the payload, the plan, the model call, the text
-of the summary and the PIM corrections. The MCP server uses the same engine.
-This module adds only the questions to the user and the printed lines. Do not
-change the printed lines. The stage 3a pin tests hold them.
+The work is in arri/engine.py: the payload, the plan, the model call and the
+text of the summary. The MCP server uses the same engine. This module adds
+only the questions to the user and the printed lines. Do not change the
+printed lines. The stage 3a pin tests hold them.
 
-SYSTEM_PROMPT and the text functions stay importable from this module, because
-older code and tests import them from here.
+The AI step describes each principal. It gives no recommendation (CR-18).
 """
 
 from __future__ import annotations
@@ -23,14 +22,6 @@ from typing import Any
 
 from . import engine
 from .config_loader import load_llm_defaults
-from .engine import (  # noqa: F401  (older code imports these names from here)
-    PIM_LICENSE_REQUIREMENT,
-    PIM_SOURCE,
-    SYSTEM_PROMPT,
-    _normalize_action,
-    _render_summary_text,
-    sanitize_remediation_actions,
-)
 from .llm_client import (
     LLMError,
     configured_base_url,
@@ -39,6 +30,8 @@ from .llm_client import (
     resolve_config,
     usable_base_url,
 )
+from .risk_model import report_tenant_ids
+from .scope_utils import mask_tenant
 
 
 def _select_principals(
@@ -50,7 +43,8 @@ def _select_principals(
     print("=" * 90)
     for idx, p in enumerate(top_principals, 1):
         name = principal_names.get((p.principal_id, p.principal_type), p.principal_id)
-        print(f"{idx}. {name} | Severity = {p.cumulative_severity} | Score = {p.cumulative_score}")
+        # The rank and the access summary come from the ranking (CR-17 C1).
+        print(f"{idx}. {name} | Rank = {p.rank} | {p.access_summary}")
 
     print()
     print("Select principals to enrich:")
@@ -185,15 +179,15 @@ def _model_setup_note() -> str | None:
     if "LLM_BASE_URL" in missing:
         names = "LLM_BASE_URL and LLM_MODEL" if "LLM_MODEL" in missing else "LLM_BASE_URL"
         return (
-            "Note: no AI model is configured. The scan, the scores and the report do "
-            "not need a model. ARRI skips the AI summaries and the remediation "
-            f"actions. To use a model, set {names}. A hosted endpoint also needs "
+            "Note: no AI model is configured. The scan, the ranking and the report do "
+            "not need a model. ARRI skips the AI summaries. "
+            f"To use a model, set {names}. A hosted endpoint also needs "
             "LLM_API_KEY."
         )
 
     parts: list[str] = []
     if "LLM_MODEL" in missing:
-        parts.append("LLM_MODEL is not set, so ARRI skips the AI summaries and the remediation actions.")
+        parts.append("LLM_MODEL is not set, so ARRI skips the AI summaries.")
     if "LLM_API_KEY" in missing:
         endpoint = endpoint_for_message(configured_base_url(file_defaults, env))
         shown = f" {endpoint}" if endpoint else ""
@@ -256,7 +250,15 @@ def run_ai_enrichment(
             print("AI enrichment skipped.")
             return
 
-    selected = _select_principals(top_principals, principal_names)
+    # Each text of the AI step shows "<tenant-id>" in place of each tenant
+    # ID that the scan knows (CR-17 J33). The report file holds them.
+    try:
+        tenant_ids = report_tenant_ids(engine.load_report(report_path))
+    except Exception:  # noqa: BLE001  (the report error comes again below)
+        tenant_ids = set()
+    shown_names = {key: mask_tenant(name, tenant_ids) for key, name in principal_names.items()}
+
+    selected = _select_principals(top_principals, shown_names)
     if not selected:
         print("AI enrichment skipped.")
         return
@@ -270,8 +272,13 @@ def run_ai_enrichment(
     except (OSError, ValueError) as exc:
         print(f"AI enrichment unavailable: {exc}")
         return
+    tenant_ids = tenant_ids | report_tenant_ids(report)
+    shown_plan = {
+        **plan,
+        "principals": [{**p, "name": mask_tenant(p["name"], tenant_ids)} for p in plan["principals"]],
+    }
 
-    if not _confirm_endpoint(plan):
+    if not _confirm_endpoint(shown_plan):
         print("AI enrichment cancelled.")
         return
 
@@ -282,25 +289,25 @@ def run_ai_enrichment(
 
     sub_id_to_name = {sub["id"]: sub["name"] for sub in selected_subs}
     by_id = {p["id"]: p for p in engine.select_principals(report, ids)}
-    enrichment: dict[str, tuple[str, list]] = {}
+    enrichment: dict[str, str] = {}
     total = len(plan["principals"])
 
     for idx, planned in enumerate(plan["principals"], 1):
-        principal_name = planned["name"]
+        principal_name = mask_tenant(planned["name"], tenant_ids)
         print(f"[{idx}/{total}] Enriching {principal_name} ...")
 
         try:
-            summary_text, actions = engine.enrich_principal(by_id[planned["id"]], sub_id_to_name, cfg)
+            # The model payload gets the same mask (CR-17 J18, J33).
+            with engine.tenant_mask(tenant_ids):
+                summary_text = engine.enrich_principal(by_id[planned["id"]], sub_id_to_name, cfg)
         except LLMError as exc:
-            print(f"  Error enriching {principal_name}: {exc}")
+            print(mask_tenant(f"  Error enriching {principal_name}: {exc}", tenant_ids))
             continue
 
-        enrichment[planned["id"]] = (summary_text, actions)
+        enrichment[planned["id"]] = summary_text
 
         if not quiet:
-            print(summary_text)
-            if actions:
-                print(f"  -> Generated {len(actions)} structured remediation action(s).")
+            print(mask_tenant(summary_text, tenant_ids))
             print()
 
     if not enrichment:

@@ -152,8 +152,8 @@ def test_e15_endpoint_change_after_the_plan_refuses_the_confirm(ex, how) -> None
     _set_endpoint(ex, api, how, OTHER_LOCAL_URL)
     refused = api.explain(DEMO_OWNER, True)
     _assert_error(refused, "explain(id, True) after the endpoint changed")
-    assert re.search(r"(?i)\bexplain\b", refused["error"]), (
-        f"the error does not tell the user to click Explain again: {refused['error']!r}"
+    assert re.search(r"\bClick Summarize with AI again\b", refused["error"]), (
+        f"the error does not tell the user to click Summarize with AI again: {refused['error']!r}"
     )
     time.sleep(0.2)
     assert _progress(api)["state"] == "done", "a refused explain() started a job"
@@ -488,11 +488,16 @@ const PRINCIPAL = {
   principal_id: P,
   display_name: "judge-alpha",
   principal_type: "User",
-  severity: "Critical",
-  cumulative_score: 75,
-  assignment_count: 1,
-  riskiest_role: "Owner",
+  // v0.3.0 (CR-17 R3, G4): the access facts replace the score and the severity.
+  rank: 1,
+  resolution: "resolved",
   group_member_count: null,
+  access_tier: "change_access",
+  breadth: "subscription",
+  spread: 1,
+  assignment_count: 1,
+  access_summary: "Owner at subscription scope",
+  capabilities: [],
 };
 let jobState = "idle";
 const calls = [];
@@ -508,9 +513,14 @@ const handlers = {
   results: () => ({
     ok: true,
     summary: { subscriptions_analyzed: 1, total_assignments: 1, unique_roles_assigned: 1, principals_found: 1, ai_enrichment: false },
-    subscription_risk_ranking: [{ id: SUB, name: "judge-sub-a", total_score: 75, assignment_count: 1, principal_count: 1 }],
-    scoring_basis: "judge basis",
+    subscriptions: [{
+      id: SUB, name: "judge-sub-a", assignment_count: 1, principal_count: 1, change_access_principals: 1,
+      full_control_principals: 0, owner_count: 1, owner_flags: [], direct_user_assignments: 1,
+    }],
+    ranking_basis: "judge basis",
     principals: [Object.assign({ explained: false }, PRINCIPAL)],
+    orphaned_assignments: [],
+    unresolved_principal_count: 0,
   }),
   principal: () => ({ ok: true, principal: Object.assign({ assignments: [] }, PRINCIPAL), assignments: [], ai: null }),
   export_pdf: () => ({ ok: false, error: "cancelled" }),
@@ -813,17 +823,15 @@ def _assert_no_key_in_pdf(texts: list[str], pdf_bytes: bytes, label: str) -> Non
     assert E17_KEY.encode() not in decoded, f"the PDF bytes hold the API key ({label})"
 
 
-def _assert_no_key_in_report(report_path: Path, pid: str, label: str, actions_count: int = 3) -> dict:
+def _assert_no_key_in_report(report_path: Path, pid: str, label: str) -> dict:
     text = report_path.read_text(encoding="utf-8")
     assert E17_KEY not in text, f"the saved report JSON holds the API key ({label})"
     entry = next(p for p in json.loads(text)["principals"] if p["id"] == pid)
     assert E17_MARKER in str(entry.get("capability_summary")), (
         f"the summary lost the other model text ({label}): {entry.get('capability_summary')!r}"
     )
-    actions = entry.get("remediation_actions")
-    assert isinstance(actions, list) and len(actions) == actions_count, f"the remediation actions changed in number ({label}): {actions!r}"
-    if actions_count:
-        assert E17_MARKER in json.dumps(actions), f"the remediation actions lost the other model text ({label})"
+    # CR-18 K2: the record has no remediation_actions key.
+    assert "remediation_actions" not in entry, f"the record has remediation_actions ({label})"
     return entry
 
 
@@ -869,7 +877,7 @@ def test_e17_gui_explain_leaves_no_key_in_the_report_or_the_pdf(ex, monkeypatch,
     assert end["state"] == "done", end
     assert model.calls and model.calls[-1]["cfg"].api_key == E17_KEY, "judge: the explain job did not use the key"
     # CR-15 (I3, I4): the GUI saves the insight and no actions.
-    _assert_no_key_in_report(ex.report_path(), DEMO_OWNER, f"GUI, key from the {route}", actions_count=0)
+    _assert_no_key_in_report(ex.report_path(), DEMO_OWNER, f"GUI, key from the {route}")
     assert E17_KEY not in _dump(api.principal(DEMO_OWNER)), "principal() holds the API key"
 
     captured: list[str] = []
@@ -912,10 +920,10 @@ def test_e21_enrich_principal_detail_gives_text_without_the_key(ex, monkeypatch)
     owner = next(p for p in report["principals"] if p["id"] == DEMO_OWNER)
     detail = engine.enrich_principal_detail(owner, engine.subscription_names(report), cfg)
     assert model.calls, "judge: enrich_principal_detail did not call the fake model"
-    text = json.dumps({"summary": detail["summary"], "actions": detail["actions"]})
-    assert E17_KEY not in text, "the result of enrich_principal_detail holds the API key"
+    assert E17_KEY not in json.dumps(detail, default=str), "the result of enrich_principal_detail holds the API key"
     assert E17_MARKER in detail["summary"], f"the summary lost the other model text: {detail['summary']!r}"
-    assert len(detail["actions"]) == 3 and E17_MARKER in json.dumps(detail["actions"]), detail["actions"]
+    # CR-18 K1: ARRI ignores the action keys of the reply.
+    assert not detail.get("actions"), f"the result has actions: {detail.get('actions')!r}"
 
 
 def test_e21_enrich_report_returned_summaries_hold_no_key(ex, monkeypatch) -> None:
@@ -936,7 +944,7 @@ def test_e21_cli_path_leaves_no_key_in_the_report_output_or_pdf(ex, monkeypatch,
     monkeypatch.setattr(llm_client, "complete_json_with_usage", model)
     data = json.loads(report_path.read_text(encoding="utf-8"))
     top = [SimpleNamespace(principal_id=DEMO_OWNER, principal_type="User",
-                           cumulative_severity="Critical", cumulative_score=200)]
+                           rank=1, access_summary="Owner at subscription scope on 2 scopes")]
     # The judge selects and confirms through the two question functions.
     # No test answers a real question (the ex fixture also makes input() raise).
     monkeypatch.setattr(ai_enrichment, "_select_principals", lambda tops, names: list(tops))

@@ -158,8 +158,11 @@ def test_install_job_uses_pipx_and_help() -> None:
         )
 
 
+# v0.3.0: the demo asks for the subscriptions (0) and the PDF (N). With no
+# model it asks no AI question (an S answer is still accepted), and CR-18
+# K3 removed the remediation question.
 _DEMO_INPUT = re.compile(
-    r"0\s*(\\n|\n)\s*S\s*(\\n|\n)\s*N\s*(\\n|\n)\s*N", re.IGNORECASE
+    r"0\s*(\\n|\n)\s*(S\s*(\\n|\n)\s*)?N", re.IGNORECASE
 )
 _NET_BLOCK = re.compile(
     r"unshare\b[^\n]*(\s-\w*n\w*\b|--net)|--network[ =]none|network:\s*none|ip6?tables|\bnft\b|\bufw\b|firejail\s+--net=none",
@@ -179,7 +182,7 @@ def test_demo_job_input_and_network_block() -> None:
         run = _run_text(job)
         ok_input = ok_input or bool(_DEMO_INPUT.search(run))
         ok_block = ok_block or bool(_NET_BLOCK.search(text))
-    assert ok_input, "the demo job does not send 0, S, N, N to arri --demo"
+    assert ok_input, "the demo job does not send 0 and N to arri --demo"
     assert ok_block, "the demo job does not block outbound network"
 
 

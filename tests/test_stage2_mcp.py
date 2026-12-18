@@ -19,14 +19,13 @@ Start the tests from the root of the repository, after an editable install:
 pytest also finds these tests.
 
 How the judge reads the contract:
-- S4 "ranked first or tied first by cumulative score with any other Critical
-  principal": demo-owner is Critical, and no returned principal has a higher
-  cumulative_score than demo-owner.
+- S4 "ranked first or tied first": v0.3.0 (CR-17) removes the score. Now
+  demo-owner has rank 1 in azure_rbac_most_access (the renamed tool, M1).
 - S2 "demo-group (Group): any write role": the classification of at least one
   assignment is not read_only, data_read or custom_or_unknown.
-- S2 "demo-stacker: 3 or more lower-severity assignments on both
-  subscriptions": 3 or more assignments, on both subscriptions, and no single
-  assignment has severity Critical.
+- S2 "demo-stacker: 3 or more lower assignments on both subscriptions": 3 or
+  more assignments, on both subscriptions, and no assignment has the tier
+  change_access (v0.3.0, CR-17 A1, in place of the old severity Critical).
 - The fixture content is read through the azure_rbac_analyze tool output
   (display_name, principal_type, principal_id, assignments). The fixture file
   format is the builder's choice, so the test does not parse the files.
@@ -47,7 +46,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 _GUARD_DIR = _ROOT / "tests" / "fixtures" / "stage2"
 
 _PLACEHOLDER = re.compile(r"^00000000-0000-0000-0000-0000000000[0-9a-fA-F]{2}$")
-_TOOLS = {"azure_rbac_analyze", "azure_rbac_get_high_risk", "azure_rbac_explain_role"}
+_TOOLS = {"azure_rbac_analyze", "azure_rbac_most_access", "azure_rbac_explain_role"}
 _RESOURCE = "azure-rbac://taxonomy"
 _NOT_WRITE = {"read_only", "data_read", "custom_or_unknown"}
 _MARK = "JUDGE_JSON:"
@@ -100,8 +99,8 @@ async def go():
         except Exception as exc:
             out["taxonomy_error"] = f"{type(exc).__name__}: {exc}"
         out["analyze"] = await call(client, "azure_rbac_analyze", {"top_n": 100, "resolve_names": True})
-        out["high_risk"] = await call(client, "azure_rbac_get_high_risk", {"limit": 100})
-        out["high_risk_default"] = await call(client, "azure_rbac_get_high_risk", {})
+        out["high_risk"] = await call(client, "azure_rbac_most_access", {"limit": 100})
+        out["high_risk_default"] = await call(client, "azure_rbac_most_access", {})
         out["explain_owner"] = await call(client, "azure_rbac_explain_role", {"role_name": "Owner"})
         out["explain_reader"] = await call(client, "azure_rbac_explain_role", {"role_name": "Reader"})
     print("JUDGE_JSON:" + json.dumps(out, default=str))
@@ -187,7 +186,7 @@ def test_tool_names_and_resource() -> None:
 
 # Lead ruling 2026-12-14 (stage 3a, U): readOnlyHint=True only for these two
 # tools. The sponsor approved readOnlyHint=False on azure_rbac_analyze.
-_READ_ONLY_TOOLS = {"azure_rbac_get_high_risk", "azure_rbac_explain_role"}
+_READ_ONLY_TOOLS = {"azure_rbac_most_access", "azure_rbac_explain_role"}
 
 
 def test_tool_annotations() -> None:
@@ -216,11 +215,7 @@ def test_get_high_risk_ranks_demo_owner_first() -> None:
     principals = _ok("high_risk")["principals"]
     owner = _by_name(principals).get("demo-owner")
     assert owner, f"demo-owner not returned: {[p.get('display_name') for p in principals]}"
-    assert owner.get("severity") == "Critical", f"demo-owner severity: {owner.get('severity')}"
-    top = max(p["cumulative_score"] for p in principals)
-    assert owner["cumulative_score"] == top, (
-        f"demo-owner score {owner['cumulative_score']} is below the top score {top}"
-    )
+    assert owner.get("rank") == 1, f"demo-owner rank: {owner.get('rank')}"
 
 
 def test_get_high_risk_default_limit_includes_demo_owner() -> None:
@@ -325,8 +320,8 @@ def test_demo_stacker() -> None:
     assert len(p["assignments"]) >= 3, f"demo-stacker has {len(p['assignments'])} assignments"
     on = {a["subscription_id"] for a in p["assignments"]}
     assert on == set(_subs().values()), "demo-stacker is not on both subscriptions"
-    critical = [a["role_name"] for a in p["assignments"] if a["severity"] == "Critical"]
-    assert not critical, f"demo-stacker has Critical single assignments: {critical}"
+    change = [a["role_name"] for a in p["assignments"] if a["access_tier"] == "change_access"]
+    assert not change, f"demo-stacker has change_access assignments: {change}"
 
 
 def _run_all() -> None:

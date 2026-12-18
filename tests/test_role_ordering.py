@@ -10,8 +10,10 @@ tests/fixtures/learn_builtin_roles.json. Each entry has a source_url. The test
 does not read the builtin export in data/, and it does not read the taxonomy.
 It calls the classifier on the permissions only.
 
-The test compares roles by weight, not by bucket name, except where the
-contract names a bucket. Thus it does not fix exact weights.
+The test compares roles by access tier (v0.3.0, CR-17 A1), not by bucket
+name, except where the contract names a bucket. v0.3.0 removes the weights
+(CR-17 X1). A lower tier rank means more access: change_access 0,
+full_control 1, other 2.
 
 Tests marked "added by judge" are extra properties. Each has a reason.
 """
@@ -22,7 +24,7 @@ import copy
 import json
 from pathlib import Path
 
-from arri.config_loader import load_risk_config
+from arri import risk_model
 from arri.risk_model import CAPABILITY_BUCKETS
 from arri.role_taxonomy_generator import classify_role_definition
 
@@ -42,7 +44,7 @@ def _load_roles() -> dict:
 
 
 ROLES = _load_roles()
-WEIGHTS = load_risk_config().role_weights
+_TIER_RANK = {"change_access": 0, "full_control": 1, "other": 2}
 
 
 def _bucket(role_name: str) -> str:
@@ -54,8 +56,9 @@ def _bucket(role_name: str) -> str:
     return bucket
 
 
-def _weight(role_name: str) -> int:
-    return WEIGHTS[_bucket(role_name)]
+def _rank(role_name: str) -> int:
+    # risk_model.access_tier is new in v0.3.0 (CR-17 A1).
+    return _TIER_RANK[risk_model.access_tier(_bucket(role_name))]
 
 
 def _synthetic(actions=(), not_actions=(), data_actions=(), not_data_actions=()) -> dict:
@@ -86,21 +89,21 @@ def _lowercased(role_name: str) -> dict:
     return role
 
 
-# --- A. Order by weight ----------------------------------------------------
+# --- A. Order by tier ------------------------------------------------------
 
 def test_a_owner_contributor_reader_order() -> None:
-    owner, contrib, reader = _weight("Owner"), _weight("Contributor"), _weight("Reader")
-    assert owner > contrib > reader, (
-        f"expected Owner > Contributor > Reader by weight, got "
+    owner, contrib, reader = _rank("Owner"), _rank("Contributor"), _rank("Reader")
+    assert owner < contrib < reader, (
+        f"expected Owner > Contributor > Reader by tier, got "
         f"Owner={owner} ({_bucket('Owner')}), Contributor={contrib} "
         f"({_bucket('Contributor')}), Reader={reader} ({_bucket('Reader')})"
     )
 
 
 def test_a_tag_contributor_below_contributor() -> None:
-    tag, contrib = _weight("Tag Contributor"), _weight("Contributor")
-    assert tag < contrib, (
-        f"expected Tag Contributor < Contributor by weight, got "
+    tag, contrib = _rank("Tag Contributor"), _rank("Contributor")
+    assert tag > contrib, (
+        f"expected Tag Contributor < Contributor by tier, got "
         f"Tag Contributor={tag} ({_bucket('Tag Contributor')}), "
         f"Contributor={contrib} ({_bucket('Contributor')})"
     )
@@ -193,10 +196,6 @@ def test_f_blob_data_split() -> None:
     reader, contrib = _bucket("Storage Blob Data Reader"), _bucket("Storage Blob Data Contributor")
     assert reader == "data_read", f"Storage Blob Data Reader must be data_read, got {reader}"
     assert contrib == "data_write", f"Storage Blob Data Contributor must be data_write, got {contrib}"
-    assert WEIGHTS["data_read"] < WEIGHTS["data_write"], (
-        f"weight(data_read)={WEIGHTS['data_read']} must be below "
-        f"weight(data_write)={WEIGHTS['data_write']}"
-    )
 
 
 def test_f_queue_data_split() -> None:
@@ -230,13 +229,12 @@ def test_g_search_style_action_is_not_a_write() -> None:
 def test_g_list_keys_is_not_below_narrow_control() -> None:
     # Learn: Storage Account Key Operator Service Role holds only
     # storageAccounts/listkeys/action and regeneratekey/action. A key gives
-    # full data access to the account. So its weight must not be lower than
-    # resource_control_narrow.
+    # full data access to the account. So its bucket must not be a read
+    # bucket or the unknown bucket (v0.3.0 removes the weights).
     name = "Storage Account Key Operator Service Role"
-    weight, narrow = _weight(name), WEIGHTS["resource_control_narrow"]
-    assert weight >= narrow, (
-        f"{name} (bucket {_bucket(name)}, weight {weight}) must not weigh "
-        f"less than resource_control_narrow ({narrow})"
+    got = _bucket(name)
+    assert got not in ("read_only", "data_read", "custom_or_unknown"), (
+        f"{name} must not be a read bucket or custom_or_unknown, got {got}"
     )
 
 
@@ -318,10 +316,10 @@ def test_x_read_style_learn_roles_are_not_writes() -> None:
 
 def test_x_data_write_below_resource_control_broad() -> None:
     # added by judge: Blob Data Contributor changes data in one service.
-    # Contributor changes every resource. Contributor must weigh more.
-    contrib, blob = _weight("Contributor"), _weight("Storage Blob Data Contributor")
-    assert contrib > blob, (
-        f"Contributor ({contrib}) must weigh more than "
+    # Contributor changes every resource. Contributor must rank higher.
+    contrib, blob = _rank("Contributor"), _rank("Storage Blob Data Contributor")
+    assert contrib < blob, (
+        f"Contributor (tier rank {contrib}) must rank higher than "
         f"Storage Blob Data Contributor ({blob})"
     )
 

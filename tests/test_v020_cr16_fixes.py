@@ -106,9 +106,10 @@ SETUP_AI = page.SETUP_AI
 EXPORT = page.EXPORT
 SIGN_OUT = page.SIGN_OUT
 
-R2_TEXT = "The AI settings changed. Explain the ticked principals again to see a new confirm."
-# The principal of row 4 of the fake (not ticked at the start).
-CONTRIBUTOR_ID = "00000000-0000-0000-0000-000000000012"
+R2_TEXT = "The AI settings changed. Summarize the ticked principals again to see a new confirm."
+# The principal of row 4 (index 4) of the fake (not ticked at the start). In
+# v0.3.0 (CR-17) the rank order puts demo-stacker in that row.
+CONTRIBUTOR_ID = "00000000-0000-0000-0000-000000000017"
 
 OPEN_SETTINGS = [{"do": "user_click", "id": "open-settings"}, _settle(300, "settings open")]
 OPEN_BATCH = [_click(EXPLAIN_TICKED), {"do": "wait_for", "visible": "confirm", "timeout": 8000, "label": "batch confirm"}]

@@ -27,9 +27,10 @@ How the judge reads the contract (assumptions where the contract is silent):
   progress() has the keys of Y2e at the top level.
 - results() keeps the key names of the run_analysis summary
   (subscriptions_analyzed, total_assignments, unique_roles_assigned) and the
-  items of subscription_risk_ranking. A principal item has the principal id
-  under "principal_id" or "id".
-- The scoring basis line contains the word "judgment".
+  subscription items (v0.3.0, CR-17 R2: they replace
+  subscription_risk_ranking). A principal item has the principal id under
+  "principal_id" or "id".
+- The ranking basis line (v0.3.0, CR-17 A9) contains "ARRI's choice".
 - Y2i: the test finds the public functions the same way as pywebview 6.2.1
   (webview/util.py, get_functions): each public method, and each method of
   a public non-callable object or class. Only the API methods may be there:
@@ -367,13 +368,16 @@ class FakeRun:
         return copy.deepcopy(self.result)
 
 
-def _assignment(role: str, scope_rg: str, severity: str, score: int, sub: str = SUB_A) -> dict:
+def _assignment(role: str, scope_rg: str, tier: str, n: int, sub: str = SUB_A) -> dict:
+    # v0.3.0 (CR-17 R4): access_tier, assignment_id and direct_user replace
+    # the score and the severity. n makes the assignment id.
     scope = f"/subscriptions/{sub}/resourceGroups/{scope_rg}"
     return {
         "role_name": role,
         "classification": f"class-of-{role.lower().replace(' ', '-')}",
-        "score": score,
-        "severity": severity,
+        "access_tier": tier,
+        "assignment_id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000{n:02x}",
+        "direct_user": False,
         "triggering_action": f"Judge.Action/{role.replace(' ', '')}/write",
         "basis": "microsoft_rule",
         "source": f"https://learn.microsoft.com/judge/{role.lower().replace(' ', '-')}",
@@ -385,16 +389,23 @@ def _assignment(role: str, scope_rg: str, severity: str, score: int, sub: str = 
     }
 
 
-def _principal(pid: str, name: str, ptype: str, severity: str, score: int, assignments: list[dict]) -> dict:
+def _principal(pid: str, name: str, ptype: str, rank: int, spread: int, assignments: list[dict]) -> dict:
+    # v0.3.0 (CR-17 R3): the access facts replace the score and the severity.
+    for a in assignments:
+        a["direct_user"] = ptype == "User"
     return {
         "display_name": name,
         "principal_id": pid,
         "principal_type": ptype,
-        "cumulative_score": score,
-        "severity": severity,
-        "assignment_count": len(assignments),
-        "riskiest_role": assignments[0]["role_name"],
+        "rank": rank,
+        "resolution": "resolved",
         "group_member_count": 4 if ptype == "Group" else None,
+        "access_tier": assignments[0]["access_tier"],
+        "breadth": "resource_group",
+        "spread": spread,
+        "assignment_count": len(assignments),
+        "access_summary": f"{assignments[0]['role_name']} at resource group scope",
+        "capabilities": [f"judge-capability-{rank}"],
         "assignments": assignments,
     }
 
@@ -402,17 +413,17 @@ def _principal(pid: str, name: str, ptype: str, severity: str, score: int, assig
 def _fake_result(report_path: Path | None) -> dict:
     """
     A run_analysis result. The order of the principals is B, C, A. That is
-    not the order of severity, score or id. The GUI must keep it.
+    not the order of the names or the ids. The GUI must keep it.
     """
-    a = _principal(P_A, "judge-alpha", "User", "Critical", 130, [
-        _assignment("Judge Alpha Role", "rg-judge-alpha", "Critical", 100),
-        _assignment("Judge Alpha Second", "rg-judge-alpha-2", "Low", 30),
+    a = _principal(P_A, "judge-alpha", "User", 3, 2, [
+        _assignment("Judge Alpha Role", "rg-judge-alpha", "other", 0xa1),
+        _assignment("Judge Alpha Second", "rg-judge-alpha-2", "other", 0xa2),
     ])
-    b = _principal(P_B, "judge-beta", "Group", "High", 90, [
-        _assignment("Judge Beta Role", "rg-judge-beta", "High", 90),
+    b = _principal(P_B, "judge-beta", "Group", 1, 1, [
+        _assignment("Judge Beta Role", "rg-judge-beta", "change_access", 0xa3),
     ])
-    c = _principal(P_C, "judge-gamma", "ServicePrincipal", "Medium", 200, [
-        _assignment("Judge Gamma Role", "rg-judge-gamma", "Medium", 200, sub=SUB_B),
+    c = _principal(P_C, "judge-gamma", "ServicePrincipal", 2, 1, [
+        _assignment("Judge Gamma Role", "rg-judge-gamma", "full_control", 0xa4, sub=SUB_B),
     ])
     return {
         "summary": {
@@ -422,13 +433,29 @@ def _fake_result(report_path: Path | None) -> dict:
             "principals_found": 3,
             "ai_enrichment": False,
         },
-        "subscriptions": [{"id": SUB_A, "name": "judge-sub-a"}, {"id": SUB_B, "name": "judge-sub-b"}],
-        "subscription_risk_ranking": [
-            {"id": SUB_B, "name": "judge-sub-b", "total_score": 200, "assignment_count": 1, "principal_count": 1},
-            {"id": SUB_A, "name": "judge-sub-a", "total_score": 220, "assignment_count": 3, "principal_count": 2},
+        # v0.3.0 (CR-17 R2): the subscription items replace the risk ranking.
+        "subscriptions": [
+            {
+                "id": SUB_A, "name": "judge-sub-a", "assignment_count": 3, "principal_count": 2,
+                "change_access_principals": 1, "full_control_principals": 0, "owner_count": 0,
+                "owner_flags": [], "direct_user_assignments": 2,
+            },
+            {
+                "id": SUB_B, "name": "judge-sub-b", "assignment_count": 1, "principal_count": 1,
+                "change_access_principals": 0, "full_control_principals": 1, "owner_count": 1,
+                "owner_flags": [{
+                    "flag": "single_owner",
+                    "policy": "There should be more than one owner assigned to your subscription",
+                    "basis": "microsoft_rule",
+                    "source": "https://learn.microsoft.com/azure/governance/policy/samples/pci-dss-3-2-1#requirement-7",
+                }],
+                "direct_user_assignments": 0,
+            },
         ],
         "role_classifications": [],
         "principals": [b, c, a],
+        "orphaned_assignments": [],
+        "unresolved_principal_count": 0,
         "report_id": report_path.stem if report_path else None,
         "report_path": str(report_path) if report_path else None,
     }
@@ -942,14 +969,16 @@ def test_y1d_import_does_not_import_webview(tmp_path, module) -> None:
 
 
 def test_y1e_version_in_pyproject() -> None:
+    # CR-17 J14: the version is 0.3.0.
     version = _pyproject()["project"]["version"]
-    assert version == "0.2.0", version
+    assert version == "0.3.0", version
 
 
 def test_y1e_version_in_package() -> None:
     import arri
 
-    assert arri.__version__ == "0.2.0", arri.__version__
+    # CR-17 J14: the version is 0.3.0.
+    assert arri.__version__ == "0.3.0", arri.__version__
 
 
 # ===========================================================================
@@ -1235,16 +1264,16 @@ def test_y2f_results_keep_run_analysis_data_and_order(ctx) -> None:
     )
     for got, want in zip(principals, fake_result["principals"]):
         values = list(got.values())
-        for field in ("display_name", "principal_type", "severity", "cumulative_score", "riskiest_role"):
+        for field in ("display_name", "principal_type", "rank", "access_summary", "resolution"):
             assert want[field] in values, f"principal {want['principal_id']}: no {field} value {want[field]!r}"
 
     summary = {k: fake_result["summary"][k] for k in ("subscriptions_analyzed", "total_assignments", "unique_roles_assigned")}
     assert _has_subset_dict(result, summary), f"results() has no tenant summary {summary}: {result!r}"
-    assert _has_list_of_subsets(result, fake_result["subscription_risk_ranking"]), (
-        f"results() has no subscription ranking in the order of run_analysis: {result!r}"
+    assert _has_list_of_subsets(result, fake_result["subscriptions"]), (
+        f"results() has no subscription items in the order of run_analysis: {result!r}"
     )
-    lines = [v for v in _walk(result) if isinstance(v, str) and "judgment" in v.lower()]
-    assert lines, f"results() has no scoring basis line that says the weights are judgment: {result!r}"
+    lines = [v for v in _walk(result) if isinstance(v, str) and "arri's choice" in v.lower()]
+    assert lines, f"results() has no ranking basis line (CR-17 A9): {result!r}"
 
 
 def test_y2f_results_demo_order_is_run_analysis_order(ctx) -> None:
@@ -1277,9 +1306,8 @@ def test_y2g_principal_gives_its_assignments(ctx) -> None:
     text = _dump(result)
     alpha = next(p for p in fake_result["principals"] if p["principal_id"] == P_A)
     for assignment in alpha["assignments"]:
-        for field in ("role_name", "classification", "severity", "triggering_action", "source"):
+        for field in ("role_name", "classification", "access_tier", "triggering_action", "source", "assignment_id"):
             assert json.dumps(assignment[field]) in text, f"principal(P_A) has no {field} {assignment[field]!r}"
-        assert any(v == assignment["score"] for v in _walk(result)), f"no score {assignment['score']}"
         assert assignment["scope"] in text or assignment["scope_display_name"] in text, "no scope"
         assert assignment["subscription_id"] in text or "judge-sub-a" in text, "no subscription"
     assert "Judge Beta Role" not in text and "Judge Gamma Role" not in text, (
@@ -1513,22 +1541,39 @@ G3_SUMMARY = {
     "principals_found": int,
     "ai_enrichment": bool,
 }
-G3_RANKING = {"id": str, "name": str, "total_score": _NUM, "assignment_count": int, "principal_count": int}
+# v0.3.0 (CR-17 R2 to R4, G4): the subscription items (R2) replace the risk
+# ranking, and the access facts replace the score and the severity.
+G3_RANKING = {
+    "id": str,
+    "name": str,
+    "assignment_count": int,
+    "principal_count": int,
+    "change_access_principals": int,
+    "full_control_principals": int,
+    "owner_count": int,
+    "owner_flags": list,
+    "direct_user_assignments": int,
+}
 G3_RESULT_PRINCIPAL = {
     "principal_id": str,
     "display_name": str,
     "principal_type": str,
-    "severity": str,
-    "cumulative_score": _NUM,
-    "assignment_count": int,
-    "riskiest_role": str,
+    "rank": int,
+    "resolution": str,
     "group_member_count": (int, type(None)),
+    "access_tier": str,
+    "breadth": str,
+    "spread": int,
+    "assignment_count": int,
+    "access_summary": str,
+    "capabilities": list,
 }
 G3_ASSIGNMENT = {
     "role_name": str,
     "classification": str,
-    "score": _NUM,
-    "severity": str,
+    "access_tier": str,
+    "assignment_id": str,
+    "direct_user": bool,
     "triggering_action": _STR_OR_NONE,
     "basis": _STR_OR_NONE,
     "source": _STR_OR_NONE,
@@ -1614,18 +1659,22 @@ def test_g3_results_shape_demo(ctx) -> None:
     result = api.results()
     _assert_shape(
         result,
-        {"ok": bool, "summary": dict, "subscription_risk_ranking": list, "scoring_basis": str, "principals": list},
+        {
+            "ok": bool, "summary": dict, "subscriptions": list, "ranking_basis": str, "principals": list,
+            "orphaned_assignments": list, "unresolved_principal_count": int,
+        },
         "results()",
     )
     assert result["ok"] is True
     _assert_shape(result["summary"], G3_SUMMARY, "results() summary")
-    assert result["subscription_risk_ranking"] and result["principals"]
-    for item in result["subscription_risk_ranking"]:
+    assert result["subscriptions"] and result["principals"]
+    for item in result["subscriptions"]:
         _assert_shape(item, G3_RANKING, "results() ranking item")
     for item in result["principals"]:
         # CR-13 Z4d adds "explained" to each principal item of results().
         _assert_shape(item, {**G3_RESULT_PRINCIPAL, "explained": bool}, "results() principal item")
-    assert "judgment" in result["scoring_basis"].lower(), result["scoring_basis"]
+    # v0.3.0 (CR-17 A9): the ranking-basis line replaces the scoring line.
+    assert "arri's choice" in result["ranking_basis"].lower(), result["ranking_basis"]
 
 
 def test_g3_principal_shape_demo(ctx) -> None:
@@ -1664,13 +1713,16 @@ def test_g3_fake_api_uses_the_same_keys() -> None:
     for keys in (G3_STATUS, G3_PROGRESS, G3_RESULT_PRINCIPAL):
         for key in keys:
             assert re.search(rf"\b{key}\s*:", text), f"fake_api.js has no key {key}"
-    for key in ("subscriptions", "summary", "subscription_risk_ranking", "scoring_basis", "principals", "assignments", "path"):
+    for key in ("subscriptions", "summary", "ranking_basis", "principals", "assignments", "path",
+                "orphaned_assignments", "unresolved_principal_count"):
         assert re.search(rf"\b{key}\s*:", text), f"fake_api.js has no key {key}"
     data = json.loads(re.search(r"var DATA = (\{.*?\n  \});", text, re.S).group(1))
     for item in data["subscriptions"]:
         assert set(item) == set(G3_SUBSCRIPTION)
     assert set(data["summary"]) == set(G3_SUMMARY)
-    for item in data["subscription_risk_ranking"]:
+    # The fake keeps the R2 items in DATA.ranking. results() gives them as
+    # "subscriptions" (the list_subscriptions items keep DATA.subscriptions).
+    for item in data["ranking"]:
         assert set(item) == set(G3_RANKING)
     for principal in data["principals"]:
         assert set(principal) == set(G3_DETAIL_PRINCIPAL)
@@ -1698,7 +1750,7 @@ def _root_mg_result(report_path: Path | None, signed_in_as: bool) -> dict:
         result["summary"]["signed_in_as"] = {"username": "judge-user@example.test", "tenant_id": TENANT}
     alpha = next(p for p in result["principals"] if p["principal_id"] == P_A)
     alpha["display_name"] = f"judge-alpha ({TENANT})"
-    alpha["riskiest_role"] = f"Judge Root Role {TENANT}"
+    alpha["access_summary"] = f"Judge Root Role {TENANT} at management group scope"
     root = alpha["assignments"][0]
     root.update(
         {
@@ -1714,7 +1766,7 @@ def _root_mg_result(report_path: Path | None, signed_in_as: bool) -> dict:
             "subscription_id": TENANT,
         }
     )
-    for item in result["subscription_risk_ranking"]:
+    for item in result["subscriptions"]:
         item["name"] = f"{item['name']} {TENANT}"
     return result
 
@@ -2418,10 +2470,10 @@ def test_y5c_screen_texts() -> None:
     assert re.search(r"<progress\b|progress[-_]?bar", text, re.I), "no progress bar"
 
 
-def test_y5c_severity_has_color() -> None:
+def test_y5c_page_has_color() -> None:
+    # v0.3.0 (CR-17 X4) removes the severities, so the old check of a style
+    # for each severity is removed. The page still sets colors.
     css = "\n".join(p.read_text(encoding="utf-8") for p in _web_files() if p.suffix == ".css").lower()
-    missing = [s for s in ("critical", "high", "medium", "low") if s not in css]
-    assert not missing, f"style.css has no style for the severities {missing}"
     assert re.search(r"\b(?:color|background(?:-color)?)\s*:", css), "style.css sets no color"
 
 

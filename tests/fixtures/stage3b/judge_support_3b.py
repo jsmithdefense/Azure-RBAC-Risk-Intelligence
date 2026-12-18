@@ -972,6 +972,21 @@ class Env:
 
         self.mp.setattr(urllib.request, "urlopen", urlopen)
 
+        # CR-17 J32: an opener of build_opener() (for example the J20 opener
+        # with no redirect) does not use urlopen. Block the same hosts in
+        # OpenerDirector.open. A loopback request continues.
+        real_open = urllib.request.OpenerDirector.open
+
+        def opener_open(opener, fullurl, *args: Any, **kwargs: Any):
+            target = getattr(fullurl, "full_url", fullurl)
+            host = urllib.parse.urlparse(str(target)).hostname or ""
+            if host in _LOOPBACK_HOSTS:
+                return real_open(opener, fullurl, *args, **kwargs)
+            hosts.append(host)
+            raise urllib.error.URLError("judge: the network is blocked")
+
+        self.mp.setattr(urllib.request.OpenerDirector, "open", opener_open)
+
     # -- Modules under test ------------------------------------------------
 
     @property
@@ -1175,8 +1190,8 @@ def run_cli(env: Env, capsys, argv: list[str], stdin: str = "", module: str | No
     return CliRun(code, out, err + extra_err, exc)
 
 
-# Answers for a scan with no model: subscriptions 0 (all), PDF N,
-# remediation N.
+# Answers for a scan with no model: subscriptions 0 (all), PDF N. The last
+# N was for the remediation question (removed in CR-18).
 SCAN_INPUT = "0\nN\nN\n"
 
 

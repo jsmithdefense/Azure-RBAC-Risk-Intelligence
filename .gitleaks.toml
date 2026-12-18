@@ -32,4 +32,9 @@ regexes = [
   '''your_key_here''',
   '''<your-[a-z-]+>''',
   '''sk-or-v1-<''',
+  # These are the IDs of two Microsoft built-in role definitions in the test
+  # fixtures: User Access Administrator and Key Vault Secrets User. Microsoft
+  # publishes them. They are not credentials.
+  '''18d7d88d-d35e-4fb5-a5c3-7773c20a72d9''',
+  '''4633458b-17de-408a-b874-0445c86b69e6''',
 ]

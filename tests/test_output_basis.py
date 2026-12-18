@@ -59,10 +59,12 @@ def test_explain_role_returns_basis_and_source() -> None:
 
 
 def test_taxonomy_resource_states_weights_basis() -> None:
+    # v0.3.0 (CR-17 M2) removes the weights and their basis from the resource.
+    import json
+
     out = capability_taxonomy()
-    assert out.get("weights_basis") == "tool_judgment", f"got {out.get('weights_basis')!r}"
-    names = [c["name"] for c in out["classifications"]]
-    assert "security_visibility" not in names
+    assert "weights_basis" not in out, f"got {out.get('weights_basis')!r}"
+    assert "security_visibility" not in json.dumps(out)
 
 
 if __name__ == "__main__":

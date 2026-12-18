@@ -105,15 +105,25 @@ jobs:
         # That namespace has no network interface that is up. Thus each
         # outbound connection fails. The runner itself keeps its network.
         # The first command proves the block. The demo then runs as the
-        # runner user, with the answers 0, S, N and N on stdin.
+        # runner user. It asks two questions in v0.3.0: the subscriptions
+        # (answer 0, all) and the PDF export (answer N). With no AI model, it
+        # asks no AI question. pipefail makes the step fail when arri exits
+        # with an error. The checks find the access summary heading and the
+        # demo owner, and they make sure that no line names a remediation
+        # (CR-18 K11).
         run: |
+          set -o pipefail
           me="$(id -un)"
           sudo unshare --net -- sudo -u "$me" env PATH="$PATH" HOME="$HOME" \
             python -c "import socket, sys; s = socket.socket(); s.settimeout(3); sys.exit(0 if s.connect_ex(('1.1.1.1', 443)) else 1)"
           sudo unshare --net -- sudo -u "$me" env PATH="$PATH" HOME="$HOME" \
-            sh -c "printf '0\nS\nN\nN\n' | arri --demo" | tee demo-output.txt
-          grep -q "TENANT-LEVEL RISK SUMMARY" demo-output.txt
+            sh -c "printf '0\nN\n' | arri --demo 2>&1" | tee demo-output.txt
+          grep -q "TENANT-LEVEL ACCESS SUMMARY" demo-output.txt
           grep -q "demo-owner" demo-output.txt
+          if grep -qi "remediation" demo-output.txt; then
+            echo "The demo output names a remediation."
+            exit 1
+          fi
 
   gitleaks:
     runs-on: ubuntu-24.04

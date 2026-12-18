@@ -42,6 +42,8 @@
  *                  changed" (R5).
  *   ?fail=server_call_endpoint_changed the second explain() call gives a
  *                  model server text with "endpoint changed" at once (R5).
+ *   ?orphans=none  results() gives no orphaned assignment (CR-17, O4).
+ *   ?unresolved=0  results() gives unresolved_principal_count 0 (CR-17, O4).
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
  * Lead ruling G3 (CR-12): these success shapes are the contract. The real
@@ -53,7 +55,10 @@
  * the key actions of the AI result: the result is {summary, model}, and the
  * summary is the insight text ("Capability Summary:" and "If Compromised:").
  * The CR-16 review (R1) makes save_model_settings, save_api_key and
- * clear_api_key give the busy error while a job runs.
+ * clear_api_key give the busy error while a job runs. CR-17 (G4) removes
+ * the score and the severity: results() gives subscriptions (the R2 items),
+ * ranking_basis (the A9 line), the principals with the rank and the access
+ * facts, orphaned_assignments and unresolved_principal_count.
  */
 (function () {
   "use strict";
@@ -73,44 +78,64 @@
     ],
     "summary": {
       "subscriptions_analyzed": 2,
-      "total_assignments": 20,
-      "unique_roles_assigned": 12,
-      "principals_found": 12,
+      "total_assignments": 17,
+      "unique_roles_assigned": 11,
+      "principals_found": 11,
       "ai_enrichment": false
     },
-    "subscription_risk_ranking": [
-      {
-        "id": "00000000-0000-0000-0000-000000000001",
-        "name": "demo-sub-prod",
-        "total_score": 545,
-        "assignment_count": 11,
-        "principal_count": 9
-      },
+    "ranking": [
       {
         "id": "00000000-0000-0000-0000-000000000002",
         "name": "demo-sub-dev",
-        "total_score": 485,
-        "assignment_count": 9,
-        "principal_count": 7
+        "assignment_count": 8,
+        "principal_count": 6,
+        "change_access_principals": 2,
+        "full_control_principals": 2,
+        "owner_count": 0,
+        "owner_flags": [],
+        "direct_user_assignments": 5
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "demo-sub-prod",
+        "assignment_count": 10,
+        "principal_count": 8,
+        "change_access_principals": 1,
+        "full_control_principals": 3,
+        "owner_count": 1,
+        "owner_flags": [
+          {
+            "flag": "single_owner",
+            "policy": "There should be more than one owner assigned to your subscription",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/governance/policy/samples/pci-dss-3-2-1#requirement-7"
+          }
+        ],
+        "direct_user_assignments": 7
       }
     ],
-    "scoring_basis": "Scoring: the weights and the severity thresholds are tool judgment. ARRI sets these numbers. Microsoft does not give them.",
+    "ranking_basis": "Ranking: principals that can change access come first, then principals with full control, then the rest. Inside each tier, a wider scope ranks higher, then more scopes of that width. Microsoft defines both tiers (privileged administrator roles) and the scope hierarchy; putting the tier before the scope is ARRI's choice. ARRI reads Azure RBAC role assignments as assigned: it does not expand group members, and it does not read PIM eligible assignments, deny assignments or conditions.",
     "principals": [
       {
         "display_name": "demo-owner",
         "principal_id": "00000000-0000-0000-0000-000000000011",
         "principal_type": "User",
-        "cumulative_score": 200,
-        "severity": "Critical",
-        "assignment_count": 3,
-        "riskiest_role": "Owner",
+        "rank": 1,
+        "resolution": "resolved",
         "group_member_count": null,
+        "access_tier": "change_access",
+        "breadth": "subscription",
+        "spread": 2,
+        "assignment_count": 3,
+        "access_summary": "Owner at subscription scope on 2 scopes",
+        "capabilities": [
+          "credential_access"
+        ],
         "assignments": [
           {
             "role_name": "Owner",
             "classification": "privilege_escalation",
-            "score": 75,
-            "severity": "Critical",
+            "access_tier": "change_access",
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -118,13 +143,14 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000001",
             "scope_type": "subscription",
             "scope_display_name": "subscription",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a1",
+            "direct_user": true
           },
           {
             "role_name": "User Access Administrator",
             "classification": "privilege_escalation",
-            "score": 75,
-            "severity": "Critical",
+            "access_tier": "change_access",
             "triggering_action": "microsoft.authorization/*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -132,13 +158,14 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000002",
             "scope_type": "subscription",
             "scope_display_name": "subscription",
-            "subscription_id": "00000000-0000-0000-0000-000000000002"
+            "subscription_id": "00000000-0000-0000-0000-000000000002",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a2",
+            "direct_user": true
           },
           {
             "role_name": "Key Vault Administrator",
             "classification": "credential_access",
-            "score": 50,
-            "severity": "Medium",
+            "access_tier": "other",
             "triggering_action": "microsoft.keyvault/vaults/*",
             "basis": "microsoft_documented",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault",
@@ -146,75 +173,9 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app",
             "scope_type": "resource_group",
             "scope_display_name": "rg-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
-          }
-        ]
-      },
-      {
-        "display_name": "demo-stacker",
-        "principal_id": "00000000-0000-0000-0000-000000000017",
-        "principal_type": "User",
-        "cumulative_score": 195,
-        "severity": "Critical",
-        "assignment_count": 4,
-        "riskiest_role": "Contributor",
-        "group_member_count": null,
-        "assignments": [
-          {
-            "role_name": "Contributor",
-            "classification": "resource_control_broad",
-            "score": 50,
-            "severity": "Medium",
-            "triggering_action": "*",
-            "basis": "microsoft_rule",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app",
-            "scope_type": "resource_group",
-            "scope_display_name": "rg-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
-          },
-          {
-            "role_name": "Key Vault Secrets User",
-            "classification": "credential_access",
-            "score": 50,
-            "severity": "Medium",
-            "triggering_action": "microsoft.keyvault/vaults/secrets/getsecret/action",
-            "basis": "microsoft_documented",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app",
-            "scope_type": "resource_group",
-            "scope_display_name": "rg-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
-          },
-          {
-            "role_name": "Contributor",
-            "classification": "resource_control_broad",
-            "score": 50,
-            "severity": "Medium",
-            "triggering_action": "*",
-            "basis": "microsoft_rule",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app",
-            "scope_type": "resource_group",
-            "scope_display_name": "rg-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000002"
-          },
-          {
-            "role_name": "Storage Blob Data Contributor",
-            "classification": "data_write",
-            "score": 45,
-            "severity": "Medium",
-            "triggering_action": "microsoft.storage/storageaccounts/blobservices/containers/blobs/delete",
-            "basis": "microsoft_rule",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-data",
-            "scope_type": "resource_group",
-            "scope_display_name": "rg-data",
-            "subscription_id": "00000000-0000-0000-0000-000000000002"
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a3",
+            "direct_user": true
           }
         ]
       },
@@ -222,17 +183,20 @@
         "display_name": "demo-ci-pipeline",
         "principal_id": "00000000-0000-0000-0000-000000000018",
         "principal_type": "ServicePrincipal",
-        "cumulative_score": 135,
-        "severity": "Critical",
-        "assignment_count": 2,
-        "riskiest_role": "Role Based Access Control Administrator",
+        "rank": 2,
+        "resolution": "resolved",
         "group_member_count": null,
+        "access_tier": "change_access",
+        "breadth": "resource_group",
+        "spread": 1,
+        "assignment_count": 2,
+        "access_summary": "Role Based Access Control Administrator at resource group scope",
+        "capabilities": [],
         "assignments": [
           {
             "role_name": "Role Based Access Control Administrator",
             "classification": "privilege_escalation",
-            "score": 75,
-            "severity": "Critical",
+            "access_tier": "change_access",
             "triggering_action": "microsoft.authorization/roleassignments/write",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -240,13 +204,14 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app",
             "scope_type": "resource_group",
             "scope_display_name": "rg-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000002"
+            "subscription_id": "00000000-0000-0000-0000-000000000002",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a4",
+            "direct_user": false
           },
           {
             "role_name": "Contributor",
             "classification": "resource_control_broad",
-            "score": 60,
-            "severity": "High",
+            "access_tier": "full_control",
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -254,33 +219,9 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app",
             "scope_type": "resource_group",
             "scope_display_name": "rg-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000002"
-          }
-        ]
-      },
-      {
-        "display_name": "demo-group",
-        "principal_id": "00000000-0000-0000-0000-000000000016",
-        "principal_type": "Group",
-        "cumulative_score": 65,
-        "severity": "High",
-        "assignment_count": 1,
-        "riskiest_role": "Contributor",
-        "group_member_count": 4,
-        "assignments": [
-          {
-            "role_name": "Contributor",
-            "classification": "resource_control_broad",
-            "score": 65,
-            "severity": "High",
-            "triggering_action": "*",
-            "basis": "microsoft_rule",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002",
-            "scope_type": "subscription",
-            "scope_display_name": "subscription",
-            "subscription_id": "00000000-0000-0000-0000-000000000002"
+            "subscription_id": "00000000-0000-0000-0000-000000000002",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a5",
+            "direct_user": false
           }
         ]
       },
@@ -288,17 +229,20 @@
         "display_name": "demo-contributor",
         "principal_id": "00000000-0000-0000-0000-000000000012",
         "principal_type": "User",
-        "cumulative_score": 60,
-        "severity": "High",
-        "assignment_count": 1,
-        "riskiest_role": "Contributor",
+        "rank": 3,
+        "resolution": "resolved",
         "group_member_count": null,
+        "access_tier": "full_control",
+        "breadth": "subscription",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Contributor at subscription scope",
+        "capabilities": [],
         "assignments": [
           {
             "role_name": "Contributor",
             "classification": "resource_control_broad",
-            "score": 60,
-            "severity": "High",
+            "access_tier": "full_control",
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -306,7 +250,183 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000001",
             "scope_type": "subscription",
             "scope_display_name": "subscription",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a6",
+            "direct_user": true
+          }
+        ]
+      },
+      {
+        "display_name": "demo-group",
+        "principal_id": "00000000-0000-0000-0000-000000000016",
+        "principal_type": "Group",
+        "rank": 3,
+        "resolution": "resolved",
+        "group_member_count": 4,
+        "access_tier": "full_control",
+        "breadth": "subscription",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Contributor at subscription scope; group, 4 direct members",
+        "capabilities": [],
+        "assignments": [
+          {
+            "role_name": "Contributor",
+            "classification": "resource_control_broad",
+            "access_tier": "full_control",
+            "triggering_action": "*",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002",
+            "scope_type": "subscription",
+            "scope_display_name": "subscription",
+            "subscription_id": "00000000-0000-0000-0000-000000000002",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000002/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a7",
+            "direct_user": false
+          }
+        ]
+      },
+      {
+        "display_name": "demo-stacker",
+        "principal_id": "00000000-0000-0000-0000-000000000017",
+        "principal_type": "User",
+        "rank": 5,
+        "resolution": "resolved",
+        "group_member_count": null,
+        "access_tier": "full_control",
+        "breadth": "resource_group",
+        "spread": 2,
+        "assignment_count": 4,
+        "access_summary": "Contributor at resource group scope on 2 scopes",
+        "capabilities": [
+          "credential_access",
+          "data_write"
+        ],
+        "assignments": [
+          {
+            "role_name": "Contributor",
+            "classification": "resource_control_broad",
+            "access_tier": "full_control",
+            "triggering_action": "*",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app",
+            "scope_type": "resource_group",
+            "scope_display_name": "rg-app",
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a8",
+            "direct_user": true
+          },
+          {
+            "role_name": "Key Vault Secrets User",
+            "classification": "credential_access",
+            "access_tier": "other",
+            "triggering_action": "microsoft.keyvault/vaults/secrets/getsecret/action",
+            "basis": "microsoft_documented",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app",
+            "scope_type": "resource_group",
+            "scope_display_name": "rg-app",
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000a9",
+            "direct_user": true
+          },
+          {
+            "role_name": "Contributor",
+            "classification": "resource_control_broad",
+            "access_tier": "full_control",
+            "triggering_action": "*",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app",
+            "scope_type": "resource_group",
+            "scope_display_name": "rg-app",
+            "subscription_id": "00000000-0000-0000-0000-000000000002",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000aa",
+            "direct_user": true
+          },
+          {
+            "role_name": "Storage Blob Data Contributor",
+            "classification": "data_write",
+            "access_tier": "other",
+            "triggering_action": "microsoft.storage/storageaccounts/blobservices/containers/blobs/delete",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-data",
+            "scope_type": "resource_group",
+            "scope_display_name": "rg-data",
+            "subscription_id": "00000000-0000-0000-0000-000000000002",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-data/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ab",
+            "direct_user": true
+          }
+        ]
+      },
+      {
+        "display_name": "Identity not found",
+        "principal_id": "00000000-0000-0000-0000-00000000001d",
+        "principal_type": "User",
+        "rank": 6,
+        "resolution": "not_found",
+        "group_member_count": null,
+        "access_tier": "full_control",
+        "breadth": "resource_group",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Contributor at resource group scope",
+        "capabilities": [],
+        "assignments": [
+          {
+            "role_name": "Contributor",
+            "classification": "resource_control_broad",
+            "access_tier": "full_control",
+            "triggering_action": "*",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old",
+            "scope_type": "resource_group",
+            "scope_display_name": "rg-old",
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ac",
+            "direct_user": true
+          }
+        ]
+      },
+      {
+        "display_name": "demo-auditor",
+        "principal_id": "00000000-0000-0000-0000-00000000001c",
+        "principal_type": "User",
+        "rank": 7,
+        "resolution": "resolved",
+        "group_member_count": null,
+        "access_tier": "other",
+        "breadth": "management_group",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Reader at management group scope",
+        "capabilities": [
+          "read_only"
+        ],
+        "assignments": [
+          {
+            "role_name": "Reader",
+            "classification": "read_only",
+            "access_tier": "other",
+            "triggering_action": "*/read",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/providers/Microsoft.Management/managementGroups/demo-mg",
+            "scope_type": "management_group",
+            "scope_display_name": "demo-mg",
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/providers/Microsoft.Management/managementGroups/demo-mg/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ad",
+            "direct_user": true
           }
         ]
       },
@@ -314,17 +434,22 @@
         "display_name": "demo-backup-identity",
         "principal_id": "00000000-0000-0000-0000-000000000019",
         "principal_type": "ManagedIdentity",
-        "cumulative_score": 60,
-        "severity": "High",
-        "assignment_count": 1,
-        "riskiest_role": "Storage Blob Data Reader",
+        "rank": 8,
+        "resolution": "resolved",
         "group_member_count": null,
+        "access_tier": "other",
+        "breadth": "subscription",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Storage Blob Data Reader at subscription scope",
+        "capabilities": [
+          "data_read"
+        ],
         "assignments": [
           {
             "role_name": "Storage Blob Data Reader",
             "classification": "data_read",
-            "score": 60,
-            "severity": "High",
+            "access_tier": "other",
             "triggering_action": "microsoft.storage/storageaccounts/blobservices/containers/blobs/read",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
@@ -332,85 +457,9 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000001",
             "scope_type": "subscription",
             "scope_display_name": "subscription",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
-          }
-        ]
-      },
-      {
-        "display_name": "demo-secrets-app",
-        "principal_id": "00000000-0000-0000-0000-000000000013",
-        "principal_type": "ServicePrincipal",
-        "cumulative_score": 50,
-        "severity": "Medium",
-        "assignment_count": 1,
-        "riskiest_role": "Key Vault Secrets User",
-        "group_member_count": null,
-        "assignments": [
-          {
-            "role_name": "Key Vault Secrets User",
-            "classification": "credential_access",
-            "score": 50,
-            "severity": "Medium",
-            "triggering_action": "microsoft.keyvault/vaults/secrets/getsecret/action",
-            "basis": "microsoft_documented",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.KeyVault/vaults/kv-demo-app",
-            "scope_type": "resource",
-            "scope_display_name": "rg-app/kv-demo-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
-          }
-        ]
-      },
-      {
-        "display_name": "demo-user-alice",
-        "principal_id": "00000000-0000-0000-0000-00000000001b",
-        "principal_type": "User",
-        "cumulative_score": 50,
-        "severity": "Medium",
-        "assignment_count": 1,
-        "riskiest_role": "Virtual Machine Contributor",
-        "group_member_count": null,
-        "assignments": [
-          {
-            "role_name": "Virtual Machine Contributor",
-            "classification": "credential_access",
-            "score": 50,
-            "severity": "Medium",
-            "triggering_action": "microsoft.storage/storageaccounts/listkeys/action",
-            "basis": "microsoft_documented",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/storage#microsoftstorage",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app",
-            "scope_type": "resource_group",
-            "scope_display_name": "rg-app",
-            "subscription_id": "00000000-0000-0000-0000-000000000002"
-          }
-        ]
-      },
-      {
-        "display_name": "demo-identity",
-        "principal_id": "00000000-0000-0000-0000-000000000014",
-        "principal_type": "ManagedIdentity",
-        "cumulative_score": 45,
-        "severity": "Medium",
-        "assignment_count": 1,
-        "riskiest_role": "Storage Blob Data Contributor",
-        "group_member_count": null,
-        "assignments": [
-          {
-            "role_name": "Storage Blob Data Contributor",
-            "classification": "data_write",
-            "score": 45,
-            "severity": "Medium",
-            "triggering_action": "microsoft.storage/storageaccounts/blobservices/containers/blobs/delete",
-            "basis": "microsoft_rule",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-data/providers/Microsoft.Storage/storageAccounts/stdemodata",
-            "scope_type": "resource",
-            "scope_display_name": "rg-data/stdemodata",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ae",
+            "direct_user": false
           }
         ]
       },
@@ -418,17 +467,22 @@
         "display_name": "demo-network-team",
         "principal_id": "00000000-0000-0000-0000-00000000001a",
         "principal_type": "Group",
-        "cumulative_score": 40,
-        "severity": "Medium",
+        "rank": 9,
+        "resolution": "resolved",
+        "group_member_count": null,
+        "access_tier": "other",
+        "breadth": "resource_group",
+        "spread": 1,
         "assignment_count": 1,
-        "riskiest_role": "Network Contributor",
-        "group_member_count": 3,
+        "access_summary": "Network Contributor at resource group scope; group, unknown direct members",
+        "capabilities": [
+          "resource_control_narrow"
+        ],
         "assignments": [
           {
             "role_name": "Network Contributor",
             "classification": "resource_control_narrow",
-            "score": 40,
-            "severity": "Medium",
+            "access_tier": "other",
             "triggering_action": "microsoft.network/*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
@@ -436,11 +490,93 @@
             "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-network",
             "scope_type": "resource_group",
             "scope_display_name": "rg-network",
-            "subscription_id": "00000000-0000-0000-0000-000000000001"
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-network/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000af",
+            "direct_user": false
+          }
+        ]
+      },
+      {
+        "display_name": "demo-user-alice",
+        "principal_id": "00000000-0000-0000-0000-00000000001b",
+        "principal_type": "User",
+        "rank": 9,
+        "resolution": "resolved",
+        "group_member_count": null,
+        "access_tier": "other",
+        "breadth": "resource_group",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Virtual Machine Contributor at resource group scope",
+        "capabilities": [
+          "credential_access"
+        ],
+        "assignments": [
+          {
+            "role_name": "Virtual Machine Contributor",
+            "classification": "credential_access",
+            "access_tier": "other",
+            "triggering_action": "microsoft.storage/storageaccounts/listkeys/action",
+            "basis": "microsoft_documented",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/storage#microsoftstorage",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app",
+            "scope_type": "resource_group",
+            "scope_display_name": "rg-app",
+            "subscription_id": "00000000-0000-0000-0000-000000000002",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/rg-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000b0",
+            "direct_user": true
+          }
+        ]
+      },
+      {
+        "display_name": "00000000-0000-0000-0000-00000000001e",
+        "principal_id": "00000000-0000-0000-0000-00000000001e",
+        "principal_type": "ServicePrincipal",
+        "rank": 11,
+        "resolution": "unresolved",
+        "group_member_count": null,
+        "access_tier": "other",
+        "breadth": "resource",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Reader at resource scope",
+        "capabilities": [
+          "read_only"
+        ],
+        "assignments": [
+          {
+            "role_name": "Reader",
+            "classification": "read_only",
+            "access_tier": "other",
+            "triggering_action": "*/read",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.KeyVault/vaults/kv-demo-app",
+            "scope_type": "resource",
+            "scope_display_name": "rg-app/kv-demo-app",
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-app/providers/Microsoft.KeyVault/vaults/kv-demo-app/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000b1",
+            "direct_user": false
           }
         ]
       }
-    ]
+    ],
+    "orphaned_assignments": [
+      {
+        "assignment_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ac",
+        "principal_id": "00000000-0000-0000-0000-00000000001d",
+        "principal_type": "User",
+        "role": "Contributor",
+        "role_definition_id": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+        "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old",
+        "scope_type": "resource_group",
+        "subscription_id": "00000000-0000-0000-0000-000000000001",
+        "remove_command": "az role assignment delete --ids /subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ac"
+      }
+    ],
+    "unresolved_principal_count": 1
   };
 
   var params = new URLSearchParams(window.location.search);
@@ -469,10 +605,13 @@
   var changeMode = params.get("change");
   var progressMode = params.get("progress");
   var failText = {
-    settings_changed: "The AI model settings changed. Click Explain again.",
+    settings_changed: "The AI model settings changed. Click Summarize with AI again.",
     server_endpoint_changed: "Fake model server: the endpoint changed upstream (HTTP 502).",
     server_settings_changed: "Fake model server: the settings changed on the server side."
   }[params.get("fail")] || null;
+  // CR-17 (G2, O4): the scan has no orphan, or no unresolved principal.
+  var noOrphans = params.get("orphans") === "none";
+  var noUnresolved = params.get("unresolved") === "0";
   var failCallText = params.get("fail") === "server_call_endpoint_changed"
     ? "Fake model server: the endpoint changed its address (HTTP 409)."
     : null;
@@ -580,14 +719,14 @@
     return /[\u0000-\u001f\u007f]/.test(text);
   }
 
-  // The insight of CR-15 (I3, I4): the text layout of the report, with no
-  // recommended actions and no remediation actions.
+  // The insight of CR-15 (I3, I4): the text layout of the report. It has
+  // the two insight parts only, and no action.
   function fakeAi(p) {
     var a = p.assignments[0];
     var extra = htmlText ? " <img src=x onerror=alert(1)><b>bold</b>" : "";
     return {
       summary:
-        "Capability Summary:\n- " + p.display_name + " can change " + p.riskiest_role + " resources (fake AI text)." + extra + "\n\n" +
+        "Capability Summary:\n- " + p.display_name + " can change " + p.assignments[0].role_name + " resources (fake AI text)." + extra + "\n\n" +
         "If Compromised:\n- An attacker who controls " + p.display_name + " could use " + a.role_name + " at " + a.scope +
         " to change the resources there (fake AI text).",
       model: settings.model
@@ -728,8 +867,8 @@
         })[0];
         return [(n + 1) / (subscriptionIds.length + 2), "Analyzing " + sub.name];
       });
-      steps.push([(subscriptionIds.length + 1) / (subscriptionIds.length + 2), "Scoring assignments"]);
-      steps.push([1, "Resolving principal names"]);
+      steps.push([(subscriptionIds.length + 1) / (subscriptionIds.length + 2), "Classifying assignments"]);
+      steps.push([1, "Checking principals (" + DATA.principals.length + " of " + DATA.principals.length + ")"]);
       runSteps(steps, function () {
         if (failScan) {
           job = { state: "error", fraction: job.fraction, message: "", error: "Fake scan failure." };
@@ -762,24 +901,32 @@
       if (current === null) {
         return error("No results. Run a scan first.");
       }
+      var orphans = noOrphans ? [] : current.orphaned_assignments;
+      var unresolved = noUnresolved ? 0 : current.unresolved_principal_count;
       return later({
         ok: true,
         summary: current.summary,
-        subscription_risk_ranking: current.subscription_risk_ranking,
-        scoring_basis: current.scoring_basis,
+        subscriptions: current.ranking,
+        ranking_basis: current.ranking_basis,
         principals: current.principals.map(function (p) {
           return {
             principal_id: p.principal_id,
             display_name: p.display_name,
             principal_type: p.principal_type,
-            severity: p.severity,
-            cumulative_score: p.cumulative_score,
-            assignment_count: p.assignment_count,
-            riskiest_role: p.riskiest_role,
+            rank: p.rank,
+            resolution: p.resolution,
             group_member_count: p.group_member_count,
+            access_tier: p.access_tier,
+            breadth: p.breadth,
+            spread: p.spread,
+            assignment_count: p.assignment_count,
+            access_summary: p.access_summary,
+            capabilities: p.capabilities,
             explained: !!explained[p.principal_id]
           };
-        })
+        }),
+        orphaned_assignments: orphans,
+        unresolved_principal_count: unresolved
       });
     },
 
@@ -810,7 +957,7 @@
     },
 
     // ---------------------------------------------------------------
-    // CR-13: Explain and the AI model settings (Z3a to Z3g)
+    // CR-13: the AI summary and the AI model settings (Z3a to Z3g)
     // ---------------------------------------------------------------
 
     model_settings: function () {
@@ -916,7 +1063,7 @@
       if (failEndpointChanged && explainCalls === 2) {
         // The error of lead ruling E15. Nothing starts.
         return error(
-          "The AI model endpoint changed after the confirm step. Click Explain again to see where the data goes. ARRI sent nothing."
+          "The AI model endpoint changed after the confirm step. Click Summarize with AI again to see where the data goes. ARRI sent nothing."
         );
       }
       if (failCallText && explainCalls === 2) {
@@ -927,7 +1074,7 @@
         confirmed[settings.base_url] = true;
       }
       var failThis = failExplain || ((failExplainOne || failText) && explainCalls === 2);
-      job = { state: "explaining", fraction: 0, message: "Explaining " + found.display_name, error: null };
+      job = { state: "explaining", fraction: 0, message: "Waiting for the model (" + settings.model + ") to summarize " + found.display_name + ".", error: null };
       // A job of some steps (CR-16, W9).
       runSteps([[0.3, "Sending the data"], [0.6, "Waiting for the model"], [0.9, "Saving the result"]], function () {
         if (failThis) {
@@ -940,7 +1087,7 @@
           return;
         }
         explained[found.principal_id] = fakeAi(found);
-        job = { state: "done", fraction: 1, message: "Explain complete.", error: null };
+        job = { state: "done", fraction: 1, message: "AI summary complete.", error: null };
         changeSettings();
       });
       return later({ ok: true });

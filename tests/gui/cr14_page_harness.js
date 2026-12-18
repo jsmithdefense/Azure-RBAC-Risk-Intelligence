@@ -906,11 +906,16 @@ const PRINCIPAL = {
   principal_id: P,
   display_name: "judge-alpha",
   principal_type: "User",
-  severity: "Critical",
-  cumulative_score: 75,
-  assignment_count: 1,
-  riskiest_role: "Owner",
+  // v0.3.0 (CR-17 R3, G4): the access facts replace the score and the severity.
+  rank: 1,
+  resolution: "resolved",
   group_member_count: null,
+  access_tier: "change_access",
+  breadth: "subscription",
+  spread: 1,
+  assignment_count: 1,
+  access_summary: "Owner at subscription scope",
+  capabilities: [],
 };
 
 const state = {
@@ -949,9 +954,14 @@ const handlers = {
       ? {
           ok: true,
           summary: { subscriptions_analyzed: 1, total_assignments: 1, unique_roles_assigned: 1, principals_found: 1, ai_enrichment: false },
-          subscription_risk_ranking: [{ id: SUB, name: "judge-sub-a", total_score: 75, assignment_count: 1, principal_count: 1 }],
-          scoring_basis: "judge basis",
+          subscriptions: [{
+            id: SUB, name: "judge-sub-a", assignment_count: 1, principal_count: 1, change_access_principals: 1,
+            full_control_principals: 0, owner_count: 1, owner_flags: [], direct_user_assignments: 1,
+          }],
+          ranking_basis: "judge basis",
           principals: [Object.assign({ explained: false }, PRINCIPAL)],
+          orphaned_assignments: [],
+          unresolved_principal_count: 0,
         }
       : { ok: false, error: "No results. Run a scan first." },
   principal: () =>

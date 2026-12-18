@@ -14,12 +14,10 @@ How the judge reads the contract:
 - R1 complete_json_with_usage: the request is the request of complete_json
   (the same body keys). "usage" is the object that the endpoint sent, with
   no change, or None when the reply has no "usage" key.
-- R1 enrich_principal_detail: the result has exactly the seven keys.
-  raw_action_count is the number of items in the model's
-  remediation_actions list, bad items included. kept_action_count is the
-  number of actions after the sanitizer. changed_action_count is the number
-  of kept actions that are not equal to the item that the model sent (the
-  PIM corrections). seconds is a number that is 0 or more.
+- R1 enrich_principal_detail: the result has the keys summary, usage and
+  seconds. seconds is a number that is 0 or more. CR-18 K1 removed the
+  actions: the result can have no actions and no action counts. If it has
+  "actions", the list is empty.
 - R1 "the only function in arri that makes the model call": outside
   llm_client.py, a call of complete_json, complete_json_with_usage or
   _post_chat is only in the function enrich_principal_detail of engine.py.
@@ -44,10 +42,11 @@ How the judge reads the contract:
   cost is None with no price. When each principal worked, it is the sum of
   the costs of the principals.
 - R2 a principal with a model error, ruling L7: ok is False, error is a
-  text, seconds is a number that is 0 or more, the three counts are 0 and
-  usage is None. The ruling does not give its estimated_cost_usd, so the
-  tests do not check that value, and they do not check the cost in totals
-  for a run with a price and an error.
+  text, seconds is a number that is 0 or more and usage is None. CR-18 K1
+  removed the action counts, so the tests do not check them. The ruling
+  does not give its estimated_cost_usd, so the tests do not check that
+  value, and they do not check the cost in totals for a run with a price
+  and an error.
 - R2 ruling L7: the output file is written also when no principal worked.
   sample_summary is then None or empty.
 - R2 "No AI model is configured": exit code 2, no request, also when only
@@ -91,23 +90,21 @@ js = sb.js
 
 from arri.llm_client import LLMConfig, LLMError  # noqa: E402
 
-_DETAIL_KEYS = {
-    "summary", "actions", "raw_action_count", "kept_action_count", "changed_action_count", "usage", "seconds",
-}
+# CR-18 K1: the keys that stay. The action keys can go.
+_DETAIL_KEYS = {"summary", "usage", "seconds"}
 _OUT_KEYS = {
     "model", "endpoint_host", "is_local", "is_loopback", "run_at", "arri_version", "principals", "totals",
     "sample_summary",
 }
-_OUT_PRINCIPAL_KEYS = {
-    "name", "ok", "error", "seconds", "raw_action_count", "kept_action_count", "changed_action_count", "usage",
-    "estimated_cost_usd",
-}
+# CR-18 K1: the keys that stay. The action counts can go.
+_OUT_PRINCIPAL_KEYS = {"name", "ok", "error", "seconds", "usage", "estimated_cost_usd"}
 _TOTALS_KEYS = {"principals", "ok", "errors", "seconds", "estimated_cost_usd"}
 _BODY_KEYS = {"model", "max_tokens", "temperature", "messages", "response_format"}
 # The prices of UsageModel.llm_config(pricing=True) with DEFAULT_USAGE:
 # 1234 / 1e6 * 1.5 + 321 / 1e6 * 4.0.
 _COST_WITH_USAGE = 0.003135
-_TOP3 = [js.DEMO_OWNER_ID, js.DEMO_STACKER_ID, js.DEMO_CI_ID]
+# The demo top 3 by CR-17 A3 (J11). See DEMO_TOP3 in the stage 3a support.
+_TOP3 = list(js.DEMO_TOP3)
 _NO_MODEL = "No AI model is configured"
 # This value is a dummy. It is not a key of a real service.
 _DUMMY_KEY = "judge-dummy-key-not-a-secret-3b"
@@ -136,14 +133,6 @@ def _demo_report() -> dict:
 
 def _principal(report: dict, pid: str) -> dict:
     return [p for p in report["principals"] if p["id"] == pid][0]
-
-
-def _two_plain_actions(payload: dict) -> dict:
-    """A model answer with two actions that the sanitizer does not change."""
-    reply = js.model_reply(payload)
-    actions = reply["remediation_actions"]
-    reply["remediation_actions"] = [actions[1], actions[3]]
-    return reply
 
 
 # ---------------------------------------------------------------------------
@@ -231,31 +220,13 @@ def test_r1_detail_keys_and_values(env, pid) -> None:
         assert len(model.requests) == 1, "expected exactly one model call"
         assert model.requests[0]["payload"] == payload
     assert isinstance(detail, dict)
-    assert set(detail) == _DETAIL_KEYS, sorted(detail)
+    assert _DETAIL_KEYS <= set(detail), sorted(detail)
     assert detail["summary"] == js.expected_summary_text(payload)
-    assert detail["actions"] == js.expected_actions(payload)
-    # The model sends four items: one is not a dict, and one is a PIM action
-    # that the sanitizer changes.
-    assert detail["raw_action_count"] == 4
-    assert detail["kept_action_count"] == 3
-    assert detail["changed_action_count"] == 1
+    assert not detail.get("actions"), f"CR-18 K1: the detail has actions: {detail.get('actions')!r}"
     assert detail["usage"] == sb.DEFAULT_USAGE
     seconds = detail["seconds"]
     assert isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
     assert 0 <= seconds < 30, seconds
-
-
-def test_r1_detail_counts_when_the_sanitizer_changes_nothing(env) -> None:
-    report = _demo_report()
-    principal = _principal(report, js.DEMO_OWNER_ID)
-    names = js.sub_names(report)
-    with sb.UsageModel(usage=None, reply_fn=_two_plain_actions) as model:
-        env.model = model
-        detail = _engine().enrich_principal_detail(principal, names, _cfg(model))
-    assert set(detail) == _DETAIL_KEYS
-    assert (detail["raw_action_count"], detail["kept_action_count"], detail["changed_action_count"]) == (2, 2, 0)
-    assert len(detail["actions"]) == 2
-    assert detail["usage"] is None
 
 
 def test_r1_detail_model_error_raises_llmerror(env) -> None:
@@ -268,7 +239,15 @@ def test_r1_detail_model_error_raises_llmerror(env) -> None:
         assert len(model.requests) == 1
 
 
-def test_r1_enrich_principal_gives_summary_and_actions_of_the_detail(env) -> None:
+def _summary_of(result):
+    """CR-18 K1: enrich_principal gives the text, or (text, []) ."""
+    if isinstance(result, tuple):
+        assert len(result) == 2 and result[1] == [], f"enrich_principal gave {result!r}"
+        return result[0]
+    return result
+
+
+def test_r1_enrich_principal_gives_the_summary_of_the_detail(env) -> None:
     engine = _engine()
     report = _demo_report()
     principal = _principal(report, js.DEMO_CI_ID)
@@ -278,8 +257,7 @@ def test_r1_enrich_principal_gives_summary_and_actions_of_the_detail(env) -> Non
         env.model = model
         result = engine.enrich_principal(principal, names, _cfg(model))
         assert len(model.requests) == 1
-    assert isinstance(result, tuple) and len(result) == 2
-    assert result == (js.expected_summary_text(payload), js.expected_actions(payload))
+    assert _summary_of(result) == js.expected_summary_text(payload)
 
 
 def test_r1_enrich_principal_uses_enrich_principal_detail(env) -> None:
@@ -292,20 +270,13 @@ def test_r1_enrich_principal_uses_enrich_principal_detail(env) -> None:
 
     def spy(report_principal, sub_id_to_name, cfg):
         calls.append((report_principal["id"], sub_id_to_name, cfg))
-        return {
-            "summary": "judge summary",
-            "actions": [{"title": "judge action"}],
-            "raw_action_count": 1,
-            "kept_action_count": 1,
-            "changed_action_count": 0,
-            "usage": None,
-            "seconds": 0.0,
-        }
+        # "actions" stays empty in the spy, for code that still reads it.
+        return {"summary": "judge summary", "actions": [], "usage": None, "seconds": 0.0}
 
     env.mp.setattr(engine, "enrich_principal_detail", spy)
     cfg = LLMConfig(base_url="http://127.0.0.1:9/v1", model=js.FAKE_MODEL_NAME)
     result = engine.enrich_principal(principal, names, cfg)
-    assert result == ("judge summary", [{"title": "judge action"}])
+    assert _summary_of(result) == "judge summary"
     assert calls == [(js.DEMO_OWNER_ID, names, cfg)]
 
 
@@ -460,11 +431,10 @@ def _check_totals(out: dict, principals: int, ok: int) -> dict:
 
 def _check_failed(p: dict) -> None:
     """Do the checks of ruling L7 on one principal with a model error."""
-    assert set(p) == _OUT_PRINCIPAL_KEYS, sorted(p)
+    assert _OUT_PRINCIPAL_KEYS <= set(p), sorted(p)
     assert p["ok"] is False, p
     assert isinstance(p["error"], str) and p["error"].strip(), p
     assert _is_number(p["seconds"]) and p["seconds"] >= 0, p
-    assert (p["raw_action_count"], p["kept_action_count"], p["changed_action_count"]) == (0, 0, 0), p
     assert p["usage"] is None, p
 
 
@@ -514,11 +484,10 @@ def test_r2_default_run_uses_the_top_three_demo_principals() -> None:
 def test_r2_default_run_principal_values() -> None:
     out = _default_result().out()
     for p in out["principals"]:
-        assert set(p) == _OUT_PRINCIPAL_KEYS, sorted(p)
+        assert _OUT_PRINCIPAL_KEYS <= set(p), sorted(p)
         assert p["ok"] is True, p
         assert p["error"] is None, p
         assert isinstance(p["seconds"], (int, float)) and not isinstance(p["seconds"], bool) and p["seconds"] >= 0
-        assert (p["raw_action_count"], p["kept_action_count"], p["changed_action_count"]) == (4, 3, 1), p
         assert p["usage"] == sb.DEFAULT_USAGE, p
         cost = p["estimated_cost_usd"]
         assert _is_number(cost), f"estimated_cost_usd with a price and a usage object: {cost!r}"
@@ -648,10 +617,10 @@ def test_r2_one_model_error_does_not_stop_the_run() -> None:
     _check_failed(out["principals"][0])
     _check_totals(out, principals=3, ok=2)
     for p in out["principals"][1:]:
-        assert p["error"] is None and p["kept_action_count"] == 3, p
+        assert p["error"] is None and p["ok"] is True, p
     # The sample is the first good summary: the second principal.
     report = _demo_report()
-    payload = js.expected_payload(_principal(report, js.DEMO_STACKER_ID), js.sub_names(report))
+    payload = js.expected_payload(_principal(report, _TOP3[1]), js.sub_names(report))
     assert out["sample_summary"] == js.expected_summary_text(payload)
     assert "Traceback" not in result.run.text
 

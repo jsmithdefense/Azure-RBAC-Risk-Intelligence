@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 import json
+import math
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import replace
-from typing import Any, NoReturn
+from dataclasses import dataclass, replace
+from typing import Any, Callable, NoReturn, Optional
 
 from azure.core.exceptions import ClientAuthenticationError
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import signin
 from .ai_enrichment import model_setup_note, run_ai_enrichment
-from .config_loader import load_risk_config
+from .config_loader import load_risk_config, print_weights_notice
 from .pdf_report import generate_pdf_report
 from .rbac_collector import (
     build_role_definition_lookup,
@@ -22,8 +25,41 @@ from .rbac_collector import (
     enumerate_subscriptions,
     select_subscriptions_interactive,
 )
-from .risk_model import score_records, scoring_label, scoring_metadata, summarize_principal_risk
-from .scope_utils import extract_scope_display_name
+from .risk_model import (
+    DEFAULT_BUCKET,
+    DIRECT_USER_NOTE,
+    DIRECT_USER_SOURCE,
+    EQUAL_RANK_TEXT,
+    NO_OWNER_TEXT,
+    NOT_CLASSIFIED_TEXT,
+    NOT_FOUND,
+    NOT_FOUND_NAME,
+    ORPHAN_HEADING,
+    ORPHAN_SOURCE,
+    OWNER_COUNT_NOTE,
+    OWNER_POLICY_SOURCE,
+    POLICY_SINGLE_OWNER,
+    POLICY_TOO_MANY_OWNERS,
+    RANKING_BASIS_TEXT,
+    RESOLVED,
+    TIER_LABELS,
+    TIER_ORDER,
+    UNRESOLVED,
+    access_summary,
+    access_tier,
+    classify_records,
+    dedupe_records,
+    member_count_text,
+    order_by_name,
+    display_orphan,
+    orphan_lines,
+    orphaned_assignments,
+    owner_flag_text,
+    rank_principals,
+    resolution_label,
+    subscription_summaries,
+)
+from .scope_utils import extract_scope_display_name, guid_group_names, mask_tenant
 from .report_writer import write_report
 from .role_taxonomy_generator import resolve_role_classification
 
@@ -72,7 +108,7 @@ def apply_classifications(scored: list, actions: dict, classifications: dict) ->
     """
     Copy the trigger, basis and source of each role onto its assignments.
 
-    score_records only knows the bucket. This step adds the rest of the
+    classify_records only knows the bucket. This step adds the rest of the
     resolve_role_classification result.
     """
     out = []
@@ -93,74 +129,206 @@ def apply_classifications(scored: list, actions: dict, classifications: dict) ->
     return out
 
 
+# Microsoft Graph v1.0: the endpoint of each principal type (CR-17 P2). A
+# managed identity is a service principal in Microsoft Entra ID.
+GRAPH_BASE = "https://graph.microsoft.com/v1.0"
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+_GRAPH_KINDS = ("users", "groups", "servicePrincipals")
+_KIND_OF_TYPE = {
+    "User": "users",
+    "Group": "groups",
+    "ServicePrincipal": "servicePrincipals",
+    "ManagedIdentity": "servicePrincipals",
+}
+_SELECT = {
+    "users": "displayName,userPrincipalName",
+    "groups": "displayName",
+    "servicePrincipals": "displayName,appId",
+}
+# The time limit of one Graph request, in seconds.
+GRAPH_TIMEOUT = 15
+# HTTP 429: the longest wait before the one retry, and the wait when
+# Retry-After is absent or not a number of seconds (CR-17 J21).
+GRAPH_RETRY_MAX_WAIT = 10.0
+GRAPH_RETRY_DEFAULT_WAIT = 2.0
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """
+    Refuse each redirect of Microsoft Graph (CR-17 J20).
+
+    The standard handler sends the request again to the new address, with
+    the Authorization header. This handler makes no second request. urllib
+    then raises HTTPError with the status code of the redirect. Thus the
+    bearer token never goes to a second host.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _retry_wait(headers: Any) -> float:
+    """Give the wait before the retry of a 429 reply, from Retry-After (J21)."""
+    try:
+        value = float(str(headers.get("Retry-After")).strip())
+    except Exception:  # noqa: BLE001  (an absent or bad header gives the default)
+        return GRAPH_RETRY_DEFAULT_WAIT
+    if not math.isfinite(value) or value < 0:
+        return GRAPH_RETRY_DEFAULT_WAIT
+    return min(value, GRAPH_RETRY_MAX_WAIT)
+
+
+def _graph_send(req: urllib.request.Request) -> tuple[int, bytes]:
+    """
+    Send one Graph request. Give (status, body).
+
+    - The opener follows no redirect (J20). A 3xx reply gives its status.
+    - HTTP 429: wait for Retry-After (at most 10 s), then send the request
+      one more time (J21). A second 429 gives 429.
+    - An HTTP error gives its status and an empty body.
+    Each other failure (time-out, network error) raises an exception.
+    """
+    for attempt in range(2):
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        try:
+            with opener.open(req, timeout=GRAPH_TIMEOUT) as resp:
+                status = getattr(resp, "status", None) or resp.getcode()
+                return int(status), resp.read()
+        except urllib.error.HTTPError as exc:
+            with contextlib.suppress(Exception):
+                exc.close()
+            if exc.code == 429 and attempt == 0:
+                time.sleep(_retry_wait(exc.headers))
+                continue
+            return int(exc.code), b""
+    return 429, b""
+
+
+def graph_endpoint_order(principal_type: Any) -> list[str]:
+    """
+    Give the Graph endpoints to try for one principal (CR-17 P2, J3, J17).
+
+    The endpoint of the type that Azure reported comes first. Then the other
+    endpoints come in the fixed order users, groups, servicePrincipals. Only
+    User, Group, ServicePrincipal and ManagedIdentity have endpoints. Each
+    other type (ForeignGroup, Device, Unknown, empty, None or a new value)
+    gives an empty list: ARRI sends no request, and the principal is
+    "unresolved". A false orphan with a delete command is worse than a
+    missed orphan (J17).
+    """
+    first = _KIND_OF_TYPE.get(principal_type) if isinstance(principal_type, str) else None
+    if not first:
+        return []
+    return [first] + [k for k in _GRAPH_KINDS if k != first]
+
+
+def _graph_token(credential: Any) -> str:
+    """Give a delegated Graph token. Each failure raises an exception."""
+    token = credential.get_token(GRAPH_SCOPE).token
+    if not isinstance(token, str) or not token:
+        raise ValueError("no Graph token")
+    return token
+
+
+def _graph_object(token: str, kind: str, principal_id: str) -> tuple[str, Any]:
+    """
+    Send one Graph request for one directory object.
+
+    Give ("ok", object) for HTTP 200 with a JSON object, ("404", None) for
+    HTTP 404, and ("other", None) for each other outcome.
+    """
+    url = (
+        f"{GRAPH_BASE}/{kind}/{urllib.parse.quote(principal_id, safe='')}"
+        f"?$select={_SELECT[kind]}"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    try:
+        status, body = _graph_send(req)
+        if status == 404:
+            return ("404", None)
+        if status != 200:
+            return ("other", None)
+        data = json.loads(body.decode("utf-8"))
+    except Exception:  # noqa: BLE001  (each other outcome is "unresolved", P2)
+        return ("other", None)
+    if not isinstance(data, dict):
+        return ("other", None)
+    return ("ok", data)
+
+
+def resolve_principal(
+    credential: Any,
+    principal_id: str,
+    principal_type: Any,
+) -> dict[str, str]:
+    """
+    Check one principal in Microsoft Graph (CR-17 P1 to P3, P6, J3).
+
+    Give {"resolution": ..., "name": ...}:
+    - "resolved": one endpoint answered HTTP 200 with a JSON object. The name
+      is displayName, then userPrincipalName, then appId, then the ID.
+    - "not_found": the three endpoints answered HTTP 404. The name is
+      "Identity not found", the text of the Azure portal.
+    - "unresolved": each other outcome (an HTTP error that is not 404, a
+      time-out, a network error, a reply that is not a JSON object, no Graph
+      token, an exception). The name is the ID.
+
+    The function tries the endpoint of the reported type first, then the
+    other two in the fixed order. It stops at the first HTTP 200. It needs
+    one to three requests (and one retry for each HTTP 429, J21). A type
+    without an endpoint gets no request and is "unresolved" (J17). It
+    never raises an Exception.
+    """
+    kinds = graph_endpoint_order(principal_type)
+    if not kinds:
+        # A type without an endpoint is "unresolved", with no request (J17).
+        return {"resolution": UNRESOLVED, "name": principal_id}
+    try:
+        token = _graph_token(credential)
+    except Exception:  # noqa: BLE001  (no token is "unresolved", P2)
+        return {"resolution": UNRESOLVED, "name": principal_id}
+
+    outcomes = []
+    for kind in kinds:
+        outcome, data = _graph_object(token, kind, principal_id)
+        if outcome == "ok":
+            name = data.get("displayName") or data.get("userPrincipalName") or data.get("appId") or principal_id
+            return {"resolution": RESOLVED, "name": str(name)}
+        outcomes.append(outcome)
+
+    if outcomes and all(o == "404" for o in outcomes):
+        return {"resolution": NOT_FOUND, "name": NOT_FOUND_NAME}
+    return {"resolution": UNRESOLVED, "name": principal_id}
+
+
 def resolve_principal_name(
     credential: Any,
     principal_id: str,
     principal_type: str,
 ) -> str:
-    """
-    Resolve a principal ID to a human-readable display name via Microsoft Graph.
-
-    Falls back to the raw principal_id if lookup fails or the principal type
-    is unsupported.
-    """
-    endpoint_map = {
-        "User": f"https://graph.microsoft.com/v1.0/users/{urllib.parse.quote(principal_id)}?$select=displayName,userPrincipalName",
-        "Group": f"https://graph.microsoft.com/v1.0/groups/{urllib.parse.quote(principal_id)}?$select=displayName",
-        "ServicePrincipal": f"https://graph.microsoft.com/v1.0/servicePrincipals/{urllib.parse.quote(principal_id)}?$select=displayName,appId",
-        "ManagedIdentity": f"https://graph.microsoft.com/v1.0/servicePrincipals/{urllib.parse.quote(principal_id)}?$select=displayName,appId",
-    }
-
-    url = endpoint_map.get(principal_type)
-    if not url:
-        return principal_id
-
-    try:
-        token = credential.get_token("https://graph.microsoft.com/.default").token
-
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/json",
-            },
-        )
-
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-
-        return (
-            data.get("displayName")
-            or data.get("userPrincipalName")
-            or data.get("appId")
-            or principal_id
-        )
-
-    except (
-        urllib.error.URLError,
-        urllib.error.HTTPError,
-        TimeoutError,
-        KeyError,
-        json.JSONDecodeError,
-    ):
-        return principal_id
+    """Give the display name of resolve_principal. Older code uses this name."""
+    return resolve_principal(credential, principal_id, principal_type)["name"]
 
 
 def get_group_member_count(
     credential: Any,
     group_id: str,
-) -> int:
+) -> Optional[int]:
     """
-    Get the member count for a group via Microsoft Graph.
-    
+    Get the number of direct members of a group via Microsoft Graph
+    (/groups/{id}/members/$count).
+
     Returns:
-        Number of members, or 0 if lookup fails
+        The number of direct members, or None when the count is not known
+        (CR-17 P5). A failure is never 0.
     """
-    url = f"https://graph.microsoft.com/v1.0/groups/{urllib.parse.quote(group_id)}/members/$count"
-    
+    url = f"{GRAPH_BASE}/groups/{urllib.parse.quote(group_id, safe='')}/members/$count"
+
     try:
-        token = credential.get_token("https://graph.microsoft.com/.default").token
-        
+        token = _graph_token(credential)
         req = urllib.request.Request(
             url,
             headers={
@@ -169,99 +337,53 @@ def get_group_member_count(
                 "ConsistencyLevel": "eventual",
             },
         )
-        
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            count = int(resp.read().decode("utf-8"))
-            return count
-    
-    except (
-        urllib.error.HTTPError,
-        urllib.error.URLError,
-        TimeoutError,
-        ValueError,
-    ):
-        return 0
+        status, body = _graph_send(req)
+        if status != 200:
+            return None
+        text = body.decode("utf-8").strip()
+        if not text.isdigit():
+            return None
+        return int(text)
+    except Exception:  # noqa: BLE001  (an unknown count is None, P5)
+        return None
 
 
-def calculate_subscription_risk_scores(
-    scored_assignments: list,
-    selected_subs: list,
-) -> list[dict]:
+def print_subscription_table(subscriptions: list[dict[str, Any]]) -> None:
     """
-    Calculate total risk score per subscription.
-    
-    Returns:
-        List of dicts with subscription info and risk scores, sorted by risk (highest first)
+    Print the subscription table (CR-17 R2). The numbers are columns, not a
+    rank. The order is by name.
     """
-    # Group assignments by subscription
-    sub_scores = {}
-    
-    for sa in scored_assignments:
-        sub_id = sa.record.subscription_id
-        if sub_id not in sub_scores:
-            sub_scores[sub_id] = {
-                'total_score': 0,
-                'assignment_count': 0,
-                'unique_principals': set(),
-            }
-        
-        sub_scores[sub_id]['total_score'] += sa.score
-        sub_scores[sub_id]['assignment_count'] += 1
-        sub_scores[sub_id]['unique_principals'].add(sa.record.principal_id)
-    
-    # Build subscription risk summaries
-    subscription_risks = []
-    
-    for sub in selected_subs:
-        sub_id = sub['id']
-        scores = sub_scores.get(sub_id, {'total_score': 0, 'assignment_count': 0, 'unique_principals': set()})
-        
-        subscription_risks.append({
-            'id': sub_id,
-            'name': sub['name'],
-            'total_score': scores['total_score'],
-            'assignment_count': scores['assignment_count'],
-            'principal_count': len(scores['unique_principals']),
-        })
-    
-    # Sort by total score (highest first)
-    subscription_risks.sort(key=lambda x: x['total_score'], reverse=True)
-    
-    return subscription_risks
-
-
-def print_subscription_risk_ranking(subscription_risks: list) -> None:
-    """
-    Print subscription risk ranking table.
-    """
-    print("SUBSCRIPTION RISK RANKING")
-    print("="*90)
-    print(f"{'Rank':<6} {'Subscription':<45} {'Risk Score':<12} {'Assignments':<13} {'Principals'}")
-    print("-" * 90)
-    
-    for idx, sub in enumerate(subscription_risks, 1):
+    print("SUBSCRIPTIONS")
+    print("=" * 110)
+    print(
+        f"{'Subscription':<34} {'Assignments':>11} {'Principals':>10} {'Change access':>13} "
+        f"{'Full control':>12} {'Owners':>6} {'Direct user':>11}  Owner flags"
+    )
+    print("-" * 110)
+    for sub in subscriptions:
         print(
-            f"{idx:<6} "
-            f"{sub['name']:<45} "
-            f"{sub['total_score']:<12} "
-            f"{sub['assignment_count']:<13} "
-            f"{sub['principal_count']}"
+            f"{sub['name']:<34} {sub['assignment_count']:>11} {sub['principal_count']:>10} "
+            f"{sub['change_access_principals']:>13} {sub['full_control_principals']:>12} "
+            f"{sub['owner_count']:>6} {sub['direct_user_assignments']:>11}  {owner_flag_text(sub)}"
         )
-    
+    print()
+    print(OWNER_COUNT_NOTE)
+    print(f"Owner flags: Azure Policy '{POLICY_TOO_MANY_OWNERS}' and '{POLICY_SINGLE_OWNER}'. Source: {OWNER_POLICY_SOURCE}")
+    if any(sub["owner_count"] == 0 for sub in subscriptions):
+        print(f"Owners 0: {NO_OWNER_TEXT}")
+    print(f"{DIRECT_USER_NOTE} Source: {DIRECT_USER_SOURCE}")
     print()
 
 
 def print_assigned_role_classifications(
     runtime_taxonomy: dict[str, str],
     runtime_actions: dict[str, str],
-    role_weights: dict[str, int],
 ) -> None:
     """
     Print each assigned role and the reason for its classification.
 
-    The most severe classification is first. The severity comes from the weights
-    in config/risk_weights.json. Do not add a second order in this module. One
-    order existed here before, and it disagreed with the weights.
+    The roles of the tier change_access come first, then full_control, then
+    the other roles (CR-17 A1). Inside one tier, the order is by role name.
     """
     print("Assigned roles:")
     print()
@@ -270,7 +392,7 @@ def print_assigned_role_classifications(
 
     rows = sorted(
         runtime_taxonomy.items(),
-        key=lambda item: (-role_weights.get(item[1], 0), item[0].lower()),
+        key=lambda item: (TIER_ORDER.index(access_tier(item[1])), item[0].lower()),
     )
 
     for role, bucket in rows:
@@ -314,6 +436,256 @@ def analyze_subscription(
     print(f"  Found {len(records)} role assignments across {len(runtime_taxonomy)} roles")
     
     return records, runtime_taxonomy, runtime_actions, runtime_classifications
+
+
+@dataclass
+class ScanResult:
+    """
+    The result of one scan (run_scan). The CLI, the analysis API, the
+    report writer and the MCP server all use it.
+    """
+
+    selected_subs: list
+    # Each assignment once (CR-17 S4).
+    records: list
+    taxonomies: dict
+    actions: dict
+    classifications: dict
+    classified: list
+    # Each principal of the scan, in the final order (rank, name, ID).
+    principals: list
+    # principal ID -> {"resolution", "name", "member_count"}.
+    facts: dict
+    subscriptions: list
+    orphans: list
+    unresolved_count: int
+    tenant_id: Optional[str] = None
+
+    def name(self, principal_id: str) -> str:
+        return str(self.facts.get(principal_id, {}).get("name") or principal_id)
+
+    def resolution(self, principal_id: str) -> str:
+        return str(self.facts.get(principal_id, {}).get("resolution") or UNRESOLVED)
+
+    def member_count(self, principal_id: str) -> Optional[int]:
+        return self.facts.get(principal_id, {}).get("member_count")
+
+    def access_summary(self, principal: Any) -> str:
+        return access_summary(principal, self.member_count(principal.principal_id))
+
+    def mask_ids(self) -> set[str]:
+        """
+        Give the values that the CLI shows as "<tenant-id>" (CR-17 J12, J23).
+
+        This is the tenant ID of the sign-in. When the scan does not know
+        it, each management-group name that is a GUID counts, because that
+        group can be the tenant root group.
+        """
+        if self.tenant_id:
+            return {self.tenant_id}
+        return guid_group_names(r.scope for r in self.records)
+
+    def mask(self, text: Any) -> str:
+        """Put "<tenant-id>" in place of each value of mask_ids() in a text."""
+        return mask_tenant(str(text), self.mask_ids())
+
+
+class _SelectionItem:
+    """One principal of the AI selection list of the CLI (CR-17 C1)."""
+
+    def __init__(self, principal: Any, scan: "ScanResult") -> None:
+        self.principal_id = principal.principal_id
+        self.principal_type = principal.principal_type
+        self.rank = principal.rank
+        self.access_summary = scan.access_summary(principal)
+
+
+def _checking_text(n: int, total: int) -> str:
+    return f"Checking principals ({n} of {total})"
+
+
+def run_scan(
+    selected_subs: list,
+    credential: Any,
+    cfg: Any,
+    *,
+    client_factory: Any = None,
+    resolver: Any = None,
+    member_lookup: Any = None,
+    resolve: bool = True,
+    tenant_id: Optional[str] = None,
+    progress: Optional[Callable[[float, float, str], None]] = None,
+    wrap: Optional[Callable[[], Any]] = None,
+) -> ScanResult:
+    """
+    Do the scan: collect, keep each assignment once, classify, rank, and
+    check each principal in Microsoft Graph.
+
+    The CLI and analysis_api.run_analysis both call this function. Thus the
+    two give the same ranking.
+
+    - resolver(credential, id, type) gives {"resolution", "name"}. The
+      default is resolve_principal (Microsoft Graph).
+    - member_lookup(credential, group_id) gives an int or None. The default
+      is get_group_member_count.
+    - resolve=False makes no Graph call. Then each principal is unresolved.
+    - progress(current, total, message) gets one call per subscription and
+      one call per principal ("Checking principals (n of N)", CR-17 P4).
+    - wrap() gives a context manager for each step that prints. The
+      analysis API uses it to send the printed lines to stderr.
+    """
+    resolver = resolver or resolve_principal
+    member_lookup = member_lookup or get_group_member_count
+    wrap = wrap or contextlib.nullcontext
+    total = float(len(selected_subs) + 1)
+    step = 0.0
+
+    def report(message: str) -> None:
+        nonlocal step
+        step += 1
+        if progress:
+            progress(step, total, message)
+
+    collected: list = []
+    taxonomies: dict = {}
+    actions: dict = {}
+    classifications: dict = {}
+    for sub in selected_subs:
+        report(f"Analyzing {sub['name']}")
+        with wrap():
+            records, taxonomy, acts, classes = analyze_subscription(
+                sub["id"], sub["name"], credential, cfg, client_factory=client_factory
+            )
+        collected.extend(records)
+        taxonomies.update(taxonomy)
+        actions.update(acts)
+        classifications.update(classes)
+
+    # An assignment at a management group or at root comes back from the
+    # list of each subscription. Keep it once (CR-17 S4).
+    records = dedupe_records(collected)
+
+    # Classify against the runtime taxonomy, not the static config taxonomy.
+    # Each role went through resolve_role_classification.
+    runtime_cfg = replace(cfg, role_taxonomy=taxonomies)
+    classified = apply_classifications(classify_records(records, runtime_cfg), actions, classifications)
+    ranked = rank_principals(classified)
+
+    # Check every principal, not only the top N, because an orphan can be
+    # anywhere in the list (CR-17 P4).
+    total = float(len(selected_subs) + len(ranked))
+    facts: dict = {}
+    for n, p in enumerate(ranked, 1):
+        report(_checking_text(n, len(ranked)))
+        if not resolve:
+            facts[p.principal_id] = {"resolution": UNRESOLVED, "name": p.principal_id, "member_count": None}
+            continue
+        with wrap():
+            out = resolver(credential, p.principal_id, p.principal_type)
+            resolution = out.get("resolution") if isinstance(out, dict) else None
+            if resolution not in (RESOLVED, NOT_FOUND, UNRESOLVED):
+                resolution = UNRESOLVED
+            name = out.get("name") if isinstance(out, dict) else None
+            if resolution == NOT_FOUND:
+                name = NOT_FOUND_NAME
+            elif resolution == UNRESOLVED or not name:
+                name = p.principal_id
+            count = None
+            if p.principal_type == "Group" and resolution == RESOLVED:
+                count = member_lookup(credential, p.principal_id)
+                if isinstance(count, bool) or not isinstance(count, int):
+                    count = None
+        facts[p.principal_id] = {"resolution": resolution, "name": str(name), "member_count": count}
+
+    names = {pid: f["name"] for pid, f in facts.items()}
+    principals = order_by_name(ranked, names)
+    resolutions = {pid: f["resolution"] for pid, f in facts.items()}
+
+    return ScanResult(
+        selected_subs=list(selected_subs),
+        records=records,
+        taxonomies=taxonomies,
+        actions=actions,
+        classifications=classifications,
+        classified=classified,
+        principals=principals,
+        facts=facts,
+        subscriptions=subscription_summaries(classified, selected_subs),
+        orphans=orphaned_assignments(principals, resolutions, tenant_id),
+        unresolved_count=sum(1 for r in resolutions.values() if r == UNRESOLVED),
+        tenant_id=tenant_id,
+    )
+
+
+def print_orphan_section(orphans: list, unresolved_count: int, tenant_ids: Any = None) -> None:
+    """
+    Print the orphan section (CR-17 O2 to O4). ARRI never runs a command.
+
+    tenant_ids: a tenant ID, a set of values to mask, or None. The lines
+    show "<tenant-id>" in place of each one (CR-17 J12, J23).
+    """
+    if isinstance(tenant_ids, str):
+        tenants = [tenant_ids]
+    else:
+        tenants = [t for t in (tenant_ids or []) if t]
+    orphans = [display_orphan(o, tenants) for o in orphans]
+    print(ORPHAN_HEADING)
+    print("=" * 90)
+    for line in orphan_lines(orphans, unresolved_count):
+        print(line)
+    if orphans:
+        print(f"Source: {ORPHAN_SOURCE}")
+        print("Run the command of each assignment yourself to remove it. ARRI does not remove it.")
+        print()
+        for o in orphans:
+            print(
+                f"- {o['role']} | Scope = {o['scope']} ({o['scope_type']}) | "
+                f"Principal = {o['principal_id']} ({o['principal_type'] or 'Unknown'})"
+            )
+            print(f"  {o['remove_command']}")
+    print()
+
+
+def print_principals(scan: ScanResult, principals: list) -> None:
+    """Print the principal list (CR-17 C1): rank, name, resolution, access, capabilities."""
+    print("Principals with the most access:")
+    print()
+    for p in principals:
+        name = scan.name(p.principal_id)
+        caps = ", ".join(p.capabilities) if p.capabilities else "none"
+        print(
+            scan.mask(
+                f"Rank {p.rank} | {name} | {resolution_label(scan.resolution(p.principal_id))} | "
+                f"{scan.access_summary(p)}"
+            )
+        )
+        member = ""
+        if p.principal_type == "Group":
+            member = f" | Members = {member_count_text(scan.member_count(p.principal_id))}"
+        print(
+            f"  Type = {p.principal_type} | ID = {p.principal_id} | "
+            f"Assignments = {p.assignment_count}{member} | Capabilities = {caps}"
+        )
+        for a in p.assignments:
+            r = a.record
+            scope_display = extract_scope_display_name(r.scope, r.scope_type, scan.tenant_id)
+            classification = a.bucket
+            if a.bucket == DEFAULT_BUCKET:
+                classification = f"{a.bucket} ({NOT_CLASSIFIED_TEXT})"
+            # The CLI shows "<tenant-id>" in place of the tenant ID (J12, J23).
+            print(
+                scan.mask(
+                    f"  - {r.role_name} | "
+                    f"Tier = {TIER_LABELS.get(a.access_tier, a.access_tier)} | "
+                    f"Action = {a.triggering_action or 'N/A'} | "
+                    f"Classification = {classification} | "
+                    f"Scope = {scope_display} ({r.scope_type}) | "
+                    f"Sub = ...{r.subscription_id[-8:]}"
+                )
+            )
+        print()
+    print(EQUAL_RANK_TEXT)
+    print()
 
 
 def _fail(message: str) -> NoReturn:
@@ -372,7 +744,25 @@ def _sign_in_for_scan() -> Any:
     return credential
 
 
+# A flag that v0.3.0 removed. ARRI does not change Azure (CR-18 K5).
+REMOVED_FLAG = "--allow-remove-assignments"
+REMOVED_FLAG_TEXT = f"{REMOVED_FLAG} was removed in v0.3.0. ARRI does not change Azure."
+
+
+def _stop_on_removed_flag(argv: list[str]) -> None:
+    """
+    Stop with exit code 2 when the command line has the removed flag (CR-18 K5).
+
+    This check comes before the parser, the sign-in and each call to Azure,
+    Graph or a model. Thus the flag never starts a part of a scan.
+    """
+    if any(arg == REMOVED_FLAG or arg.startswith(REMOVED_FLAG + "=") for arg in argv):
+        print(REMOVED_FLAG_TEXT, file=sys.stderr)
+        sys.exit(2)
+
+
 def _run() -> None:
+    _stop_on_removed_flag(sys.argv[1:])
     parser = argparse.ArgumentParser(
         description=(
             "ARRI: Azure RBAC Risk Intelligence. Without a command, ARRI scans "
@@ -391,15 +781,6 @@ def _run() -> None:
         help=(
             "Run on the demo tenant in the package. No Azure sign-in and no "
             "Azure call. All IDs are placeholders."
-        ),
-    )
-    parser.add_argument(
-        "--allow-remove-assignments",
-        action="store_true",
-        help=(
-            "Let the remediation engine remove role assignments. Without this "
-            "flag, each remove action is shown and blocked. With it, each "
-            "action still asks for y."
         ),
     )
     commands = parser.add_subparsers(dest="command", title="commands", metavar="{login,logout,gui}")
@@ -472,8 +853,9 @@ def _run() -> None:
         _logout_command()
         return
 
-    # Read the weights first. Thus a bad ARRI_RISK_WEIGHTS file stops the run
-    # before the sign-in and before the scan.
+    # v0.3.0 has no weights (CR-17 X2). Tell the user once when the old
+    # variable is set, and continue. ARRI does not read that file.
+    print_weights_notice()
     try:
         cfg = load_risk_config()
     except (OSError, ValueError) as exc:
@@ -488,8 +870,9 @@ def _run() -> None:
         credential = demo.DemoCredential()
         available_subs = demo.enumerate_subscriptions(credential)
         client_factory = demo.DemoAuthorizationClient
-        name_lookup = demo.principal_name
+        resolver = demo.resolve_principal
         member_lookup = demo.group_member_count
+        tenant_id = None
     else:
         credential = _sign_in_for_scan()
         try:
@@ -497,8 +880,9 @@ def _run() -> None:
         except ClientAuthenticationError as exc:
             _fail(f"Azure did not accept the sign-in: {exc}")
         client_factory = AuthorizationManagementClient
-        name_lookup = resolve_principal_name
+        resolver = resolve_principal
         member_lookup = get_group_member_count
+        tenant_id = getattr(credential, "tenant_id", None)
 
     # Tell the user early which AI model settings are missing. The note is
     # one line on stderr. It never stops the scan, also with --quiet.
@@ -539,125 +923,60 @@ def _run() -> None:
     
     print(f"\nAnalyzing {len(selected_subs)} subscription(s)...\n")
 
-    # Collect data from all selected subscriptions
-    all_records = []
-    all_taxonomies = {}
-    all_actions = {}
-    all_classifications = {}
+    # The progress of the Graph checks (CR-17 P4). A terminal shows one line
+    # that changes. Other output gets the last line only.
+    tty = sys.stdout.isatty()
 
-    for sub in selected_subs:
-        records, taxonomy, actions, classifications = analyze_subscription(
-            sub['id'],
-            sub['name'],
-            credential,
-            cfg,
-            client_factory=client_factory,
-        )
-        
-        all_records.extend(records)
-        all_taxonomies.update(taxonomy)
-        all_actions.update(actions)
-        all_classifications.update(classifications)
+    def on_progress(current: float, total: float, message: str) -> None:
+        if tty and message.startswith("Checking principals"):
+            print(f"\r{message}", end="", flush=True)
 
-    # Aggregate and score across all subscriptions
-    runtime_cfg = replace(cfg, role_taxonomy=all_taxonomies)
-    scored = score_records(all_records, runtime_cfg)
-    
-    scored = apply_classifications(scored, all_actions, all_classifications)
-    
-    principal_summaries = summarize_principal_risk(scored, runtime_cfg)
-    
-    # Print tenant-level summary
+    scan = run_scan(
+        selected_subs,
+        credential,
+        cfg,
+        client_factory=client_factory,
+        resolver=resolver,
+        member_lookup=member_lookup,
+        tenant_id=tenant_id,
+        progress=on_progress,
+    )
+    if scan.principals:
+        if tty:
+            print()
+        else:
+            count = len(scan.principals)
+            print(_checking_text(count, count))
+
+    # Print the tenant summary
     print()
-    print("TENANT-LEVEL RISK SUMMARY")
+    print("TENANT-LEVEL ACCESS SUMMARY")
     print("="*90)
     print(f"Subscriptions analyzed: {len(selected_subs)}")
-    print(f"Role assignments: {len(all_records)}")
-    print(f"Unique roles: {len(all_taxonomies)}")
+    print(f"Role assignments: {len(scan.records)}")
+    print(f"Unique roles: {len(scan.taxonomies)}")
     print()
-    
-    # Calculate and display subscription risk scores
-    subscription_risks = calculate_subscription_risk_scores(scored, selected_subs)
-    print_subscription_risk_ranking(subscription_risks)
-    
-    name_cache: dict[tuple[str, str], str] = {}
-    member_count_cache: dict[str, int] = {}
-    top_principals = principal_summaries[:10]
 
-    for p in top_principals:
-        cache_key = (p.principal_id, p.principal_type)
-        if cache_key not in name_cache:
-            name_cache[cache_key] = name_lookup(
-                credential,
-                p.principal_id,
-                p.principal_type,
-            )
-        if p.principal_type == "Group" and p.principal_id not in member_count_cache:
-            member_count_cache[p.principal_id] = member_lookup(
-                credential,
-                p.principal_id,
-            )
+    print_subscription_table(scan.subscriptions)
+
+    top_principals = scan.principals[:10]
 
     if not args.quiet:
-        print_assigned_role_classifications(all_taxonomies, all_actions, cfg.role_weights)
+        print_assigned_role_classifications(scan.taxonomies, scan.actions)
+        print_principals(scan, top_principals)
 
-        print("Top risky principals:")
-        print()
+    print_orphan_section(scan.orphans, scan.unresolved_count, scan.mask_ids())
 
-        for p in top_principals:
-            cache_key = (p.principal_id, p.principal_type)
-            principal_name = name_cache[cache_key]
-
-            member_info = ""
-            if p.principal_type == "Group":
-                count = member_count_cache.get(p.principal_id, 0)
-                if count > 0:
-                    member_info = f" ({count} members)"
-
-            print(
-                f"Name = {principal_name}{member_info} | "
-                f"Type = {p.principal_type} | "
-                f"ID = {p.principal_id} | "
-                f"Severity = {p.cumulative_severity} | "
-                f"Score = {p.cumulative_score} | "
-                f"Assignments = {len(p.risky_assignments)} | "
-                f"Riskiest Role = {p.highest_assignment.record.role_name}"
-            )
-
-            for sa in p.risky_assignments:
-                r = sa.record
-                scope_display = extract_scope_display_name(r.scope, r.scope_type)
-                print(
-                    f"  - {sa.severity} | "
-                    f"{sa.score} | "
-                    f"{r.role_name} | "
-                    f"Action = {sa.triggering_action or 'N/A'} | "
-                    f"Classification = {sa.bucket} | "
-                    f"Scope = {scope_display} ({r.scope_type}) | "
-                    f"Sub = ...{r.subscription_id[-8:]}"
-                )
-
-            print()
-
-    report_path = write_report(
-        selected_subs=selected_subs,
-        all_records=all_records,
-        all_taxonomies=all_taxonomies,
-        all_actions=all_actions,
-        subscription_risks=subscription_risks,
-        top_principals=top_principals,
-        principal_names=name_cache,
-        group_member_counts=member_count_cache,
-        custom_weights=cfg.custom_weights,
-    )
-    # This line tells the user that the scores are tool judgment. Print it
-    # before the AI step, also with --quiet.
-    print(scoring_label(scoring_metadata(cfg.custom_weights)))
+    report_path = write_report(scan, top_principals)
+    # This line tells the user how ARRI ranks (CR-17 A9). Print it before
+    # the AI step, also with --quiet.
+    print(RANKING_BASIS_TEXT)
     print(f"Report saved to {report_path}")
+    names = {(p.principal_id, p.principal_type): scan.name(p.principal_id) for p in top_principals}
     run_ai_enrichment(
         report_path=report_path,
-        top_principals=top_principals,
-        principal_names=name_cache,
+        top_principals=[_SelectionItem(p, scan) for p in top_principals],
+        principal_names=names,
         selected_subs=selected_subs,
         quiet=args.quiet,
     )
@@ -676,21 +995,6 @@ def _run() -> None:
             print(f"PDF report saved to {pdf_path}")
         except Exception as exc:
             print(f"Failed to generate PDF report: {exc}")
-
-    try:
-        run_remediation = input("Run remediation engine? [y/N]: ").strip().lower()
-    except EOFError:
-        # End of input (a closed stdin) counts as N.
-        print()
-        run_remediation = "n"
-    if run_remediation == "y":
-        from .remediation_engine import run_remediation_engine
-        run_remediation_engine(
-            report_path,
-            credential,
-            allow_remove=args.allow_remove_assignments,
-            client_factory=client_factory,
-        )
 
 
 def main() -> None:

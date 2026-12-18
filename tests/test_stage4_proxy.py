@@ -724,7 +724,8 @@ def test_w5_graph_request_still_uses_the_proxy_after_a_local_request(guard, monk
         # proxy refuses it. Nothing goes out of the machine.
         tunnels = [r["target"] for r in proxy.requests if r["method"] == "CONNECT"]
         assert tunnels == ["graph.microsoft.com:443"], proxy.seen()
-    assert count == 0, count
+    # CR-17 P5 (J11): a failed count is None (unknown), not 0.
+    assert count is None, count
     assert guard.blocked == [], f"the Graph request did not use the proxy: {guard.blocked}"
 
 
@@ -746,8 +747,8 @@ def _child_proxy_env(proxy: _Server) -> dict[str, str]:
 
 def test_w6_cli_ai_step_uses_no_proxy_for_a_local_endpoint() -> None:
     # The input selects all subscriptions and the first principal. It says
-    # yes to the AI step with the loopback endpoint, and no to the PDF and to
-    # the remediation.
+    # yes to the AI step with the loopback endpoint, and no to the PDF. The
+    # last N was for the remediation question (removed in CR-18).
     stdin = js.SUBS_ALL + "1\ny\nN\nN\n"
     with js.FakeModel() as fake, _fake_proxy() as proxy:
         run = sb.run_demo(stdin, llm_config=fake.llm_config(), extra_env=_child_proxy_env(proxy))

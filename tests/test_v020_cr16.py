@@ -14,7 +14,7 @@ store. No test runs `arri login`, `arri logout` or `az`.
 How the judge reads the contract (assumptions where a ruling is silent):
 - The new controls have no element id in the contract. The harness finds
   them by their text: the step bar (the six step names in order), "Back",
-  "Next", "Skip AI", "Explain the ticked principals (N)", "Stop",
+  "Next", "Skip AI", "Summarize with AI (N)", "Stop",
   "Continue", "Cancel", "Set up the AI model", "Go to the report",
   "Export PDF", "Sign out". A button text can have more words after these
   words (for example "Stop after this principal").
@@ -34,7 +34,7 @@ How the judge reads the contract (assumptions where a ruling is silent):
   remote plans of the fake).
 - W9: the contract does not say where the run ends (step 5 or step 6).
   The tests go to the step that they need with Back or Next.
-- W9: the progress line "Explaining k of N: <name>" can show for a short
+- W9: the progress line "Summarizing k of N: <name>" can show for a short
   time only. The harness records each text that the page writes.
 - W12: the step bar can have no button; then only Back and Next are
   checked.
@@ -90,7 +90,7 @@ DEMO_CI = base.DEMO_CI
 STEP_NAMES = ["Sign in", "Subscriptions", "AI model", "Scan", "Insight", "Report"]
 
 # The CR-12 to CR-14 element ids at 2ce241c3 (W2). "ai-actions" is not in
-# the list (I5).
+# the list (I5). CR-17 J29 renames "scoring-basis" to "ranking-basis".
 OLD_IDS = [
     "demo-banner", "who", "open-settings", "error", "error-text", "error-close", "settings", "settings-close",
     "set-provider", "set-url", "set-url-state", "set-model", "set-model-state", "load-models", "set-model-list",
@@ -98,7 +98,7 @@ OLD_IDS = [
     "settings-clear-key", "settings-status", "start", "start-text", "tenant", "sign-in", "sign-out-box", "sign-out",
     "subs", "check-all", "sub-list", "sub-empty", "scan", "refresh-subs", "sub-count", "progress", "progress-title",
     "progress-bar", "progress-message", "results", "sum-subs", "sum-assignments", "sum-roles", "sum-principals",
-    "scoring-basis", "ranking-body", "export", "principal-body", "export-status", "detail", "detail-name",
+    "ranking-basis", "ranking-body", "export", "principal-body", "export-status", "detail", "detail-name",
     "detail-meta", "explain", "detail-close", "confirm", "confirm-endpoint", "confirm-leaves", "confirm-key",
     "confirm-size", "confirm-send", "confirm-cancel", "detail-body", "ai-section", "ai-label", "ai-summary",
 ]
@@ -119,15 +119,16 @@ SECURE_SETTINGS = {
 WINDOW_KWARGS = {"title": "ARRI", "width": 1180, "height": 800, "min_size": (860, 580), "text_select": True}
 START_KWARGS = {"debug": False, "private_mode": True, "http_server": True}
 
-# The fake data of tests/gui/fake_api.js, in ARRI order.
-FAKE_NAMES = ["demo-owner", "demo-stacker", "demo-ci-pipeline", "demo-group", "demo-contributor"]
+# The fake data of tests/gui/fake_api.js, in ARRI order (v0.3.0, CR-17: rank
+# order; demo-contributor and demo-group have the same rank 3).
+FAKE_NAMES = ["demo-owner", "demo-ci-pipeline", "demo-contributor", "demo-group", "demo-stacker"]
 FAKE_IDS = [
     "00000000-0000-0000-0000-000000000011",
-    "00000000-0000-0000-0000-000000000017",
     "00000000-0000-0000-0000-000000000018",
+    "00000000-0000-0000-0000-000000000012",
     "00000000-0000-0000-0000-000000000016",
 ]
-FAKE_ASSIGNMENTS = [3, 4, 2, 1, 1]
+FAKE_ASSIGNMENTS = [3, 2, 1, 1, 4]
 FAKE_SUB_IDS = ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"]
 FAKE_MODEL = "fake-model"
 FAKE_LOCAL_ENDPOINT = "fake-model via http://localhost:11434/v1 (local address)"
@@ -145,7 +146,8 @@ AI_LABEL = f"AI output from {FAKE_MODEL}. Check it before you act."
 NEXT = r"^next\b"
 BACK = r"^(←\s*)?back\b"
 SKIP_AI = r"^skip ai\b"
-EXPLAIN_TICKED = r"^explain the ticked principals"
+# CR-19 (L1): the count makes the difference from the button of one principal.
+EXPLAIN_TICKED = r"^summarize with ai \(\d+\)"
 STOP = r"^stop\b"
 CONTINUE = r"^continue\b"
 CANCEL = r"^cancel\b"
@@ -208,7 +210,7 @@ def _snap(label: str) -> dict:
 TO_STEP3 = [_settle(400), _click(NEXT), _wait_current("AI model")]
 TO_STEP4 = TO_STEP3 + [_click(SKIP_AI), _wait_current("Scan")]
 TO_STEP5 = TO_STEP4 + [{"do": "user_click", "id": "scan"}, _wait_current("Insight"), _settle(500)]
-# From step 5: Explain the ticked principals, then Send, then the run ends.
+# From step 5: Summarize with AI (N), then Send, then the run ends.
 RUN_3 = [
     _click(EXPLAIN_TICKED),
     {"do": "wait_for", "visible": "confirm", "timeout": 5000, "label": "confirm panel"},
@@ -466,10 +468,11 @@ def test_w7_first_three_are_ticked_and_the_count_follows_the_ticks(tmp_path) -> 
     assert all(r["box"] for r in rows), "W7: a principal row has no tick box"
     assert [r["checked"] for r in rows[:5]] == [True, True, True, False, False], f"W7: the first ticks: {[r['checked'] for r in rows]}"
     for i, name in enumerate(FAKE_NAMES):
-        assert rows[i]["text"].startswith(name), f"W7: row {i} is not {name} (ARRI order): {rows[i]['text']!r}"
+        # v0.3.0 (CR-17 G1): the Rank column comes before the name.
+        assert name in rows[i]["text"], f"W7: row {i} is not {name} (ARRI order): {rows[i]['text']!r}"
     for label, count in (("start", 3), ("two", 2), ("again", 3)):
         b = _button(out["snaps"][label], EXPLAIN_TICKED)
-        assert b, f"W8: no 'Explain the ticked principals (N)' button ({label})"
+        assert b, f"W8: no 'Summarize with AI (N)' button ({label})"
         assert f"({count})" in b["text"], f"W8: the button text is {b['text']!r}, expected the count ({count})"
     assert [r["checked"] for r in out["snaps"]["again"]["rows"][:5]] == [False, True, True, False, True]
     assert not out["snaps"]["two"]["visible"]["detail"], "W7: a click on a tick box opened the detail"
@@ -561,8 +564,8 @@ def test_w9_one_principal_at_a_time_with_progress(tmp_path) -> None:
     assert not bad, f"W9: an explain() call did not wait for the job before it: {bad}"
     writes = " | ".join(out["writes"])
     for k, name in enumerate(FAKE_NAMES[:3], 1):
-        assert re.search(rf"Explaining {k} of 3: {re.escape(name)}\b", writes), (
-            f"W9: the page did not show 'Explaining {k} of 3: {name}'"
+        assert re.search(rf"Summarizing {k} of 3: {re.escape(name)}\b", writes), (
+            f"W9: the page did not show 'Summarizing {k} of 3: {name}'"
         )
 
 
@@ -594,8 +597,9 @@ def test_w9_failed_principal_does_not_stop_the_run(tmp_path) -> None:
     _no_timeouts(out)
     assert len(_calls(out, "explain")) == 3, f"W9: a failed principal stopped the run: {len(_calls(out, 'explain'))} calls"
     text = out["snaps"]["six"]["page_text"]
-    assert "Fake model failure for demo-stacker." in text, f"W9/W10: step 6 does not keep the error of the failed principal: {text[-600:]!r}"
-    for name in ("demo-owner", "demo-stacker", "demo-ci-pipeline"):
+    # v0.3.0 (CR-17): the second ticked principal is demo-ci-pipeline (rank order).
+    assert "Fake model failure for demo-ci-pipeline." in text, f"W9/W10: step 6 does not keep the error of the failed principal: {text[-600:]!r}"
+    for name in FAKE_NAMES[:3]:
         assert name in text, f"W10: step 6 does not list {name}"
 
 
@@ -651,7 +655,9 @@ def _gui_pdf_names(ex, monkeypatch, fail_for: str | None = None) -> tuple[dict, 
 
     monkeypatch.setattr(pdf_report, "SimpleDocTemplate", Recording)
     exported = api.export_pdf()
-    heads = [i for i, t in enumerate(captured) if t.startswith("Section 5")]
+    # v0.3.0 (CR-17) can add a section, so the judge finds the AI section by
+    # its words, not by its number.
+    heads = [i for i, t in enumerate(captured) if re.match(r"^Section \d+: AI\b", t)]
     section = captured[heads[0]:] if heads else []
     return exported, section
 

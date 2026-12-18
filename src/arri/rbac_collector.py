@@ -90,6 +90,20 @@ def build_role_definition_lookup(
     return lookup
 
 
+def _guid(role_definition_id: str) -> str:
+    return (role_definition_id or "").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def _by_guid(role_lookup: Dict[str, str]) -> Dict[str, str]:
+    """
+    Give the role names by role definition GUID.
+
+    An assignment at a management group or at root can have a role
+    definition ID without the subscription part. The GUID is the same.
+    """
+    return {_guid(rd_id): name for rd_id, name in role_lookup.items()}
+
+
 def collect_role_assignments(
     authz: AuthorizationManagementClient,
     subscription_id: str,
@@ -103,6 +117,12 @@ def collect_role_assignments(
     - scope defaults to subscription scope
     - role_name is resolved via role_lookup
     - scope_type is derived from the resolved scope string
+    - assignment_id is the id of the Azure role assignment object
+
+    The list of a subscription also gives the assignments at a management
+    group and at root above it (Microsoft Learn: a list at a scope gives the
+    assignments that are effective there). dedupe_records in risk_model
+    keeps each of them once.
     """
     target_scope = scope or f"/subscriptions/{subscription_id}"
     records: List[RoleAssignmentRecord] = []
@@ -110,7 +130,7 @@ def collect_role_assignments(
     for ra in authz.role_assignments.list_for_scope(target_scope):
         resolved_scope = ra.scope or target_scope
         rd_id = ra.role_definition_id or ""
-        role_name = role_lookup.get(rd_id, "UNKNOWN_ROLE")
+        role_name = role_lookup.get(rd_id) or _by_guid(role_lookup).get(_guid(rd_id), "UNKNOWN_ROLE")
 
         records.append(
             RoleAssignmentRecord(
@@ -121,6 +141,9 @@ def collect_role_assignments(
                 principal_type=ra.principal_type,
                 role_definition_id=rd_id,
                 role_name=role_name,
+                # The orphan list needs the ID of the Azure object (CR-17 O1).
+                assignment_id=getattr(ra, "id", None) or "",
+                found_in_subscriptions=(subscription_id,),
             )
         )
 

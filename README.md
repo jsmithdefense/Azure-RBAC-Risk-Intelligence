@@ -2,7 +2,7 @@
 
 Status: early release (v0.3.0). Not stable. See [What is validated](#what-is-validated).
 
-ARRI reads the role assignments of your Azure subscriptions. It puts each assigned role in a class by its permissions, and it ranks the principals (users, groups, service principals and managed identities) by their access: first the principals that can change access, then the principals with full control, then the rest. Inside each tier, a wider scope ranks higher. The result is one ranked list of who holds the most access across the subscriptions that you select. ARRI also lists the assignments of deleted principals ("Identity not found") and flags subscriptions with one owner or more than three owners. Where Microsoft documents a rule, the report gives the Microsoft Learn page.
+ARRI reads the role assignments of your Azure subscriptions. It puts each assigned role in a class by its permissions, and it ranks the principals (users, groups, service principals and managed identities) by their access: first the principals that can change access, then the principals with full control, then the principals that can change access only within a condition, then the rest. Inside each tier, a wider scope ranks higher. The result is one ranked list of who holds the most access across the subscriptions that you select. ARRI also lists the assignments of deleted principals ("Identity not found") and flags subscriptions with one owner or more than three owners. Where Microsoft documents a rule, the report gives the Microsoft Learn page.
 
 The scan needs no AI model. An optional AI step describes what each principal that you select can do, and what an attacker who controls it could do. ARRI describes access. It does not recommend changes, and it does not change Azure.
 
@@ -10,7 +10,7 @@ v0.3.0 changes the output. See [Breaking change in v0.3.0](#breaking-change-in-v
 
 **Not in this version:**
 
-- ARRI reads Azure role assignments only. It does not read Microsoft Entra directory roles, PIM eligible assignments, deny assignments or conditions (ABAC). See [Known limits](#known-limits).
+- ARRI reads Azure role assignments only. It does not read Microsoft Entra directory roles, PIM eligible assignments or deny assignments. It ranks by a condition only when the condition is a list of the roles that the holder can assign. See [Known limits](#known-limits).
 - A CLI scan shows and saves only the first 10 principals in the ranking. The orphan list holds the orphans of all principals.
 - The CLI always asks questions. It has no flag to run without them.
 
@@ -76,7 +76,7 @@ The window walks you through six steps. A step bar at the top shows the six step
 2. **Subscriptions:** select the subscriptions (all are selected first). **Next** needs at least one subscription.
 3. **AI model (optional):** set the AI model for the Insight step (see [Summarize with AI](#summarize-with-ai) below), or click **Skip AI**.
 4. **Scan:** click **Scan**. A progress bar shows the current step. When the scan is done, the window goes to the Insight step.
-5. **Insight:** read the tenant summary, the subscriptions table (owners, owner flags, direct user assignments), the top 10 principals in rank order and the assignments of deleted principals. Each principal row shows the rank, the name, the type, the result of the Graph check, the access summary, the capabilities and the number of assignments. Click a principal to see its assignments: role, class, tier, the action that decided the class, scope type, scope, subscription and the Microsoft Learn source. The first 3 principals are ticked. Change the ticks, then click **Summarize with AI (N)** to get the AI insight for each ticked principal. With no AI model, the step says "AI is off": go back to the AI model step or go on to the report.
+5. **Insight:** read the tenant summary, the subscriptions table (owners, owner flags, direct user assignments), the top 10 principals in rank order and the assignments of deleted principals. Each principal row shows the rank, the name, the type, the result of the Graph check, the access summary, the capabilities and the number of assignments. Click a principal to see its assignments: role, class, tier (with the result of the condition check), the action that decided the class, scope type, scope, subscription and the Microsoft Learn source. The first 3 principals are ticked. Change the ticks, then click **Summarize with AI (N)** to get the AI insight for each ticked principal. With no AI model, the step says "AI is off": go back to the AI model step or go on to the report.
 6. **Report:** the step lists the principals with insight and the principals that failed, with the error. Click **Export PDF** and select a file in the save dialog.
 
 A move between the steps keeps the results and the insight. When results exist, a click on **Scan** asks first: a new scan makes a new report. Export the PDF first if you want to keep the insight. While a job, a run or the PDF export runs, the AI model settings are locked.
@@ -127,7 +127,7 @@ SUBSCRIPTIONS
 Subscription                       Assignments Principals Change access Full control Owners Direct user  Owner flags
 --------------------------------------------------------------------------------------------------------------
 demo-sub-dev                                10          8             2            2      0           6  none
-demo-sub-prod                               14         12             1            3      1           8  single owner
+demo-sub-prod                               15         13             1            3      1           9  single owner
 ...
 Principals with the most access:
 
@@ -140,6 +140,11 @@ Rank 1 | demo-owner | Resolved | Owner at subscription scope on 2 scopes
 Rank 3 | demo-contributor | Resolved | Contributor at subscription scope
 ...
 Rank 3 | demo-group | Resolved | Contributor at subscription scope; group, 4 direct members
+...
+Rank 7 | demo-vault-admin | Resolved | Key Vault Data Access Administrator at resource group scope, limited by a condition
+  Type = User | ID = 00000000-0000-0000-0000-000000000020 | Assignments = 1 | Capabilities = none
+  - Key Vault Data Access Administrator | Tier = change access, limited by a condition | Action = microsoft.authorization/roleassignments/write | Classification = privilege_escalation | Scope = rg-app (resource_group) | Sub = ...00000001
+    Limited by a condition: can assign only Key Vault Administrator, Key Vault Certificates Officer, Key Vault Crypto Officer, Key Vault Crypto Service Encryption User, Key Vault Crypto User, Key Vault Reader, Key Vault Secrets Officer, Key Vault Secrets User.
 ...
 Assignments of deleted principals (Identity not found)
 ==========================================================================================
@@ -178,7 +183,7 @@ If a local model gives an answer that is cut off or empty, set a higher `max_tok
 2. Select the principals from a numbered list: numbers with commas (`1,3`), `0` for all, or `S` to skip.
 3. ARRI shows the endpoint, whether it is local or remote, and the estimated size. It asks `Proceed with AI enrichment? [y/N]`. Only `y` sends data.
 
-**What ARRI sends:** for each principal that you select, its ID, name, type, rank, tier, breadth, spread, access summary, capabilities and the result of the Graph check. For each of its assignments, ARRI sends the assignment ID, the role, the class, the tier, the permission that put the role in its class, the scope, the subscription and whether the principal is a user.
+**What ARRI sends:** for each principal that you select, its ID, name, type, rank, tier, breadth, spread, access summary, capabilities and the result of the Graph check. For each of its assignments, ARRI sends the assignment ID, the role, the class, the tier, the result of the condition check (the status, the names of the roles that the principal can assign, and the sentence that the report shows, but not the raw text of the condition), the permission that put the role in its class, the scope, the subscription and whether the principal is a user.
 
 **Local or remote:** an endpoint is local when its host is one of these:
 
@@ -229,7 +234,7 @@ ARRI reads the permissions of each role definition. The first class that matches
 
 | Class | The role can | Tier |
 |---|---|---|
-| `privilege_escalation` | write role assignments, role definitions or deny assignments, or elevate access | change access |
+| `privilege_escalation` | write role assignments, role definitions or deny assignments, or elevate access | change access, or "change access, limited by a condition" |
 | `resource_control_broad` | keep `*`, `*/write` or `*/delete` after its `notActions` | full control |
 | `credential_access` | get or reset a key, a secret, a token or a connection string | other |
 | `data_write` | change, delete, send, receive or sign data through the data plane | other |
@@ -240,7 +245,7 @@ ARRI reads the permissions of each role definition. The first class that matches
 
 ARRI gives no score. It ranks each principal by three keys, in this order:
 
-1. **Tier:** the best tier of its assignments. Microsoft defines both named tiers as [privileged administrator roles](https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition). Change access comes first: a role that can assign roles can give itself or others the Owner role.
+1. **Tier:** the best tier of its assignments. The order is change access, full control, "change access, limited by a condition", other. Microsoft defines the first two tiers as [privileged administrator roles](https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition). The limited tier is ARRI's choice (see [Conditions](#conditions-in-the-ranking)).
 2. **Breadth:** the widest scope of the assignments of that tier: root, management group, subscription, resource group, resource.
 3. **Spread:** the number of distinct scopes at that tier and breadth.
 
@@ -252,10 +257,25 @@ Principals with the same three keys have the same rank (1, 1, 3). Equal rank mea
 
 "Identity not found" also shows for a new principal while Microsoft Entra ID replicates it. If the principal is new, wait some minutes and scan again. Source: Microsoft Learn, "Troubleshoot Azure RBAC", the symptom "Role assignments with identity not found".
 
+### Conditions in the ranking
+
+A condition can [limit the roles that a principal can assign](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview). It can be on the role assignment or inside the role definition. Some built-in roles have one, for example [Key Vault Data Access Administrator](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview#built-in-roles-with-conditions).
+
+An assignment gets the tier "change access, limited by a condition" only when all of these are true:
+
+- The only privileged write that the role grants is to create role assignments. A condition on Owner or User Access Administrator does not change the tier.
+- The condition is a plain list of the roles that the principal can assign. It can also limit the principal types or the principals.
+- ARRI knows each role in the list, and no role in the list has the tier change access or full control.
+
+If the role also has full control, the tier is full control. Each other condition gets the text "Has a condition, not evaluated." and does not change the rank. In the subscriptions table, the columns "Change access" and "Full control" do not count a principal that a condition limits.
+
 ### Known limits
 
 - ARRI reads Azure RBAC role assignments as assigned. It does not expand group members: a group is one principal.
-- ARRI does not read PIM eligible assignments, deny assignments or conditions. A condition can limit what a role that assigns roles can do.
+- ARRI does not read PIM eligible assignments or deny assignments.
+- ARRI ranks by a condition only when the condition is a list of the roles that the holder can assign. Each other condition (for example a list of roles that the holder cannot assign) gets a label and does not change the rank. The limited tier is ARRI's choice, not a Microsoft tier.
+- Azure gives the conditions inside role definitions only from API version `2022-05-01-preview` ([change log](https://learn.microsoft.com/azure/templates/microsoft.authorization/change-log/roledefinitions)). If that read failed, ARRI uses the default API version, continues, and prints a notice: a role that a condition limits can then rank too high. The tests use fake clients for this read. It was not tested against live Azure.
+- The conditions in the packaged role data come from Microsoft Learn. Only the demo uses that data; a scan of a real tenant reads the conditions from Azure. Besides Owner, User Access Administrator and Role Based Access Control Administrator, 9 packaged roles that can change access have no condition on Microsoft Learn.
 - Management-group and root assignments show only as ARRI finds them through the subscriptions that you scan. ARRI calls no management-group API.
 - The check for deleted principals needs Graph read access. A guest account gets "Could not check".
 - The check costs one to three Graph lookups for each principal. Each lookup that gets a 429 answer is retried one time, so one principal needs at most 6 Graph requests. A group needs one more request for its member count (and one retry of it after a 429). A large tenant needs many requests.
@@ -290,7 +310,7 @@ Use a test tenant, not a production tenant.
 ARRI does not do these things. They are ideas for whoever builds on ARRI, with no plan or date:
 
 - **Microsoft Entra ID:** directory roles (for example Global Administrator), next to the Azure roles.
-- **More of Azure RBAC:** PIM eligible assignments, deny assignments, conditions on assignments (ABAC), a management-group API, and the members of a group as principals.
+- **More of Azure RBAC:** PIM eligible assignments, deny assignments, more forms of conditions (for example a list of roles that the holder cannot assign), a management-group API, and the members of a group as principals.
 - **Credential operations from Microsoft data:** take the list from Microsoft's provider operations data, in place of ARRI's own list of names.
 - **A check for new built-in roles:** compare the packaged role data with Microsoft's current list.
 - **Use of access:** the last sign-in of a principal, to find access that nobody uses.
@@ -305,6 +325,7 @@ ARRI does not do these things. They are ideas for whoever builds on ARRI, with n
 - [x] A local model run with Ollama on the demo tenant (2026-12-14). This shows that the local path works. It is not a model benchmark.
 - [x] `arri-mcp` as its own process: an MCP client listed the tools and called one on the demo tenant.
 - [ ] The ranking and the orphan list against a lab with known access
+- [ ] Conditions, and the read with the preview API version, against a lab
 - [ ] Sign-in on Windows and on a Linux desktop
 - [ ] A hosted AI endpoint on this version
 - [ ] The API key store of the GUI on a real system (the tests use fakes; a live check is planned on macOS only)

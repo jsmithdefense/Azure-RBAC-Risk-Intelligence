@@ -1540,6 +1540,8 @@ G3_SUMMARY = {
     "unique_roles_assigned": int,
     "principals_found": int,
     "ai_enrichment": bool,
+    # CR-20 N5: the notice about conditions that ARRI could not read.
+    "condition_note": _STR_OR_NONE,
 }
 # v0.3.0 (CR-17 R2 to R4, G4): the subscription items (R2) replace the risk
 # ranking, and the access facts replace the score and the severity.
@@ -1572,6 +1574,7 @@ G3_ASSIGNMENT = {
     "role_name": str,
     "classification": str,
     "access_tier": str,
+    "condition": (dict, type(None)),  # CR-20 N12
     "assignment_id": str,
     "direct_user": bool,
     "triggering_action": _STR_OR_NONE,

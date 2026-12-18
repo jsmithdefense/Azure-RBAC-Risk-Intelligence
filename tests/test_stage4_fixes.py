@@ -108,6 +108,7 @@ _RESULT_KEYS = {
     "role_name", "classification", "classification_source", "basis", "source", "summary",
     "triggering_action", "is_builtin", "description", "permissions",
     "evaluated_in_subscription",
+    "access_tier", "condition",  # CR-20 N13
 }
 _PERMISSION_KEYS = {"actions", "not_actions", "data_actions", "not_data_actions"}
 

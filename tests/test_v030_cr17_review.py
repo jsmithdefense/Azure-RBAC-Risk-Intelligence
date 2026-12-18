@@ -595,7 +595,8 @@ def test_j27_most_access_description_has_the_facts(monkeypatch, tmp_path) -> Non
         "no group expansion": r"group members|expand groups?",
         "no PIM eligible assignments": r"pim eligible",
         "no deny assignments": r"deny assignments",
-        "no conditions": r"conditions",
+        # CR-20 N16 replaces "ARRI does not read conditions".
+        "the limited tier": r"\bcondition\b",
     }
     missing = [name for name, pattern in facts.items() if not re.search(pattern, desc)]
     assert not missing, f"J27: the description has not these facts {missing}: {desc!r}"

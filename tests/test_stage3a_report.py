@@ -54,7 +54,8 @@ _ASSIGNMENT_KEYS = {
     "scope", "scope_type", "subscription_id", "direct_user",
 }
 _REMOVED_KEYS = {"severity", "score", "cumulative_score", "riskiest_role", "scoring", "subscription_risk_ranking"}
-_ROLE_KEYS = {"role", "bucket", "triggering_action"}
+# CR-20 N13 adds access_tier and condition.
+_ROLE_KEYS = {"role", "bucket", "triggering_action", "access_tier", "condition"}
 
 
 def _run(stdin: str = js.NO_MODEL_INPUT, **kwargs):

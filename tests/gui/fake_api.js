@@ -44,6 +44,13 @@
  *                  model server text with "endpoint changed" at once (R5).
  *   ?orphans=none  results() gives no orphaned assignment (CR-17, O4).
  *   ?unresolved=0  results() gives unresolved_principal_count 0 (CR-17, O4).
+ *   ?limited=1     the second principal (demo-ci-pipeline) has the tier
+ *                  limited_change_access, one assignment with a condition
+ *                  that ARRI evaluates, and one with a condition that it does
+ *                  not evaluate (CR-20, N12, N14). Its place and its rank
+ *                  number do not change.
+ *   ?conditions=unread results() gives the notice of N5 in
+ *                  summary.condition_note (CR-20, N5).
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
  * Lead ruling G3 (CR-12): these success shapes are the contract. The real
@@ -58,7 +65,9 @@
  * clear_api_key give the busy error while a job runs. CR-17 (G4) removes
  * the score and the severity: results() gives subscriptions (the R2 items),
  * ranking_basis (the A9 line), the principals with the rank and the access
- * facts, orphaned_assignments and unresolved_principal_count.
+ * facts, orphaned_assignments and unresolved_principal_count. CR-20 (N5,
+ * N12) adds the key condition of each assignment and the key condition_note
+ * of the summary.
  */
 (function () {
   "use strict";
@@ -81,7 +90,8 @@
       "total_assignments": 17,
       "unique_roles_assigned": 11,
       "principals_found": 11,
-      "ai_enrichment": false
+      "ai_enrichment": false,
+      "condition_note": null
     },
     "ranking": [
       {
@@ -114,7 +124,7 @@
         "direct_user_assignments": 7
       }
     ],
-    "ranking_basis": "Ranking: principals that can change access come first, then principals with full control, then the rest. Inside each tier, a wider scope ranks higher, then more scopes of that width. Microsoft defines both tiers (privileged administrator roles) and the scope hierarchy; putting the tier before the scope is ARRI's choice. ARRI reads Azure RBAC role assignments as assigned: it does not expand group members, and it does not read PIM eligible assignments, deny assignments or conditions.",
+    "ranking_basis": "Ranking: principals that can change access come first, then principals with full control, then principals that can change access only within a condition, then the rest. Inside each tier, a wider scope ranks higher, then more scopes of that width. Microsoft defines the first two tiers (privileged administrator roles) and the scope hierarchy; the limited tier and putting the tier before the scope are ARRI's choice. ARRI reads Azure RBAC role assignments as assigned: it does not expand group members, and it does not read PIM eligible assignments or deny assignments. It ranks by a condition only when the condition is a list of the roles that the holder can assign. Each other condition gets a label and does not change the rank.",
     "principals": [
       {
         "display_name": "demo-owner",
@@ -136,6 +146,7 @@
             "role_name": "Owner",
             "classification": "privilege_escalation",
             "access_tier": "change_access",
+            "condition": null,
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -151,6 +162,7 @@
             "role_name": "User Access Administrator",
             "classification": "privilege_escalation",
             "access_tier": "change_access",
+            "condition": null,
             "triggering_action": "microsoft.authorization/*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -166,6 +178,7 @@
             "role_name": "Key Vault Administrator",
             "classification": "credential_access",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "microsoft.keyvault/vaults/*",
             "basis": "microsoft_documented",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault",
@@ -197,6 +210,7 @@
             "role_name": "Role Based Access Control Administrator",
             "classification": "privilege_escalation",
             "access_tier": "change_access",
+            "condition": null,
             "triggering_action": "microsoft.authorization/roleassignments/write",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -212,6 +226,7 @@
             "role_name": "Contributor",
             "classification": "resource_control_broad",
             "access_tier": "full_control",
+            "condition": null,
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -243,6 +258,7 @@
             "role_name": "Contributor",
             "classification": "resource_control_broad",
             "access_tier": "full_control",
+            "condition": null,
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -274,6 +290,7 @@
             "role_name": "Contributor",
             "classification": "resource_control_broad",
             "access_tier": "full_control",
+            "condition": null,
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -308,6 +325,7 @@
             "role_name": "Contributor",
             "classification": "resource_control_broad",
             "access_tier": "full_control",
+            "condition": null,
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -323,6 +341,7 @@
             "role_name": "Key Vault Secrets User",
             "classification": "credential_access",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "microsoft.keyvault/vaults/secrets/getsecret/action",
             "basis": "microsoft_documented",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault",
@@ -338,6 +357,7 @@
             "role_name": "Contributor",
             "classification": "resource_control_broad",
             "access_tier": "full_control",
+            "condition": null,
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -353,6 +373,7 @@
             "role_name": "Storage Blob Data Contributor",
             "classification": "data_write",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "microsoft.storage/storageaccounts/blobservices/containers/blobs/delete",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
@@ -384,6 +405,7 @@
             "role_name": "Contributor",
             "classification": "resource_control_broad",
             "access_tier": "full_control",
+            "condition": null,
             "triggering_action": "*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition",
@@ -417,6 +439,7 @@
             "role_name": "Reader",
             "classification": "read_only",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "*/read",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
@@ -450,6 +473,7 @@
             "role_name": "Storage Blob Data Reader",
             "classification": "data_read",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "microsoft.storage/storageaccounts/blobservices/containers/blobs/read",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
@@ -483,6 +507,7 @@
             "role_name": "Network Contributor",
             "classification": "resource_control_narrow",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "microsoft.network/*",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
@@ -516,6 +541,7 @@
             "role_name": "Virtual Machine Contributor",
             "classification": "credential_access",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "microsoft.storage/storageaccounts/listkeys/action",
             "basis": "microsoft_documented",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/permissions/storage#microsoftstorage",
@@ -549,6 +575,7 @@
             "role_name": "Reader",
             "classification": "read_only",
             "access_tier": "other",
+            "condition": null,
             "triggering_action": "*/read",
             "basis": "microsoft_rule",
             "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
@@ -612,6 +639,35 @@
   // CR-17 (G2, O4): the scan has no orphan, or no unresolved principal.
   var noOrphans = params.get("orphans") === "none";
   var noUnresolved = params.get("unresolved") === "0";
+  // CR-20 (N12, N14): the limited tier and the two condition texts.
+  if (params.get("limited") === "1") {
+    var ci = DATA.principals[1];
+    ci.access_tier = "limited_change_access";
+    ci.access_summary += ", limited by a condition";
+    ci.assignments[0].access_tier = "limited_change_access";
+    ci.assignments[0].condition = {
+      status: "limited",
+      on: ["assignment"],
+      assignable_roles: ["Key Vault Secrets User", "Reader"],
+      text: "Limited by a condition: can assign only Key Vault Secrets User, Reader."
+    };
+    ci.assignments[1].role_name = "Reader";
+    ci.assignments[1].classification = "read_only";
+    ci.assignments[1].access_tier = "other";
+    ci.assignments[1].triggering_action = "*/read";
+    ci.assignments[1].condition = {
+      status: "not_evaluated",
+      on: ["assignment"],
+      assignable_roles: [],
+      text: "Has a condition, not evaluated."
+    };
+  }
+  // CR-20 (N5): the preview read of the role definitions failed.
+  if (params.get("conditions") === "unread") {
+    DATA.summary.condition_note =
+      "ARRI could not read the conditions inside role definitions, so a role that a condition limits " +
+      "can rank too high.";
+  }
   var failCallText = params.get("fail") === "server_call_endpoint_changed"
     ? "Fake model server: the endpoint changed its address (HTTP 409)."
     : null;

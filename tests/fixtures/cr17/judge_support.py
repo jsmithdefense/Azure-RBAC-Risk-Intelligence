@@ -127,7 +127,8 @@ SCOPE_LABELS = {
     "resource": "resource",
 }
 BREADTH_ORDER = ("root", "management_group", "subscription", "resource_group", "resource")
-TIER_ORDER = ("change_access", "full_control", "other")
+# CR-20 N6 adds limited_change_access.
+TIER_ORDER = ("change_access", "full_control", "limited_change_access", "other")
 
 
 def unresolved_line_re(count: int) -> re.Pattern:
@@ -163,7 +164,9 @@ def assert_ranking_basis(text: str, label: str) -> None:
         "no group expansion": r"group members",
         "no PIM eligible assignments": r"pim eligible",
         "no deny assignments": r"deny assignments",
-        "no conditions": r"conditions",
+        # CR-20 N16: ARRI ranks by a condition only when it is a list of roles.
+        "which conditions count": r"by a condition only when the condition is a list of the roles",
+        "the limited tier": r"only within a condition",
     }
     missing = [name for name, pattern in facts.items() if not re.search(pattern, low)]
     assert not missing, f"{label}: the ranking-basis line has not these A9 facts {missing}: {text!r}"

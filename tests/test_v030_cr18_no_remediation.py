@@ -11,7 +11,8 @@ engine.complete_json_with_usage).
 How the judge reads the contract (judge choices, for the builder):
 - K1: each AI call (CLI, MCP azure_rbac_enrich, GUI Explain) sends
   engine.INSIGHT_PROMPT as the system prompt, and the MCP prompt holds it.
-  The INSIGHT_PROMPT text is the text at 23927715 (sha256 below). A mode
+  The INSIGHT_PROMPT text is the text at 23927715 (sha256 below), plus the
+  two rule lines of CR-20 N17 and CR-21 Q1. A mode
   "full" gives ValueError, or TypeError when the mode parameter is gone,
   before any model call. The plan of each path gives
   OUTPUT_TOKENS_PER_INSIGHT output tokens for each principal.
@@ -47,7 +48,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import hashlib
 import importlib
 import importlib.util
 import json
@@ -84,6 +84,7 @@ def _load(name: str, path: Path):
 
 gui = _load("_arri_judge_cr17_gui_base", _TESTS / "test_v020_gui.py")
 cr16 = _load("_arri_judge_cr17_cr16_pages", _TESTS / "test_v020_cr16.py")
+cr20 = _load("_arri_judge_cr20_support", _TESTS / "fixtures" / "cr20" / "judge_support.py")
 js3a = _load("_arri_judge_cr18_stage3a", _TESTS / "fixtures" / "stage3a" / "judge_support.py")
 ctx = gui.ctx  # The isolation fixture of the GUI tests (no Keychain, no sign-in).
 
@@ -261,7 +262,8 @@ def test_k1_system_prompt_is_removed() -> None:
 
 
 def test_k1_insight_prompt_text_stays() -> None:
-    digest = hashlib.sha256(_engine().INSIGHT_PROMPT.encode("utf-8")).hexdigest()
+    # T1: CR-20 N17 and CR-21 Q1 add two rules. Each other character stays.
+    digest = cr20.old_prompt_sha256(_engine().INSIGHT_PROMPT)
     assert digest == INSIGHT_PROMPT_SHA256, "K1: the INSIGHT_PROMPT text changed"
 
 

@@ -68,6 +68,8 @@ Add them to the page URL, for example `index.html?mode=signin&fail=scan`.
 | `fail=server_call_endpoint_changed` | The second `explain()` call gives a model server text with "endpoint changed" at once (R5). |
 | `orphans=none` | `results()` gives no orphaned assignment (CR-17, O4). |
 | `unresolved=0` | `results()` gives `unresolved_principal_count` 0 (CR-17, O4). |
+| `limited=1` | The second principal has the tier `limited_change_access`, and its assignments have the two condition texts (CR-20, N12, N14). |
+| `conditions=unread` | `results()` gives the notice of N5 in `summary.condition_note` (CR-20, N5). |
 
 Without `model=none` or `model=remote`, the fake starts with a local
 endpoint (`http://localhost:11434/v1`, model `fake-model`) and no key.
@@ -125,7 +127,8 @@ The item types (each has exactly these keys):
   `needs_api_key: bool or null`. The list is `ollama` (from the packaged
   preset), then `custom`.
 - `Summary`: `subscriptions_analyzed: int`, `total_assignments: int`,
-  `unique_roles_assigned: int`, `principals_found: int`, `ai_enrichment: bool`.
+  `unique_roles_assigned: int`, `principals_found: int`, `ai_enrichment: bool`,
+  `condition_note: str or null` (CR-20, N5).
 - `SubscriptionSummary` (CR-17, R2): `id: str`, `name: str`,
   `assignment_count: int`, `principal_count: int`,
   `change_access_principals: int`, `full_control_principals: int`,
@@ -152,7 +155,10 @@ The item types (each has exactly these keys):
   `triggering_action: str or null`, `basis: str or null`,
   `source: str or null`, `classification_source: str or null`, `scope: str`,
   `scope_type: str`, `scope_display_name: str`, `subscription_id: str`,
-  `assignment_id: str`, `direct_user: bool` (CR-17, R4).
+  `assignment_id: str`, `direct_user: bool` (CR-17, R4),
+  `condition: Condition or null` (CR-20, N12).
+- `Condition` (CR-20, N12): `status: "limited" or "not_evaluated"`,
+  `on: [str]`, `assignable_roles: [str]`, `text: str`.
 
 `state` is one of `idle`, `signing_in`, `scanning`, `explaining` (CR-13),
 `done`, `error`.

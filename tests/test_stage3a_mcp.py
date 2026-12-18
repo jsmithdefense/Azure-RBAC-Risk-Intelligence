@@ -93,7 +93,10 @@ _ANALYZE_TODAY_KEYS = {
     "summary", "subscriptions", "role_classifications", "principals",
     "orphaned_assignments", "unresolved_principal_count", "orphan_note",
 }
-_SUMMARY_KEYS = {"subscriptions_analyzed", "total_assignments", "unique_roles_assigned", "principals_found", "ai_enrichment"}
+_SUMMARY_KEYS = {
+    "subscriptions_analyzed", "total_assignments", "unique_roles_assigned", "principals_found", "ai_enrichment",
+    "condition_note",  # CR-20 N5
+}
 # v0.3.0 (CR-17 R3): the access facts replace the score and the severity.
 _HIGH_PRINCIPAL_KEYS = {
     "display_name", "principal_id", "principal_type", "rank", "resolution",
@@ -307,6 +310,8 @@ def test_u_unchanged_tools_results(iso) -> None:
     from arri.analysis_api import explain_role, run_analysis
 
     high = call_ok(_HIGH, {"limit": 5})
+    # CR-20 N5: the notice can be there. The demo has no failed read.
+    assert high.pop("condition_note", None) is None
     assert set(high) == {"principals"}, sorted(high)
     for p in high["principals"]:
         assert set(p) == _HIGH_PRINCIPAL_KEYS, sorted(p)

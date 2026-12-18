@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import hashlib
 import importlib.util
 import re
 import sys
@@ -60,6 +59,7 @@ def _load(name: str, path: Path):
     return module
 
 
+cr20 = _load("_arri_judge_cr20_support", _TESTS / "fixtures" / "cr20" / "judge_support.py")
 page = _load("_arri_judge_cr19_cr16_pages", _TESTS / "test_v020_cr16.py")
 base = page.base
 ex = base.ex
@@ -658,7 +658,8 @@ def test_l4_names_stay(ex) -> None:
 
 
 def test_l4_prompt_and_mcp_tool_do_not_change() -> None:
-    found = hashlib.sha256(engine.INSIGHT_PROMPT.encode("utf-8")).hexdigest()
+    # T1: CR-20 N17 and CR-21 Q1 add two rules. Each other character stays.
+    found = cr20.old_prompt_sha256(engine.INSIGHT_PROMPT)
     assert found == INSIGHT_PROMPT_SHA256, "L4: INSIGHT_PROMPT changed"
     tree = ast.parse(_MCP_PY.read_text(encoding="utf-8"))
     for node in ast.walk(tree):

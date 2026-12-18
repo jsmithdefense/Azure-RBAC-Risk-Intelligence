@@ -28,8 +28,8 @@ How the judge reads the contract:
   demo-owner.
 - "the system prompt sent": equal to arri.engine.INSIGHT_PROMPT (CR-18 K1
   removed SYSTEM_PROMPT), and the sha256 of that text equals its value at
-  23927715. Thus the refactor cannot
-  change the prompt without a failed pin.
+  23927715, without the two rule lines of CR-20 N17 and CR-21 Q1. Thus a
+  change of the prompt gives a failed pin.
 - "the endpoint and cost lines": the pin records the full AI block of the
   output, from "AI ENRICHMENT SELECTION" to the PDF question. Only the report
   path in the last line is normalized: it must equal the path in the
@@ -41,10 +41,10 @@ How the judge reads the contract:
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -52,6 +52,15 @@ _SUPPORT = Path(__file__).resolve().parent / "fixtures" / "stage3a" / "judge_sup
 _spec = importlib.util.spec_from_file_location("_arri_judge_support_3a", _SUPPORT)
 js = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(js)
+
+_CR20_NAME = "_arri_judge_cr20_support"
+if _CR20_NAME in sys.modules:
+    cr20 = sys.modules[_CR20_NAME]
+else:
+    _spec20 = importlib.util.spec_from_file_location(_CR20_NAME, _SUPPORT.parents[1] / "cr20" / "judge_support.py")
+    cr20 = importlib.util.module_from_spec(_spec20)
+    sys.modules[_CR20_NAME] = cr20
+    _spec20.loader.exec_module(cr20)
 
 from arri.engine import INSIGHT_PROMPT, OUTPUT_TOKENS_PER_INSIGHT  # noqa: E402
 
@@ -125,7 +134,8 @@ def test_pin_system_prompt_is_todays_text() -> None:
     run, fake = _full_run()
     for r in fake.requests:
         assert r["body"]["messages"][0]["content"] == INSIGHT_PROMPT
-    digest = hashlib.sha256(INSIGHT_PROMPT.encode("utf-8")).hexdigest()
+    # T1: CR-20 N17 and CR-21 Q1 add two rules. Each other character stays.
+    digest = cr20.old_prompt_sha256(INSIGHT_PROMPT)
     assert digest == js.INSIGHT_PROMPT_SHA256, "arri.engine.INSIGHT_PROMPT changed"
 
 

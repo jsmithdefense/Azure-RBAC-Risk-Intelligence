@@ -304,6 +304,7 @@ G4_PRINCIPAL_KEYS = {
 }
 G4_ASSIGNMENT_KEYS = {
     "role_name",
+    "condition",  # CR-20 N12
     "classification",
     "access_tier",
     "triggering_action",

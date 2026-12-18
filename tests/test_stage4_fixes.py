@@ -456,12 +456,15 @@ def _sdk_role_definition(role_name: str) -> Any:
         )
         for block in role.get("permissions") or []
     ]
-    return RoleDefinition(
+    definition = RoleDefinition(
         role_name=role["roleName"],
         role_type=role.get("roleType", "BuiltInRole"),
         description=role.get("description"),
         permissions=blocks,
     )
+    # Azure sets the ID. It is not a parameter of the SDK model class.
+    definition.id = f"/providers/Microsoft.Authorization/roleDefinitions/{role['name']}"
+    return definition
 
 
 def test_m2_sdk_shape_role_definition_gives_the_same_result(iso) -> None:

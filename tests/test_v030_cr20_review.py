@@ -1,7 +1,7 @@
 """
 Judge tests for v0.3.0, CR-20: the lead rulings after the verifier and the code
-review, N30 (an incomplete preview reply), N32 (a known role wins) and N33 (a
-ScanResult without role-level data).
+review, N30, N36 and N37 (an incomplete preview reply), N32 and N36 (a known role
+wins) and N33 (a ScanResult without role-level data).
 
 N29 and N31 are in tests/test_v030_cr20_rulings.py. N34 and N35 are in
 tests/test_v030_cr20_outputs.py. Q4 is in tests/test_v030_cr21_safety.py.
@@ -185,6 +185,161 @@ def test_n30_explain_role(monkeypatch, name) -> None:
 
 
 # ===========================================================================
+# N36. The role of explain_role, and a default read that fails
+# ===========================================================================
+
+
+@pytest.mark.parametrize("role", [cs.OWNER, cs.KV_ADMIN])
+def test_n36_explain_role_that_is_absent_from_the_preview_reply(monkeypatch, role) -> None:
+    t = _tenant()
+    t.edit = _without(role)
+    out = cs.explain(monkeypatch, t, role.lower())
+    assert (out["role_name"], out["access_tier"], out["condition"]) == (role, "change_access", None), f"N36: {out}"
+    assert out["condition_note"] == cs.NOTE, f"N36: {out}"
+
+
+def test_n36_explain_role_when_only_an_other_role_is_absent(monkeypatch) -> None:
+    t = _tenant()
+    t.edit = _without(cs.READER)
+    out = cs.explain(monkeypatch, t, cs.KV_ADMIN)
+    assert (out["access_tier"], out["condition_note"]) == (cs.LIMITED, None), out
+
+
+def test_n36_explain_role_that_is_absent_from_both_replies(monkeypatch) -> None:
+    t = _tenant()
+    t.edit = _without(cs.KV_ADMIN, default=True)
+    with pytest.raises(ValueError, match="was not found"):
+        cs.explain(monkeypatch, t, cs.KV_ADMIN)
+
+
+_DEFAULT_FAILS = "judge: the default read failed"
+NEEDS_DEFAULT = {
+    "preview_failed": None,
+    "incomplete": _break("permissions", None, cs.READER),
+    "absent": _without(cs.KV_ADMIN),
+}
+
+
+def _default_fails(edit):
+    def out(sub, preview, items):
+        if not preview:
+            raise RuntimeError(_DEFAULT_FAILS)
+        return edit(sub, preview, items) if edit else items
+
+    return out
+
+
+@pytest.mark.parametrize("name", list(NEEDS_DEFAULT))
+def test_n36_a_failed_default_read_surfaces(monkeypatch, tmp_path, name) -> None:
+    t = _tenant()
+    t.edit = _default_fails(NEEDS_DEFAULT[name])
+    if name == "preview_failed":
+        t.fail = {S1: "call"}
+    with pytest.raises(RuntimeError, match=_DEFAULT_FAILS):
+        cs.scan(monkeypatch, tmp_path, t)
+    with pytest.raises(RuntimeError, match=_DEFAULT_FAILS):
+        cs.explain(monkeypatch, t, cs.KV_ADMIN)
+
+
+# ===========================================================================
+# N37. The fallback keeps the roles that only the preview reply has
+# ===========================================================================
+
+_ONLY = pid("c0")
+_RA_WRITE = "Microsoft.Authorization/roleAssignments/write"
+_PLAIN_BLOCK = {"actions": [_RA_WRITE]}
+
+
+def _fallback_tenant(*blocks, trigger: str, also=None, broken=None) -> cs.CondTenant:
+    """
+    A tenant that gets the N30 fallback. Only the preview reply has the role
+    judge-only-preview.
+
+    trigger: "incomplete" (Reader has no permissions in the preview reply) or
+    "absent" (the preview reply has no Owner).
+    broken: a (field, value) of judge-only-preview in the preview reply.
+    also: an other change of a reply.
+    """
+    t = cs.CondTenant([(S1, "judge-sub-one")], {_ONLY: cs.custom("judge-only-preview", *blocks)})
+    t.add(U1, "User", cs.OWNER, js.sub_scope(S1))
+    t.add(U2, "User", cs.KV_ADMIN, js.sub_scope(S1))
+    t.add(U3, "User", "judge-only-preview", js.sub_scope(S1), role_guid=_ONLY)
+    first = _break("permissions", None, cs.READER) if trigger == "incomplete" else _without(cs.OWNER)
+
+    def edit(sub, preview, items):
+        items = first(sub, preview, items)
+        if also:
+            items = also(sub, preview, items)
+        if not preview:
+            return [d for d in items if _guid(d) != _ONLY]
+        if broken:
+            items = _break(*broken, _ONLY)(sub, preview, items)
+        return items
+
+    t.edit = edit
+    return t
+
+
+TRIGGERS = ["incomplete", "absent"]
+
+
+@pytest.mark.parametrize("trigger", TRIGGERS)
+def test_n37_a_role_that_only_the_preview_reply_has_stays_known(monkeypatch, tmp_path, trigger) -> None:
+    run = cs.scan(monkeypatch, tmp_path, _fallback_tenant(_PLAIN_BLOCK, trigger=trigger))
+    assert _facts(run) == {
+        U1: (cs.OWNER, "change_access", None),
+        # The default definition wins: it has no condition.
+        U2: (cs.KV_ADMIN, "change_access", None),
+        U3: ("judge-only-preview", "change_access", None),
+    }, f"N37: {trigger}"
+    _notice(run, cs.NOTE)
+
+
+@pytest.mark.parametrize("trigger", TRIGGERS)
+def test_n37_the_added_definition_keeps_its_condition(monkeypatch, tmp_path, trigger) -> None:
+    for listed, tier in ((cs.BLOB_READER, cs.LIMITED), (cs.KV_ADMIN, "change_access")):
+        # The default definition of Key Vault Data Access Administrator has no
+        # condition. Thus a list that holds it fails (N8).
+        block = {**_PLAIN_BLOCK, "condition": allow(listed), "conditionVersion": "2.0"}
+        run = cs.scan(monkeypatch, tmp_path / listed, _fallback_tenant(block, trigger=trigger))
+        want = cs.limited(["role_definition"], [listed]) if tier == cs.LIMITED else cs.not_evaluated("role_definition")
+        assert _facts(run)[U3] == ("judge-only-preview", tier, want), f"N37: {trigger}: {listed}"
+        _notice(run, cs.NOTE)
+
+
+@pytest.mark.parametrize("trigger", TRIGGERS)
+@pytest.mark.parametrize("name", list(BAD_FIELDS))
+def test_n37_an_incomplete_definition_is_not_added(monkeypatch, tmp_path, name, trigger) -> None:
+    run = cs.scan(monkeypatch, tmp_path, _fallback_tenant(_PLAIN_BLOCK, trigger=trigger, broken=BAD_FIELDS[name]))
+    got = _facts(run)
+    assert (got[U1], got[U2]) == (_FALLBACK[U1], _FALLBACK[U2]), got
+    a = cs.first_assignment(run, U3)
+    assert (a["classification"], a["access_tier"]) == ("custom_or_unknown", "other"), f"N37: {name}: {a}"
+    _notice(run, cs.NOTE)
+
+
+@pytest.mark.parametrize("trigger", TRIGGERS)
+def test_n37_the_case_of_the_guid_does_not_count(monkeypatch, tmp_path, trigger) -> None:
+    def upper(sub, preview, items):
+        for d in items:
+            if not preview and _guid(d) == gid(cs.KV_ADMIN):
+                d.id = d.id.replace(d.name, d.name.upper())
+        return items
+
+    run = cs.scan(monkeypatch, tmp_path, _fallback_tenant(_PLAIN_BLOCK, trigger=trigger, also=upper))
+    assert _facts(run)[U2] == (cs.KV_ADMIN, "change_access", None), "N37: the default reply has this role"
+
+
+def test_n37_explain_role(monkeypatch) -> None:
+    out = cs.explain(monkeypatch, _fallback_tenant(_PLAIN_BLOCK, trigger="incomplete"), "judge-only-preview")
+    assert (out["classification"], out["access_tier"], out["condition_note"]) == ("privilege_escalation", "change_access", cs.NOTE), out
+    for name, field in BAD_FIELDS.items():
+        t = _fallback_tenant(_PLAIN_BLOCK, trigger="incomplete", broken=field)
+        with pytest.raises(ValueError, match="was not found"):
+            cs.explain(monkeypatch, t, "judge-only-preview")
+
+
+# ===========================================================================
 # N32. A known role wins over an unknown role
 # ===========================================================================
 
@@ -234,6 +389,21 @@ def test_n32_a_known_role_wins(monkeypatch, tmp_path, unknown_in, order) -> None
     for sub in got.result["subscriptions"]:
         assert (sub["change_access_principals"], sub["owner_count"]) == (1, 1), f"N32: {sub}"
     assert got.result["summary"]["condition_note"] is None, "N30: the role is absent from both replies"
+    # N36: no item for the unknown role, because no assignment uses it.
+    for source, left, right in (("result", got.result, want.result), ("report", got.report, want.report)):
+        assert left["role_classifications"] == right["role_classifications"], f"N36: {source}: {left['role_classifications']}"
+    assert got.result["summary"]["unique_roles_assigned"] == want.result["summary"]["unique_roles_assigned"] == 5
+    assert got.report["metadata"]["unique_roles"] == 5
+
+
+def test_n36_an_unknown_role_with_an_assignment_stays_in_the_list(monkeypatch, tmp_path) -> None:
+    t = _tenant()
+    t.add(U4, "User", "UNKNOWN", js.sub_scope(S1))
+    run = cs.scan(monkeypatch, tmp_path, t)
+    name = cs.first_assignment(run, U4)["role_name"]
+    for data, key in ((run.result, "role_name"), (run.report, "role")):
+        (item,) = [r for r in data["role_classifications"] if r[key] == name]
+        assert (item["access_tier"], item["condition"]) == ("other", None), item
 
 
 # ===========================================================================

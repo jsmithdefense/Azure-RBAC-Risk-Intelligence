@@ -1,9 +1,9 @@
 import os
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
-from .models import RoleAssignmentRecord
+from .models import UNKNOWN_ROLE, RoleAssignmentRecord
 from .scope_utils import classify_scope
 
 def enumerate_subscriptions(credential: Any) -> List[Dict[str, str]]:
@@ -78,16 +78,30 @@ def get_subscription_id() -> str:
 CONDITIONS_API_VERSION = "2022-05-01-preview"
 
 
+def _is_complete(definition: Any) -> bool:
+    """Tell if a role definition has the data that ARRI needs (CR-20 N30)."""
+    return all(getattr(definition, name, None) for name in ("id", "role_name", "permissions"))
+
+
 def read_role_definitions(
-    client_factory: Any, credential: Any, subscription_id: str, authz: Any
+    client_factory: Any,
+    credential: Any,
+    subscription_id: str,
+    authz: Any,
+    absent: Callable[[List[Any]], Set[str]],
 ) -> Tuple[List[Any], bool]:
     """
-    Read the role definitions of one subscription (CR-20 N3).
+    Read the role definitions of one subscription (CR-20 N3, N30, N36).
 
     Give (definitions, conditions_read). The definitions come from the
     preview API version. If that read fails, they all come from authz, the
     client with the default API version, and conditions_read is False. A
     failure of the default read goes to the caller.
+
+    absent(definitions) gives the roles that the caller needs and that the
+    definitions do not have. An incomplete preview reply is a failed read: a
+    definition without its data, or a necessary role that only the default
+    reply has. A role that is absent from both replies is not a failure.
     """
     scope = f"/subscriptions/{subscription_id}"
     definitions: List[Any] = []
@@ -105,14 +119,15 @@ def read_role_definitions(
         pass
     # Azure always has the built-in roles. Thus an empty reply is a failed
     # read. If ARRI used it, each role would be unknown and rank too low.
-    if definitions:
+    missing: Set[str] = set()
+    if definitions and all(_is_complete(d) for d in definitions):
+        missing = absent(definitions)
+        if not missing:
+            return definitions, True
+    default = list(authz.role_definitions.list(scope))
+    if missing and missing <= absent(default):
         return definitions, True
-    return list(authz.role_definitions.list(scope)), False
-
-
-def role_names_by_id(definitions: Iterable[Any]) -> Dict[str, str]:
-    """Give role definition ID -> role name."""
-    return {rd.id: rd.role_name for rd in definitions if rd.id and rd.role_name}
+    return default, False
 
 
 def build_role_definition_lookup(
@@ -123,7 +138,8 @@ def build_role_definition_lookup(
 
     Azure role assignments DO NOT store role names. This lookup converts Azure API output into a normalized RBAC record.
     """
-    return role_names_by_id(authz.role_definitions.list(f"/subscriptions/{subscription_id}"))
+    definitions = authz.role_definitions.list(f"/subscriptions/{subscription_id}")
+    return {rd.id: rd.role_name for rd in definitions if rd.id and rd.role_name}
 
 
 def definition_guid(role_definition_id: str) -> str:
@@ -167,7 +183,7 @@ def collect_role_assignments(
     for ra in authz.role_assignments.list_for_scope(target_scope):
         resolved_scope = ra.scope or target_scope
         rd_id = ra.role_definition_id or ""
-        role_name = role_lookup.get(rd_id) or _by_guid(role_lookup).get(definition_guid(rd_id), "UNKNOWN_ROLE")
+        role_name = role_lookup.get(rd_id) or _by_guid(role_lookup).get(definition_guid(rd_id), UNKNOWN_ROLE)
 
         records.append(
             RoleAssignmentRecord(

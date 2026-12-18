@@ -18,12 +18,13 @@ from azure.mgmt.authorization import AuthorizationManagementClient
 from . import signin
 from .ai_enrichment import model_setup_note, run_ai_enrichment
 from .config_loader import load_risk_config, print_weights_notice
+from .models import UNKNOWN_ROLE
 from .pdf_report import generate_pdf_report
 from .rbac_collector import (
     collect_role_assignments,
+    definition_guid,
     enumerate_subscriptions,
     read_role_definitions,
-    role_names_by_id,
     select_subscriptions_interactive,
 )
 from .risk_model import (
@@ -431,8 +432,15 @@ def analyze_subscription(
     
     factory = client_factory or AuthorizationManagementClient
     authz = factory(credential, subscription_id)
-    definitions, conditions_read = read_role_definitions(factory, credential, subscription_id, authz)
-    records = collect_role_assignments(authz, subscription_id, role_names_by_id(definitions))
+    # Read the assignments first: the read of the role definitions must know
+    # the roles that they use (CR-20 N30).
+    records = collect_role_assignments(authz, subscription_id, {})
+    used = {definition_guid(r.role_definition_id) for r in records if r.role_definition_id}
+    definitions, conditions_read = read_role_definitions(
+        factory, credential, subscription_id, authz, lambda found: used - {definition_guid(d.id) for d in found}
+    )
+    names = {definition_guid(d.id): d.role_name for d in definitions if d.id and d.role_name}
+    records = [replace(r, role_name=names.get(definition_guid(r.role_definition_id), UNKNOWN_ROLE)) for r in records]
 
     runtime_taxonomy, runtime_actions, runtime_classifications = build_runtime_taxonomy(
         records,
@@ -601,6 +609,13 @@ def run_scan(
     # An assignment at a management group or at root comes back from the
     # list of each subscription. Keep it once (CR-17 S4).
     records = dedupe_records(collected)
+    # A role name that no record uses now is not an assigned role: one
+    # subscription can know a role that an other one does not (CR-20 N36).
+    assigned = {r.role_name for r in records}
+    taxonomies, actions, classifications, role_access = (
+        {role: value for role, value in data.items() if role in assigned}
+        for data in (taxonomies, actions, classifications, role_access)
+    )
 
     # Classify against the runtime taxonomy, not the static config taxonomy.
     # Each role went through resolve_role_classification.

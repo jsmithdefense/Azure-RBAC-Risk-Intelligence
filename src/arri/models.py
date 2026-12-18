@@ -4,6 +4,10 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 
+# The role name of an assignment when no role definition has its GUID.
+UNKNOWN_ROLE = "UNKNOWN_ROLE"
+
+
 @dataclass(frozen=True)
 class ConditionCheck:
     """

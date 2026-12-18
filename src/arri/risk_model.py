@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional
 
 from .config_loader import RiskConfig
-from .models import ConditionCheck, RoleAssignmentRecord
+from .models import UNKNOWN_ROLE, ConditionCheck, RoleAssignmentRecord
 from .scope_utils import (
     extract_scope_display_name,
     holds_tenant_id,
@@ -324,12 +324,13 @@ def dedupe_records(records: Iterable[RoleAssignmentRecord]) -> list[RoleAssignme
 
     The list of each subscription also gives the assignments at a management
     group or at root above it, with the same role assignment ID. This
-    function keeps the first record of each ID, and sets
+    function keeps one record of each ID, and sets
     found_in_subscriptions to the sorted IDs of all subscriptions that gave
     it (lead ruling J2). A record without an ID stays as it is.
 
-    The checks of the conditions can differ between the subscriptions. Then
-    the check with the higher tier wins (CR-20 N22).
+    A record with a known role wins over a record with an unknown role,
+    because only its subscription has the role definition (CR-20 N32). If
+    not, the check of the conditions with the higher tier wins (N22).
     """
     out: list[RoleAssignmentRecord] = []
     index: dict[str, int] = {}
@@ -340,7 +341,11 @@ def dedupe_records(records: Iterable[RoleAssignmentRecord]) -> list[RoleAssignme
         if key and key in index:
             at = index[key]
             found[at] |= subs
-            out[at] = replace(out[at], check=_higher_check(out[at].check, record.check))
+            known, new_known = out[at].role_name != UNKNOWN_ROLE, record.role_name != UNKNOWN_ROLE
+            if known == new_known:
+                out[at] = replace(out[at], check=_higher_check(out[at].check, record.check))
+            elif new_known:
+                out[at] = record
             continue
         if key:
             index[key] = len(out)

@@ -417,7 +417,14 @@ def explain_role(
 
     factory = _client_factory()
     authz = factory(credential, target_sub["id"])
-    definitions, conditions_read = read_role_definitions(factory, credential, target_sub["id"], authz)
+    wanted = role_name.lower()
+    definitions, conditions_read = read_role_definitions(
+        factory,
+        credential,
+        target_sub["id"],
+        authz,
+        lambda found: {wanted} - {(getattr(d, "role_name", None) or "").strip().lower() for d in found},
+    )
 
     match = None
     available: list[str] = []
@@ -426,7 +433,7 @@ def explain_role(
         if not current:
             continue
         available.append(current)
-        if current.lower() == role_name.lower():
+        if current.lower() == wanted:
             match = rd
             break
 

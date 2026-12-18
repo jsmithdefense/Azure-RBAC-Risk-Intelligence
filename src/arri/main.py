@@ -484,6 +484,14 @@ class ScanResult:
     # CONDITIONS_NOT_READ_TEXT, or None when all reads were good (CR-20 N5).
     condition_note: Optional[str] = None
 
+    def role_tier(self, role: str) -> tuple:
+        """
+        Give the (tier, condition) of a role from its definition (CR-20 N13).
+
+        Without role_access, the tier comes from the bucket (N33).
+        """
+        return self.role_access.get(role) or (access_tier(self.taxonomies.get(role, DEFAULT_BUCKET)), None)
+
     def name(self, principal_id: str) -> str:
         return str(self.facts.get(principal_id, {}).get("name") or principal_id)
 

@@ -320,8 +320,8 @@ def run_analysis(
                 "role_name": role,
                 "classification": bucket,
                 # From the role definition alone (CR-20 N13).
-                "access_tier": scan.role_access[role][0],
-                "condition": scan.role_access[role][1],
+                "access_tier": scan.role_tier(role)[0],
+                "condition": scan.role_tier(role)[1],
                 "triggering_action": scan.actions.get(role) or None,
                 "basis": scan.classifications.get(role, {}).get("basis"),
                 "source": scan.classifications.get(role, {}).get("source"),

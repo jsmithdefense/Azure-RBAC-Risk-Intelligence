@@ -145,8 +145,8 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
                 "role": role_name,
                 "bucket": scan.taxonomies.get(role_name, "custom_or_unknown"),
                 # From the role definition alone (CR-20 N13).
-                "access_tier": scan.role_access[role_name][0],
-                "condition": scan.role_access[role_name][1],
+                "access_tier": scan.role_tier(role_name)[0],
+                "condition": scan.role_tier(role_name)[1],
                 "triggering_action": scan.actions.get(role_name, "") or "N/A",
                 "subscriptions": role_subscriptions.get(role_name, []),
             }

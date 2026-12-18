@@ -32,6 +32,10 @@
  * step bar item of one step) and the snapshot keys "button_states" (each
  * button with an id, also a hidden one), "error_text" and "leave_visible".
  *
+ * CR-19 (L1 to L3) adds the snapshot key "cr19": the element tree of the two
+ * AI buttons (#explain and #explain-ticked), also when they are hidden, and
+ * the text of the progress title, the run line and the confirm count.
+ *
  * Usage: node cr16_page_harness.js <app.js> <index.html> <fake_api.js> <config.json>
  */
 "use strict";
@@ -710,6 +714,10 @@ const doc = {
   createElement(tag) {
     return new El(tag, {}, false);
   },
+  // CR-19: a page script can also make an SVG element.
+  createElementNS(ns, tag) {
+    return new El(tag, {}, false);
+  },
   createTextNode(text) {
     return new TextNode(text, true);
   },
@@ -1205,6 +1213,22 @@ function callCount(name) {
   return out.calls.filter((c) => c.name === name).length;
 }
 
+// CR-19: an element with its attributes and its children, as plain data.
+function treeOf(node) {
+  if (node.nodeType === 3) return { text: node.data };
+  const attrs = Object.assign({}, node.attrs);
+  if (node.className) attrs.class = String(node.className);
+  if (node.title) attrs.title = String(node.title);
+  if (node.ariaLabel) attrs["aria-label"] = String(node.ariaLabel);
+  if (Object.keys(node.style).length) attrs.style = JSON.stringify(node.style);
+  return { tag: node.localName, attrs: attrs, hidden: isHiddenEl(node), children: node.childNodes.map(treeOf) };
+}
+
+function idText(id) {
+  const el = byId(id);
+  return el ? norm(el.textContent) : null;
+}
+
 function snap() {
   const confirm = byId("confirm");
   const ids = {};
@@ -1245,6 +1269,13 @@ function snap() {
     })(),
     error_text: byId("error") && visible(byId("error")) ? visibleText(byId("error"), false) : "",
     leave_visible: byId("leave") ? visible(byId("leave")) : false,
+    cr19: {
+      buttons: {
+        explain: byId("explain") ? treeOf(byId("explain")) : null,
+        "explain-ticked": byId("explain-ticked") ? treeOf(byId("explain-ticked")) : null,
+      },
+      texts: { title: idText("progress-title"), run_line: idText("run-line"), confirm_count: idText("confirm-count") },
+    },
   };
 }
 
@@ -1424,8 +1455,8 @@ async function main() {
   await flush();
   for (const step of config.steps || []) await runStep(step);
   out.writes = Array.from(writes);
-  process.stdout.write(JSON.stringify(out) + "\n");
-  process.exit(0);
+  // End after the write: a pipe can need more than one write for a long line.
+  process.stdout.write(JSON.stringify(out) + "\n", () => process.exit(0));
 }
 
 main().catch((err) => {

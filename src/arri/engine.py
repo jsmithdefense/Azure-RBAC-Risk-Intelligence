@@ -164,19 +164,46 @@ def save_enrichment(
                     principal["ai_model"] = model
                 else:
                     principal.pop("ai_model", None)
-        _replace_file(report_file, json.dumps(data, indent=2))
+        replace_private_file(report_file, json.dumps(data, indent=2))
 
 
-def _replace_file(target: Path, text: str) -> None:
-    """Write text to target through a temporary file and os.replace."""
+def private_opener(path: str, flags: int) -> int:
+    """
+    Open a new report file for open(opener=...) with mode 600 (CR-21 Q2).
+
+    The file has the mode from the start. Thus no other user can read it
+    during the write. fchmod sets the same mode with each umask.
+    """
+    handle = os.open(path, flags, 0o600)
+    if os.name == "posix":
+        os.fchmod(handle, 0o600)
+    return handle
+
+
+def replace_private_file(target: Path, data: str | bytes) -> None:
+    """
+    Write data to target through a temporary file and os.replace.
+
+    On macOS and Linux, the file has mode 600, also when an old target had
+    an other mode (CR-21 Q2).
+    """
     handle, tmp_name = tempfile.mkstemp(
         prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
     )
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as tmp:
-            tmp.write(text)
-        # mkstemp makes the file with mode 0600. Keep the mode of the report.
-        os.chmod(tmp_name, stat.S_IMODE(os.stat(target).st_mode))
+        # mkstemp makes the file with mode 600. Thus it is private before
+        # the first byte is in it.
+        if isinstance(data, bytes):
+            with os.fdopen(handle, "wb") as tmp:
+                tmp.write(data)
+        else:
+            with os.fdopen(handle, "w", encoding="utf-8") as tmp:
+                tmp.write(data)
+        if os.name == "posix":
+            os.chmod(tmp_name, 0o600)
+        elif target.exists():
+            # Windows keeps the mode of the old file.
+            os.chmod(tmp_name, stat.S_IMODE(os.stat(target).st_mode))
         os.replace(tmp_name, target)
     except BaseException:
         try:

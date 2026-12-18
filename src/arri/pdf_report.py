@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -14,6 +15,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from .engine import replace_private_file
 from .report_writer import check_report_format
 from .risk_model import (
     DEFAULT_BUCKET,
@@ -229,8 +231,11 @@ def generate_pdf_report(report_path: str) -> str:
     if isinstance(unresolved_count, bool) or not isinstance(unresolved_count, int):
         unresolved_count = 0
 
+    # reportlab makes the PDF in memory, because it would open the file with
+    # the umask of the user. replace_private_file then writes it (CR-21 Q2).
+    buffer = BytesIO()
     doc = SimpleDocTemplate(
-        str(pdf_report_path),
+        buffer,
         pagesize=letter,
         leftMargin=0.6 * inch,
         rightMargin=0.6 * inch,
@@ -453,4 +458,5 @@ def generate_pdf_report(report_path: str) -> str:
             story.append(Spacer(1, 0.10 * inch))
 
     doc.build(story, onFirstPage=lambda c, d: _footer(c, d, generated_iso), onLaterPages=lambda c, d: _footer(c, d, generated_iso))
+    replace_private_file(pdf_report_path, buffer.getvalue())
     return str(pdf_report_path)

@@ -171,8 +171,9 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
         metadata["report_id"] = report_id
         try:
             # Mode "x" makes the file only if it does not exist. Thus two
-            # reports in the same second cannot write the same file.
-            with output_path.open("x", encoding="utf-8") as handle:
+            # reports in the same second cannot write the same file. The
+            # opener makes the file private from the start (CR-21 Q2).
+            with open(output_path, "x", encoding="utf-8", opener=engine.private_opener) as handle:
                 handle.write(json.dumps(payload, indent=2))
             break
         except FileExistsError:

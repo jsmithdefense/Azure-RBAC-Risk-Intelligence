@@ -46,7 +46,6 @@ import copy
 import math
 import os
 import re
-import shutil
 import threading
 import unicodedata
 import webbrowser
@@ -563,7 +562,8 @@ class _GuiCore:
                 # A report of an older ARRI version (CR-17 R6).
                 return _error(str(exc))
             if made.resolve() != target.resolve():
-                shutil.copyfile(made, target)
+                # resolve(): a link stays a link, and its target gets the PDF.
+                engine.replace_private_file(target.resolve(), made.read_bytes())
             return {"ok": True, "path": str(target)}
         except Exception as exc:  # noqa: BLE001
             return _error(self._clean(f"ARRI cannot export the PDF: {_text(exc)}"))

@@ -183,7 +183,7 @@ If a local model gives an answer that is cut off or empty, set a higher `max_tok
 2. Select the principals from a numbered list: numbers with commas (`1,3`), `0` for all, or `S` to skip.
 3. ARRI shows the endpoint, whether it is local or remote, and the estimated size. It asks `Proceed with AI enrichment? [y/N]`. Only `y` sends data.
 
-**What ARRI sends:** for each principal that you select, its ID, name, type, rank, tier, breadth, spread, access summary, capabilities and the result of the Graph check. For each of its assignments, ARRI sends the assignment ID, the role, the class, the tier, the result of the condition check (the status, the names of the roles that the principal can assign, and the sentence that the report shows, but not the raw text of the condition), the permission that put the role in its class, the scope, the subscription and whether the principal is a user.
+**What ARRI sends:** for each principal that you select, its ID, name, type, rank, tier, breadth, spread, access summary, capabilities and the result of the Graph check. For each of its assignments, ARRI sends the assignment ID, the role, the class, the tier, the result of the condition check (the status, where the condition is: on the assignment or in the role definition, the names of the roles that the principal can assign, and the sentence that the report shows, but not the raw text of the condition), the permission that put the role in its class, the scope, the subscription and whether the principal is a user.
 
 **Local or remote:** an endpoint is local when its host is one of these:
 
@@ -263,19 +263,20 @@ A condition can [limit the roles that a principal can assign](https://learn.micr
 
 An assignment gets the tier "change access, limited by a condition" only when all of these are true:
 
-- The only privileged write that the role grants is to create role assignments. A condition on Owner or User Access Administrator does not change the tier.
+- The role can change access only by creating and deleting role assignments. A condition on Owner or User Access Administrator does not change the tier. ARRI tests this strictly: see [Known limits](#known-limits).
 - The condition is a plain list of the roles that the principal can assign. It can also limit the principal types or the principals.
-- ARRI knows each role in the list, and no role in the list has the tier change access or full control.
+- ARRI knows each role in the list, and no role in the list has the tier change access or full control, or can change access in another way.
 
-If the role also has full control, the tier is full control. Each other condition gets the text "Has a condition, not evaluated." and does not change the rank. In the subscriptions table, the columns "Change access" and "Full control" do not count a principal that a condition limits.
+Each other condition gets the text "Has a condition, not evaluated." and does not change the rank. In the subscriptions table, the columns "Change access" and "Full control" do not count a principal that a condition limits.
 
 ### Known limits
 
 - ARRI reads Azure RBAC role assignments as assigned. It does not expand group members: a group is one principal.
 - ARRI does not read PIM eligible assignments or deny assignments.
 - ARRI ranks by a condition only when the condition is a list of the roles that the holder can assign. Each other condition (for example a list of roles that the holder cannot assign) gets a label and does not change the rank. The limited tier is ARRI's choice, not a Microsoft tier.
-- Azure gives the conditions inside role definitions only from API version `2022-05-01-preview` ([change log](https://learn.microsoft.com/azure/templates/microsoft.authorization/change-log/roledefinitions)). If that read failed, ARRI uses the default API version, continues, and prints a notice: a role that a condition limits can then rank too high. The tests use fake clients for this read. It was not tested against live Azure.
-- The conditions in the packaged role data come from Microsoft Learn. Only the demo uses that data; a scan of a real tenant reads the conditions from Azure. Besides Owner, User Access Administrator and Role Based Access Control Administrator, 9 packaged roles that can change access have no condition on Microsoft Learn.
+- For the limited tier, ARRI looks at each action of the role, except reads, that can match an operation in `Microsoft.Authorization/`, `Microsoft.Management/` (a subscription that moves to a management group [inherits its access](https://learn.microsoft.com/azure/governance/management-groups/manage#move-management-groups-and-subscriptions)) or `Microsoft.ManagedServices/` ([Azure Lighthouse](https://learn.microsoft.com/azure/lighthouse/concepts/architecture) gives access to another tenant). The role can have only the write and delete operations of `roleAssignments` and of `locks` (resource locks). In the list of the condition, only a role that is itself limited can have `roleAssignments/write`. This rule is strict: it ignores `notActions`, and it reads a wildcard only up to the first `*`. Thus a role can keep the tier change access when a condition does limit it.
+- Azure gives the conditions inside role definitions only from API version `2022-05-01-preview` ([change log](https://learn.microsoft.com/azure/templates/microsoft.authorization/change-log/roledefinitions)). If that read fails or its reply is not complete, ARRI uses the default API version, continues, and prints a notice: a role that a condition limits can then rank too high. The tests use fake clients for this read. It was not tested against live Azure.
+- The conditions in the packaged role data come from Microsoft Learn. Only the demo uses that data; a scan of a real tenant reads the conditions from Azure. Besides Owner, User Access Administrator and Role Based Access Control Administrator, 9 packaged roles that can change access are not in the Microsoft Learn list of built-in roles. Thus the packaged data holds no condition for them, but Azure can have one. For example, the packaged description of Azure Sphere Owner names an ABAC condition.
 - Management-group and root assignments show only as ARRI finds them through the subscriptions that you scan. ARRI calls no management-group API.
 - The check for deleted principals needs Graph read access. A guest account gets "Could not check".
 - The check costs one to three Graph lookups for each principal. Each lookup that gets a 429 answer is retried one time, so one principal needs at most 6 Graph requests. A group needs one more request for its member count (and one retry of it after a 429). A large tenant needs many requests.

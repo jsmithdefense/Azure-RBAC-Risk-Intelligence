@@ -485,12 +485,12 @@ table.detail-table .tier {
   white-space: normal;
 }
 
-.col-role { width: 14%; }
-.col-class { width: 14%; }
-.col-tier { width: 11%; }
-.col-action { width: 16%; }
-.col-scope-type { width: 10%; }
-.col-scope { width: 13%; }
+.col-role { width: 13%; }
+.col-class { width: 13%; }
+.col-tier { width: 17%; }
+.col-action { width: 14%; }
+.col-scope-type { width: 9%; }
+.col-scope { width: 12%; }
 .col-sub { width: 11%; }
 .col-source { width: 11%; }
 
@@ -659,6 +659,15 @@ table.detail-table .tier {
 
 .tier-full_control::before {
   background-color: var(--sev-high-dot);
+}
+
+.tier-limited_change_access {
+  background: var(--sev-medium-bg);
+  color: var(--sev-medium-text);
+}
+
+.tier-limited_change_access::before {
+  background-color: var(--sev-medium-dot);
 }
 
 .tier-other {

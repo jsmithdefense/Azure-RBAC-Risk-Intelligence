@@ -29,7 +29,12 @@
 
   var POLL_MS = 300;
   // The texts of the access ranking (CR-17). Python gives the same texts.
-  var TIER_LABELS = { change_access: "change access", full_control: "full control", other: "other" };
+  var TIER_LABELS = {
+    change_access: "change access",
+    full_control: "full control",
+    limited_change_access: "change access, limited by a condition",
+    other: "other",
+  };
   var RESOLUTION_LABELS = { resolved: "Resolved", not_found: "Identity not found", unresolved: "Could not check" };
   var NOT_CLASSIFIED_TEXT = "Not classified: review the actions";
   var ORPHAN_NOTE =
@@ -831,6 +836,9 @@
       $("sum-roles").textContent = formatNumber(s.unique_roles_assigned);
       $("sum-principals").textContent = formatNumber(s.principals_found);
       $("ranking-basis").textContent = res.ranking_basis || "";
+      // The notice of a failed read of the conditions (CR-20 N5).
+      $("condition-note").textContent = s.condition_note || "";
+      show("condition-note", Boolean(s.condition_note));
 
       // The subscriptions, in name order. The numbers are columns, not a
       // rank (CR-17 R2).
@@ -1022,6 +1030,10 @@
         }
         var tierCell = document.createElement("td");
         tierCell.appendChild(tierLabel(a.access_tier));
+        if (a.condition) {
+          // The text of the condition check (CR-20 N14).
+          tierCell.appendChild(textEl("span", a.condition.text, "block small"));
+        }
         tr.appendChild(tierCell);
         cell(tr, a.triggering_action || "N/A", "mono");
         cell(tr, a.scope_type);

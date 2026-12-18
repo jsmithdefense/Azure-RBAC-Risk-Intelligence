@@ -76,6 +76,7 @@ _SUMMARY_KEYS = (
     "unique_roles_assigned",
     "principals_found",
     "ai_enrichment",
+    "condition_note",
 )
 # The R2 items of the subscriptions (CR-17 G4). The order is by name.
 _SUBSCRIPTION_KEYS = (
@@ -107,6 +108,7 @@ _ASSIGNMENT_KEYS = (
     "role_name",
     "classification",
     "access_tier",
+    "condition",
     "triggering_action",
     "basis",
     "source",

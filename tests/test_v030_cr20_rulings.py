@@ -1,5 +1,6 @@
 """
-Judge tests for v0.3.0, CR-20: the lead rulings N21 to N25.
+Judge tests for v0.3.0, CR-20: the lead rulings N22 to N25, N27 and N28.
+N27 replaces N9, and N28 replaces N21.
 
 N26 (brackets around each clause) is in tests/test_v030_cr20_conditions.py.
 
@@ -54,27 +55,149 @@ def _one_tenant(roles=None, **kwargs) -> cs.CondTenant:
 
 
 # ===========================================================================
-# N21. A listed role that keeps full control
+# N27. Each action that touches access control
 # ===========================================================================
 
+_AUTH = "Microsoft.Authorization/"
 _GOOD = _block(allow(USER))
-FULL_CONTROL = {
-    "star_block": (_block(None, "*", not_actions=_NO_ADMIN), _GOOD),
-    "star_in_the_limited_block": (_block(allow(USER), "*", not_actions=_ONLY_RA_WRITE),),
-    "all_write": (_GOOD, _block(None, "*/write", not_actions=_NO_ADMIN)),
-    "all_delete": (_GOOD, _block(None, "*/delete", not_actions=_NO_ADMIN)),
+# N27: a pattern that can match an operation in Microsoft.Authorization/ that
+# is not a read, and that is not one of the four permitted operations.
+TOUCHES = [
+    "*",
+    "*/write",
+    "*/delete",
+    "*/action",
+    "Microsoft.*",
+    "Microsoft.*/write",
+    "Microsoft.Auth*",
+    "*/roleAssignments/write",
+    "*/locks/write",
+    _AUTH + "*",
+    _AUTH + "*/write",
+    _AUTH + "*/action",
+    _AUTH + "roleAssignments/*",
+    _AUTH + "locks/*",
+    _AUTH + "policyAssignments/*",
+    # The PIM operations.
+    _AUTH + "roleAssignmentScheduleRequests/write",
+    _AUTH + "roleEligibilityScheduleRequests/write",
+    _AUTH + "roleManagementPolicies/write",
+    _AUTH + "policyAssignments/write",
+    # The case does not count.
+    "MICROSOFT.authorization/RoleAssignmentScheduleRequests/WRITE",
+    "microsoft.AUTHORIZATION/*",
+    "*/WRITE",
+]
+PERMITTED = [
+    _AUTH + "roleAssignments/write",
+    _AUTH + "roleAssignments/delete",
+    _AUTH + "locks/write",
+    _AUTH + "locks/delete",
+    "MICROSOFT.authorization/ROLEASSIGNMENTS/Write",
+    "microsoft.AUTHORIZATION/RoleAssignments/DELETE",
+    "microsoft.authorization/LOCKS/Write",
+    # A read never counts.
+    "*/read",
+    "*/READ",
+    _AUTH + "*/read",
+    _AUTH + "roleAssignmentScheduleRequests/read",
+    # An other resource provider.
+    "Microsoft.Compute/*",
+    "Microsoft.Storage/*/write",
+]
+
+
+def _places(action: str) -> dict[str, tuple]:
+    """Give the places of one action in a role: name -> (the blocks, the condition of the assignment)."""
+    return {
+        "same_block": ((_block(allow(USER), _RA_WRITE, action),), None),
+        "second_block": ((_GOOD, _block(None, action)), None),
+        "second_block_with_the_condition": ((_GOOD, _block(allow(USER), action)), None),
+        "condition_on_the_assignment": ((_block(), _block(None, action)), allow(USER)),
+        # The notActions leave only roleAssignments/write, or nothing.
+        "not_actions_in_the_same_block": ((_block(allow(USER), _RA_WRITE, action, not_actions=_ONLY_RA_WRITE),), None),
+        "not_actions_in_the_second_block": ((_GOOD, _block(None, action, not_actions=[_AUTH + "*"])), None),
+        "not_actions_with_the_same_text": ((_GOOD, _block(None, action, not_actions=[action])), None),
+    }
+
+
+def _scan_places(monkeypatch, tmp_path, places: dict[str, tuple]) -> dict[str, tuple]:
+    roles, t = {}, None
+    for i, (name, (blocks, _)) in enumerate(places.items()):
+        roles[pid(f"c{i}")] = cs.custom(f"judge-{name}", *blocks)
+    t = _one_tenant(roles)
+    for i, (name, (_, condition)) in enumerate(places.items()):
+        t.add(pid(f"6{i}"), "User", f"judge-{name}", js.sub_scope(S1), role_guid=pid(f"c{i}"), condition=condition)
+    run = cs.scan(monkeypatch, tmp_path, t)
+    out = {}
+    for i, name in enumerate(places):
+        a = cs.first_assignment(run, pid(f"6{i}"))
+        assert a["classification"] == "privilege_escalation", f"judge: {name}: {a}"
+        out[name] = (a["access_tier"], a["condition"])
+    return out
+
+
+@pytest.mark.parametrize("action", TOUCHES)
+def test_n27_an_action_that_touches_access_control_keeps_change_access(monkeypatch, tmp_path, action) -> None:
+    for name, got in _scan_places(monkeypatch, tmp_path, _places(action)).items():
+        on = "assignment" if name == "condition_on_the_assignment" else "role_definition"
+        assert got == ("change_access", cs.not_evaluated(on)), f"N27: {action}: {name}: {got}"
+
+
+@pytest.mark.parametrize("action", PERMITTED)
+def test_n27_permitted_operations_and_reads(monkeypatch, tmp_path, action) -> None:
+    places = _places(action)
+    if action.lower() == _RA_WRITE.lower():
+        del places["second_block"]  # N7: this block has no condition.
+    for name, got in _scan_places(monkeypatch, tmp_path, places).items():
+        on = "assignment" if name == "condition_on_the_assignment" else "role_definition"
+        assert got == (cs.LIMITED, cs.limited([on], [USER])), f"N27: {action}: {name}: {got}"
+
+
+def test_n27_the_role_alone(monkeypatch, tmp_path) -> None:
+    """The reported hole: Microsoft.Authorization/* without the three other escalation operations."""
+    blocks = _block(allow(USER), _AUTH + "*", not_actions=_ONLY_RA_WRITE)
+    roles = {pid("c0"): cs.custom("judge-hidden-pim", blocks)}
+    out = cs.explain(monkeypatch, _one_tenant(roles), "judge-hidden-pim")
+    assert (out["access_tier"], out["condition"]) == ("change_access", cs.not_evaluated("role_definition")), out
+
+
+# ===========================================================================
+# N28. The actions of a listed role
+# ===========================================================================
+
+_STORAGE = "Microsoft.Storage/storageAccounts/write"
+LISTED_FAILS = {
+    "pim_write": (_block(None, _STORAGE, _AUTH + "roleAssignmentScheduleRequests/write"),),
+    "pim_write_in_an_other_case": (_block(None, _STORAGE, "microsoft.AUTHORIZATION/roleassignmentSCHEDULErequests/Write"),),
+    "pim_write_in_a_second_block": (_block(None, _STORAGE), _block(None, _AUTH + "roleEligibilityScheduleRequests/write")),
+    "policy_write": (_block(None, _STORAGE, _AUTH + "policyAssignments/write"),),
+    "all_actions": (_block(None, _STORAGE, "*/action"),),
+    "all_actions_and_not_actions": (_block(None, _STORAGE, "*/action", not_actions=[_AUTH + "*"]),),
+    "locks_wildcard": (_block(None, _STORAGE, _AUTH + "locks/*"),),
+    # The role has a list of roles, but also a wildcard or a PIM write.
+    "limited_and_pim_write": (_GOOD, _block(None, _AUTH + "roleAssignmentScheduleRequests/write")),
+    "limited_and_star": (_GOOD, _block(None, "*", not_actions=_NO_ADMIN)),
+    "limited_star": (_block(allow(USER), "*", not_actions=_ONLY_RA_WRITE),),
+    "limited_and_all_write": (_GOOD, _block(None, "*/write", not_actions=_NO_ADMIN)),
+    "limited_and_all_delete": (_GOOD, _block(None, "*/delete", not_actions=_NO_ADMIN)),
 }
-ORDINARY = {
-    "one_block": (_GOOD,),
-    "a_narrow_second_block": (_GOOD, _block(None, "Microsoft.Compute/*")),
-    "a_narrow_write": (_GOOD, _block(None, "Microsoft.Storage/*/write", "*/read")),
+LISTED_PASSES = {
+    "locks": (_block(None, _STORAGE, _AUTH + "locks/write", _AUTH + "locks/delete"),),
+    "locks_in_an_other_case": (_block(None, _STORAGE, "microsoft.AUTHORIZATION/Locks/WRITE"),),
+    "delete_of_role_assignments": (_block(None, _STORAGE, _AUTH + "roleAssignments/delete"),),
+    "reads": (_block(None, _STORAGE, "*/read", _AUTH + "*/read"),),
+    "limited": (_GOOD,),
+    "limited_and_locks": (_GOOD, _block(None, _AUTH + "locks/write", _AUTH + "locks/delete", "*/read")),
+    "limited_and_a_narrow_second_block": (_GOOD, _block(None, "Microsoft.Compute/*")),
+    "limited_and_a_narrow_write": (_GOOD, _block(None, "Microsoft.Storage/*/write", "*/read")),
 }
 
 
 def _listed(monkeypatch, tmp_path, blocks) -> dict:
     """
-    U1 has the listed role. U2 can assign only that role. U3 can assign only a
-    role that can assign only the listed role.
+    U1 has the listed role. U2 can assign only that role and USER. U3 can
+    assign only a role that can assign only the listed role.
     """
     roles = {
         pid("c0"): cs.custom("judge-listed", *blocks),
@@ -85,24 +208,49 @@ def _listed(monkeypatch, tmp_path, blocks) -> dict:
     t.add(U2, "User", cs.RBAC_ADMIN, js.sub_scope(S1), condition=allow(USER, pid("c0")))
     t.add(U3, "User", cs.RBAC_ADMIN, js.sub_scope(S1), condition=allow(pid("c1")))
     run = cs.scan(monkeypatch, tmp_path, t)
-    return {u: (a["access_tier"], a["condition"]) for u in (U1, U2, U3) for a in [cs.first_assignment(run, u)]}
+    return {u: cs.first_assignment(run, u) for u in (U1, U2, U3)}
 
 
-@pytest.mark.parametrize("name", list(FULL_CONTROL))
-def test_n21_a_limited_role_with_full_control_makes_the_list_fail(monkeypatch, tmp_path, name) -> None:
-    got = _listed(monkeypatch, tmp_path, FULL_CONTROL[name])
-    # The role is limited (N7), but its tier is full_control (N9).
-    assert got[U1] == ("full_control", cs.limited(["role_definition"], [USER])), f"N9: {name}: {got[U1]}"
-    assert got[U2] == ("change_access", cs.not_evaluated("assignment")), f"N21: {name}: {got[U2]}"
-    assert got[U3] == ("change_access", cs.not_evaluated("assignment")), f"N21: {name}, two steps: {got[U3]}"
+@pytest.mark.parametrize("name", list(LISTED_FAILS))
+def test_n28_a_listed_role_that_touches_access_control_makes_the_list_fail(monkeypatch, tmp_path, name) -> None:
+    got = _listed(monkeypatch, tmp_path, LISTED_FAILS[name])
+    # The bucket must not be the cause, thus the test looks only at N28.
+    assert got[U1]["classification"] not in ("resource_control_broad", "custom_or_unknown"), f"judge: {name}: {got[U1]}"
+    for who in (U2, U3):
+        a = got[who]
+        assert (a["access_tier"], a["condition"]) == ("change_access", cs.not_evaluated("assignment")), f"N28: {name}: {who}: {a}"
 
 
-@pytest.mark.parametrize("name", list(ORDINARY))
-def test_n21_an_ordinary_limited_role_passes(monkeypatch, tmp_path, name) -> None:
-    got = _listed(monkeypatch, tmp_path, ORDINARY[name])
-    assert got[U1] == (cs.LIMITED, cs.limited(["role_definition"], [USER])), f"{name}: {got[U1]}"
-    assert got[U2] == (cs.LIMITED, cs.limited(["assignment"], [USER, "judge-listed"])), f"N21: {name}: {got[U2]}"
-    assert got[U3] == (cs.LIMITED, cs.limited(["assignment"], ["judge-step"])), f"N21: {name}, two steps: {got[U3]}"
+@pytest.mark.parametrize("name", list(LISTED_PASSES))
+def test_n28_an_ordinary_listed_role_passes(monkeypatch, tmp_path, name) -> None:
+    got = _listed(monkeypatch, tmp_path, LISTED_PASSES[name])
+    for who, names in ((U2, [USER, "judge-listed"]), (U3, ["judge-step"])):
+        a = got[who]
+        assert (a["access_tier"], a["condition"]) == (cs.LIMITED, cs.limited(["assignment"], names)), f"N28: {name}: {who}: {a}"
+
+
+def test_n28_built_in_roles_that_write_policies(monkeypatch, tmp_path) -> None:
+    t = _one_tenant()
+    for who, role in ((U1, "Resource Policy Contributor"), (U2, "Security Admin")):
+        t.add(who, "User", cs.RBAC_ADMIN, js.sub_scope(S1), condition=allow(USER, role))
+    run = cs.scan(monkeypatch, tmp_path, t)
+    for who in (U1, U2):
+        a = cs.first_assignment(run, who)
+        assert (a["access_tier"], a["condition"]) == ("change_access", cs.not_evaluated("assignment")), f"N28: {a}"
+
+
+@pytest.mark.parametrize("role", ["Azure Migrate Owner", "Azure Local Migrate Owner"])
+def test_n28_the_migrate_owner_roles_stay_limited(monkeypatch, tmp_path, role) -> None:
+    (texts,) = [[i["condition"] for i in r["conditions"]] for r in cs.LEARN_LIMITED.values() if r["roleName"] == role]
+    t = _one_tenant()
+    t.add(U1, "User", role, js.sub_scope(S1))
+    t.add(U2, "User", cs.RBAC_ADMIN, js.sub_scope(S1), condition=allow(role))
+    run = cs.scan(monkeypatch, tmp_path, t)
+    names = sorted({n for text in texts for n in cs.listed_names(text)})
+    want = {U1: cs.limited(["role_definition"], names), U2: cs.limited(["assignment"], [role])}
+    for who, condition in want.items():
+        a = cs.first_assignment(run, who)
+        assert (a["access_tier"], a["condition"]) == (cs.LIMITED, condition), f"N28: {role}: {a}"
 
 
 # ===========================================================================
@@ -179,10 +327,10 @@ _LOW = (_block(allow(USER)),)
 HIGHER = {
     "no_condition": ((_block(),), "change_access", None),
     "deny_list": ((_block(cs.deny(cs.OWNER)),), "change_access", cs.not_evaluated("role_definition")),
-    "full_control": (
-        (_block(allow(BLOB)), _block(None, "*", not_actions=_NO_ADMIN)),
-        "full_control",
-        cs.limited(["role_definition"], [BLOB]),
+    "pim_write": (
+        (_block(allow(BLOB)), _block(None, "Microsoft.Authorization/roleAssignmentScheduleRequests/write")),
+        "change_access",
+        cs.not_evaluated("role_definition"),
     ),
 }
 

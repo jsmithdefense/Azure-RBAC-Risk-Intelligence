@@ -586,7 +586,7 @@ def test_n2_bad_version_on_an_assignment_and_on_a_block(monkeypatch, tmp_path) -
 
 
 # ===========================================================================
-# N7, N9. The blocks of a role
+# N7, N27. The blocks of a role
 # ===========================================================================
 
 _GOOD = allow(USER)
@@ -602,8 +602,8 @@ _OPEN = cs.not_evaluated("role_definition")
 BLOCKS = {
     "one_good_block": ([_block(_GOOD)], cs.LIMITED, _BY_ROLE),
     "a_second_block_that_cannot_assign": ([_block(_GOOD), _block(None, "Microsoft.Compute/*")], cs.LIMITED, _BY_ROLE),
-    "role_assignments_wildcard": ([_block(_GOOD, "Microsoft.Authorization/roleAssignments/*")], cs.LIMITED, _BY_ROLE),
-    "not_actions_of_the_same_block": ([_block(_GOOD, "Microsoft.Authorization/*", not_actions=_ONLY_RA_WRITE)], cs.LIMITED, _BY_ROLE),
+    "role_assignments_wildcard": ([_block(_GOOD, "Microsoft.Authorization/roleAssignments/*")], "change_access", _OPEN),
+    "not_actions_of_the_same_block": ([_block(_GOOD, "Microsoft.Authorization/*", not_actions=_ONLY_RA_WRITE)], "change_access", _OPEN),
     "two_good_blocks": ([_block(_GOOD), _block(allow(BLOB))], cs.LIMITED, cs.limited(["role_definition"], [USER, BLOB])),
     "no_condition": ([_block()], "change_access", None),
     "second_block_without_a_condition": ([_block(_GOOD), _block()], "change_access", _OPEN),
@@ -625,21 +625,22 @@ BLOCKS = {
         _OPEN,
     ),
     "own_role_in_the_list": ([_block(allow(USER, pid("c0")))], "change_access", _OPEN),
-    # N9: the role is limited, but it also has full control.
-    "contributor_block_and_a_good_block": ([_block(None, "*", not_actions=_NO_ADMIN), _block(_GOOD)], "full_control", _BY_ROLE),
-    "star_that_keeps_only_the_assignment_write": ([_block(_GOOD, "*", not_actions=_ONLY_RA_WRITE)], "full_control", _BY_ROLE),
-    "all_write_block_and_a_good_block": ([_block(_GOOD), _block(None, "*/write", not_actions=_NO_ADMIN)], "full_control", _BY_ROLE),
-    "all_delete_block_and_a_good_block": ([_block(_GOOD), _block(None, "*/delete", not_actions=_NO_ADMIN)], "full_control", _BY_ROLE),
+    # N27 replaces N9: a wildcard that can match an access operation keeps
+    # the role in change_access. The notActions do not count.
+    "contributor_block_and_a_good_block": ([_block(None, "*", not_actions=_NO_ADMIN), _block(_GOOD)], "change_access", _OPEN),
+    "star_that_keeps_only_the_assignment_write": ([_block(_GOOD, "*", not_actions=_ONLY_RA_WRITE)], "change_access", _OPEN),
+    "all_write_block_and_a_good_block": ([_block(_GOOD), _block(None, "*/write", not_actions=_NO_ADMIN)], "change_access", _OPEN),
+    "all_delete_block_and_a_good_block": ([_block(_GOOD), _block(None, "*/delete", not_actions=_NO_ADMIN)], "change_access", _OPEN),
 }
 
 
 @pytest.mark.parametrize("name", list(BLOCKS))
-def test_n7_n9_blocks_of_a_custom_role(monkeypatch, tmp_path, name) -> None:
+def test_n7_n27_blocks_of_a_custom_role(monkeypatch, tmp_path, name) -> None:
     blocks, tier, condition = BLOCKS[name]
     roles = {pid("c0"): cs.custom("judge-role", *blocks)}
     a = _one(monkeypatch, tmp_path, pid("c0"), roles=roles)
     assert a["classification"] == "privilege_escalation", f"judge: {name}: {a}"
-    assert a["access_tier"] == tier, f"N7/N9: {name}: {a['access_tier']}"
+    assert a["access_tier"] == tier, f"N7/N27: {name}: {a['access_tier']}"
     assert a["condition"] == condition, f"N12: {name}: {a['condition']}"
 
 

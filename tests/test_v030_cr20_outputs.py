@@ -250,13 +250,13 @@ def test_n15_access_summary(run) -> None:
         assert run.rp(who)["access_summary"] == text
 
 
-def test_n15_full_control_has_no_suffix(monkeypatch, tmp_path) -> None:
-    """The role is limited (N7), but its tier is full_control (N9)."""
+def test_n15_a_role_that_is_not_limited_has_no_suffix(monkeypatch, tmp_path) -> None:
+    """N27: the block with */write keeps the role in change_access."""
     blocks = [{"actions": [_RA_WRITE], "condition": _LIST, "conditionVersion": "2.0"}, {"actions": ["*/write"], "notActions": ["Microsoft.Authorization/*"]}]
     t = cs.CondTenant([(S1, "judge-sub-one")], {_BLOCK_ROLE: cs.custom("judge-wide", *blocks)})
     t.add(P_BLOCK, "User", "judge-wide", js.sub_scope(S1), role_guid=_BLOCK_ROLE)
     p = cs.scan(monkeypatch, tmp_path, t).principal(P_BLOCK)
-    assert (p["access_tier"], p["access_summary"]) == ("full_control", "judge-wide at subscription scope"), p
+    assert (p["access_tier"], p["access_summary"]) == ("change_access", "judge-wide at subscription scope"), p
 
 
 def test_n14_cli_line_below_the_assignment(monkeypatch, tmp_path, capsys) -> None:
@@ -651,6 +651,13 @@ def test_n20_known_limits() -> None:
         "9 roles without a condition": r"\b(9|nine)\b[^.]{0,80}\broles\b",
     }.items():
         assert re.search(pattern, text, re.I), f"N20: Known limits does not name {label}"
+
+
+def test_n27_readme() -> None:
+    text = cs.one_line(_section("Known limits"))
+    assert "Microsoft.Authorization" in text and re.search(r"\block(s)?\b", text), "N27: Known limits does not state the strict rule"
+    readme = cs.one_line((_ROOT / "README.md").read_text(encoding="utf-8"))
+    assert "also has full control, the tier is full control" not in readme, "N27: the README still states N9"
 
 
 def test_n20_other_places() -> None:

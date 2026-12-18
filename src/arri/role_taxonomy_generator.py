@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping
@@ -70,14 +70,18 @@ class PermissionBlock:
     """
     One entry of the "permissions" list of a role definition.
 
-    All values are in lower case, because Azure compares operations without
-    case.
+    The operations are in lower case, because Azure compares operations
+    without case.
     """
 
     actions: tuple[str, ...] = ()
     not_actions: tuple[str, ...] = ()
     data_actions: tuple[str, ...] = ()
     not_data_actions: tuple[str, ...] = ()
+    # The condition of this block, as Azure gives it (CR-20 N4). No output
+    # and no log line shows the text.
+    condition: str | None = field(default=None, repr=False)
+    condition_version: str | None = field(default=None, repr=False)
 
 
 def _normalize_actions(values: Iterable[str] | None) -> List[str]:
@@ -180,6 +184,8 @@ def permission_blocks(permissions: Iterable[Any] | None) -> List[PermissionBlock
                 not_data_actions=tuple(
                     _normalize_actions(_value(perm, "notDataActions", "not_data_actions"))
                 ),
+                condition=_value(perm, "condition", "condition"),
+                condition_version=_value(perm, "conditionVersion", "condition_version"),
             )
         )
 
@@ -487,6 +493,15 @@ def _not_removed(actions: Iterable[str], not_actions: Iterable[str]) -> List[str
     return [a for a in actions if not any(_matches(n, a) for n in not_actions)]
 
 
+def broad_action(blocks: Iterable[PermissionBlock]) -> str | None:
+    """Give the first action of BROAD_ACTIONS that the role keeps after its notActions, or None."""
+    for block in blocks:
+        for action in _not_removed(block.actions, block.not_actions):
+            if action in BROAD_ACTIONS:
+                return action
+    return None
+
+
 def _is_verb_write(action: str) -> bool:
     """
     Return True if Microsoft's meaning of the pattern makes it a write.
@@ -570,9 +585,9 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
 
     # 2) Broad resource control. The role keeps "*", "*/write" or "*/delete"
     #    after the notActions.
-    for a in actions:
-        if a in BROAD_ACTIONS:
-            return _rule("resource_control_broad", a, PRIVILEGED_ADMIN_SOURCE)
+    broad = broad_action(blocks)
+    if broad:
+        return _rule("resource_control_broad", broad, PRIVILEGED_ADMIN_SOURCE)
 
     # 3) Credential access. The role effectively grants an operation in
     #    CREDENTIAL_OPERATIONS. The test expands the wildcards and applies
@@ -721,7 +736,8 @@ def resolve_role_classification(
     Classify one assigned role. The CLI and the MCP server both use this.
 
     - A definition is given: infer the bucket from its permissions. The
-      analyst taxonomy does not change the result.
+      analyst taxonomy does not change the result. A condition does not
+      change it too (CR-20 N10): it changes only the tier.
     - No definition, but the role is in analyst_taxonomy: use that bucket.
       The file is an analyst decision, so the basis is tool_judgment.
     - Neither: custom_or_unknown, basis tool_judgment.

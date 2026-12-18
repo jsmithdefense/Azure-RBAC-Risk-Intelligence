@@ -1,5 +1,5 @@
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
@@ -72,6 +72,49 @@ def get_subscription_id() -> str:
     return sub_id
 
 
+# Only this API version gives the condition of a permission block of a role
+# definition. The model of the default version (2022-04-01) in
+# azure-mgmt-authorization has no such field (CR-20 N3).
+CONDITIONS_API_VERSION = "2022-05-01-preview"
+
+
+def read_role_definitions(
+    client_factory: Any, credential: Any, subscription_id: str, authz: Any
+) -> Tuple[List[Any], bool]:
+    """
+    Read the role definitions of one subscription (CR-20 N3).
+
+    Give (definitions, conditions_read). The definitions come from the
+    preview API version. If that read fails, they all come from authz, the
+    client with the default API version, and conditions_read is False. A
+    failure of the default read goes to the caller.
+    """
+    scope = f"/subscriptions/{subscription_id}"
+    definitions: List[Any] = []
+    try:
+        preview = client_factory(credential, subscription_id, api_version=CONDITIONS_API_VERSION)
+        definitions = list(preview.role_definitions.list(scope))
+    except Exception:  # noqa: BLE001
+        # Each exception counts, on purpose. Microsoft can change or remove a
+        # preview version at any time, and the form of that failure is not
+        # known (HTTP error, bad reply, an SDK without the version). The
+        # conditions only add data, so their read must never stop a scan. A
+        # real problem, for example with the sign-in, occurs again in the
+        # default read below, and that one has no handler. No text of the
+        # exception goes to an output: the caller shows a fixed notice (N5).
+        pass
+    # Azure always has the built-in roles. Thus an empty reply is a failed
+    # read. If ARRI used it, each role would be unknown and rank too low.
+    if definitions:
+        return definitions, True
+    return list(authz.role_definitions.list(scope)), False
+
+
+def role_names_by_id(definitions: Iterable[Any]) -> Dict[str, str]:
+    """Give role definition ID -> role name."""
+    return {rd.id: rd.role_name for rd in definitions if rd.id and rd.role_name}
+
+
 def build_role_definition_lookup(
     authz: AuthorizationManagementClient, subscription_id: str
 ) -> Dict[str, str]:
@@ -80,17 +123,11 @@ def build_role_definition_lookup(
 
     Azure role assignments DO NOT store role names. This lookup converts Azure API output into a normalized RBAC record.
     """
-    scope = f"/subscriptions/{subscription_id}"
-    lookup: Dict[str, str] = {}
-
-    for rd in authz.role_definitions.list(scope):
-        if rd.id and rd.role_name:
-            lookup[rd.id] = rd.role_name
-
-    return lookup
+    return role_names_by_id(authz.role_definitions.list(f"/subscriptions/{subscription_id}"))
 
 
-def _guid(role_definition_id: str) -> str:
+def definition_guid(role_definition_id: str) -> str:
+    """Give the GUID at the end of a role definition ID, in lower case."""
     return (role_definition_id or "").rstrip("/").rsplit("/", 1)[-1].lower()
 
 
@@ -101,7 +138,7 @@ def _by_guid(role_lookup: Dict[str, str]) -> Dict[str, str]:
     An assignment at a management group or at root can have a role
     definition ID without the subscription part. The GUID is the same.
     """
-    return {_guid(rd_id): name for rd_id, name in role_lookup.items()}
+    return {definition_guid(rd_id): name for rd_id, name in role_lookup.items()}
 
 
 def collect_role_assignments(
@@ -130,7 +167,7 @@ def collect_role_assignments(
     for ra in authz.role_assignments.list_for_scope(target_scope):
         resolved_scope = ra.scope or target_scope
         rd_id = ra.role_definition_id or ""
-        role_name = role_lookup.get(rd_id) or _by_guid(role_lookup).get(_guid(rd_id), "UNKNOWN_ROLE")
+        role_name = role_lookup.get(rd_id) or _by_guid(role_lookup).get(definition_guid(rd_id), "UNKNOWN_ROLE")
 
         records.append(
             RoleAssignmentRecord(
@@ -144,6 +181,9 @@ def collect_role_assignments(
                 # The orphan list needs the ID of the Azure object (CR-17 O1).
                 assignment_id=getattr(ra, "id", None) or "",
                 found_in_subscriptions=(subscription_id,),
+                # An object without these attributes has no condition (CR-20 N4).
+                condition=getattr(ra, "condition", None),
+                condition_version=getattr(ra, "condition_version", None),
             )
         )
 

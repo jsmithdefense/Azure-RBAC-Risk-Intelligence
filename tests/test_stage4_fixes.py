@@ -109,6 +109,7 @@ _RESULT_KEYS = {
     "triggering_action", "is_builtin", "description", "permissions",
     "evaluated_in_subscription",
     "access_tier", "condition",  # CR-20 N13
+    "condition_note",  # CR-20 N25
 }
 _PERMISSION_KEYS = {"actions", "not_actions", "data_actions", "not_data_actions"}
 

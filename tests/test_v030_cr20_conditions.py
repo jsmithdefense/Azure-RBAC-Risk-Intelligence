@@ -8,7 +8,7 @@ try to get the limited tier with a condition that does not limit the holder.
 No test calls Azure, Microsoft Graph or a model.
 
 How the judge reads the contract (judge choices, for the builder):
-- N2, more than one clause: each clause has its own outer brackets, as in each
+- N2, N26, more than one clause: each clause has its own outer brackets, as in each
   Microsoft example. Without them, the text is "a OR b AND c OR d".
   Microsoft Learn ("Azure role assignment condition format and syntax",
   Grouping and precedence) says that the order is then ambiguous. Each doubt
@@ -656,7 +656,8 @@ def test_n7_assignment_condition_covers_each_block(monkeypatch, tmp_path) -> Non
     got = {u: cs.first_assignment(run, u) for u in (U1, U2, U3)}
     assert got[U1]["access_tier"] == got[U2]["access_tier"] == cs.LIMITED, got
     assert got[U1]["condition"] == cs.limited(["assignment"], [USER]), got[U1]
-    assert got[U2]["condition"]["on"] == ["assignment", "role_definition"], got[U2]
+    # N23: the union of the list of the block and the list of the assignment.
+    assert got[U2]["condition"] == cs.limited(["assignment", "role_definition"], [USER, BLOB]), got[U2]
     assert got[U3]["access_tier"] == "change_access", "N7: roleDefinitions/write is in a block"
     assert got[U3]["condition"] == cs.not_evaluated("assignment"), got[U3]
 

@@ -140,8 +140,9 @@ ORDERING_SOURCES: tuple[dict[str, str], ...] = (
         "claim": (
             "Microsoft defines a privileged administrator role: a role with '*', "
             "'*/write' or '*/delete', or with a write or delete action on role "
-            "assignments, role definitions or deny assignments. ARRI puts these "
-            "roles in the tiers change access and full control, above the other "
+            "assignments, role definitions or deny assignments. For the tier "
+            "change access, ARRI uses only the write actions and elevateAccess. "
+            "ARRI puts the tiers change access and full control above the other "
             "roles. A condition can limit the roles that a holder can assign. "
             "Then ARRI uses the limited tier, which is ARRI's choice."
         ),

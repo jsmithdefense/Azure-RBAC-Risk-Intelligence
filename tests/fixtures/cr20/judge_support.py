@@ -209,6 +209,8 @@ class CondTenant(js.FakeTenant):
     sdk: each permission block is an object, as from the Azure SDK.
     fail: subscription ID -> an item of PREVIEW_FAILURES.
     calls: (subscription ID, api_version, "definitions" or "assignments").
+    edit: None, or a function (subscription ID, preview, definitions) that
+    gives the definitions of one reply.
     """
 
     def __init__(self, subscriptions, roles=None, *, learn: bool = True, sdk: bool = False, fail=None):
@@ -218,6 +220,7 @@ class CondTenant(js.FakeTenant):
         self.fail = dict(fail or {})
         self.calls: list[tuple[str, Optional[str], str]] = []
         self.conditions: dict[str, tuple[Any, Any]] = {}
+        self.edit: Any = None
 
     def add(self, principal_id, principal_type, role, scope, visible_in=None, role_guid=None, assignment_id=None, condition=None, version="2.0"):
         if role_guid is None and role != "UNKNOWN":
@@ -278,6 +281,8 @@ class CondTenant(js.FakeTenant):
                 if mode == "call":
                     raise RuntimeError("judge: the preview read failed")
                 items = tenant.definitions(self._sub, preview=self._version == PREVIEW)
+                if tenant.edit:
+                    items = tenant.edit(self._sub, self._version == PREVIEW, items)
                 return tenant._broken(items) if mode == "iterate" else iter(items)
 
         class CondClient:

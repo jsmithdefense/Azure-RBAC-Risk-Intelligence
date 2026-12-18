@@ -1,5 +1,5 @@
 """
-Judge tests for v0.3.0, CR-20: the lead rulings N22 to N25, N27 and N28.
+Judge tests for v0.3.0, CR-20: the lead rulings N22 to N25, N27 to N29 and N31.
 N27 replaces N9, and N28 replaces N21.
 
 N26 (brackets around each clause) is in tests/test_v030_cr20_conditions.py.
@@ -55,13 +55,15 @@ def _one_tenant(roles=None, **kwargs) -> cs.CondTenant:
 
 
 # ===========================================================================
-# N27. Each action that touches access control
+# N27, N29, N31. Each action that touches access control
 # ===========================================================================
 
 _AUTH = "Microsoft.Authorization/"
 _GOOD = _block(allow(USER))
 # N27: a pattern that can match an operation in Microsoft.Authorization/ that
 # is not a read, and that is not one of the four permitted operations.
+# N29: only the text before the first * counts.
+# N31: Microsoft.Management/ and Microsoft.ManagedServices/ count too.
 TOUCHES = [
     "*",
     "*/write",
@@ -87,6 +89,24 @@ TOUCHES = [
     "MICROSOFT.authorization/RoleAssignmentScheduleRequests/WRITE",
     "microsoft.AUTHORIZATION/*",
     "*/WRITE",
+    # N29.
+    "Microsoft.*/deployments/write",
+    "*/deployments/write",
+    "Microsoft.Authorization*/deployments/write",
+    # N31.
+    "Microsoft.Management/managementGroups/subscriptions/write",
+    "Microsoft.Management/managementGroups/write",
+    "Microsoft.Management/locks/write",
+    "Microsoft.Management/managementGroups/*",
+    "Microsoft.Management/*",
+    "Microsoft.Management*",
+    "microsoft.MANAGEMENT/managementgroups/subscriptions/WRITE",
+    "Microsoft.ManagedServices/registrationAssignments/write",
+    "Microsoft.ManagedServices/registrationDefinitions/write",
+    "Microsoft.ManagedServices/registrationAssignments/*",
+    "Microsoft.ManagedServices/*",
+    "Microsoft.Managed*",
+    "MICROSOFT.managedservices/RegistrationAssignments/Write",
 ]
 PERMITTED = [
     _AUTH + "roleAssignments/write",
@@ -104,6 +124,13 @@ PERMITTED = [
     # An other resource provider.
     "Microsoft.Compute/*",
     "Microsoft.Storage/*/write",
+    # N31: reads, and providers with a similar name.
+    "Microsoft.Management/managementGroups/read",
+    "Microsoft.Management/*/read",
+    "Microsoft.ManagedServices/registrationAssignments/READ",
+    "Microsoft.ManagedIdentity/userAssignedIdentities/write",
+    "Microsoft.ManagedIdentity/*",
+    "Microsoft.ManagementPartner/partners/write",
 ]
 
 
@@ -181,6 +208,14 @@ LISTED_FAILS = {
     "limited_star": (_block(allow(USER), "*", not_actions=_ONLY_RA_WRITE),),
     "limited_and_all_write": (_GOOD, _block(None, "*/write", not_actions=_NO_ADMIN)),
     "limited_and_all_delete": (_GOOD, _block(None, "*/delete", not_actions=_NO_ADMIN)),
+    # N29 and N31.
+    "deployments_wildcard": (_block(None, _STORAGE, "Microsoft.*/deployments/write"),),
+    "move_of_a_subscription": (_block(None, _STORAGE, "Microsoft.Management/managementGroups/subscriptions/write"),),
+    "management_wildcard": (_block(None, _STORAGE, "Microsoft.Management/*"),),
+    "lighthouse": (_block(None, _STORAGE, "Microsoft.ManagedServices/registrationAssignments/write"),),
+    "lighthouse_wildcard": (_block(None, _STORAGE, "Microsoft.ManagedServices/*"),),
+    "limited_and_move_of_a_subscription": (_GOOD, _block(None, "Microsoft.Management/managementGroups/subscriptions/write")),
+    "limited_and_lighthouse": (_GOOD, _block(None, "Microsoft.ManagedServices/registrationAssignments/write")),
 }
 LISTED_PASSES = {
     "locks": (_block(None, _STORAGE, _AUTH + "locks/write", _AUTH + "locks/delete"),),
@@ -191,6 +226,8 @@ LISTED_PASSES = {
     "limited_and_locks": (_GOOD, _block(None, _AUTH + "locks/write", _AUTH + "locks/delete", "*/read")),
     "limited_and_a_narrow_second_block": (_GOOD, _block(None, "Microsoft.Compute/*")),
     "limited_and_a_narrow_write": (_GOOD, _block(None, "Microsoft.Storage/*/write", "*/read")),
+    "reads_of_the_two_namespaces": (_block(None, _STORAGE, "Microsoft.Management/*/read", "Microsoft.ManagedServices/*/read"),),
+    "managed_identity": (_block(None, _STORAGE, "Microsoft.ManagedIdentity/*"),),
 }
 
 
@@ -229,14 +266,14 @@ def test_n28_an_ordinary_listed_role_passes(monkeypatch, tmp_path, name) -> None
         assert (a["access_tier"], a["condition"]) == (cs.LIMITED, cs.limited(["assignment"], names)), f"N28: {name}: {who}: {a}"
 
 
-def test_n28_built_in_roles_that_write_policies(monkeypatch, tmp_path) -> None:
+def test_n28_n31_built_in_roles_that_touch_access_control(monkeypatch, tmp_path) -> None:
     t = _one_tenant()
-    for who, role in ((U1, "Resource Policy Contributor"), (U2, "Security Admin")):
+    for who, role in ((U1, "Resource Policy Contributor"), (U2, "Security Admin"), (U3, "Management Group Contributor")):
         t.add(who, "User", cs.RBAC_ADMIN, js.sub_scope(S1), condition=allow(USER, role))
     run = cs.scan(monkeypatch, tmp_path, t)
-    for who in (U1, U2):
+    for who in (U1, U2, U3):
         a = cs.first_assignment(run, who)
-        assert (a["access_tier"], a["condition"]) == ("change_access", cs.not_evaluated("assignment")), f"N28: {a}"
+        assert (a["access_tier"], a["condition"]) == ("change_access", cs.not_evaluated("assignment")), f"N28/N31: {a}"
 
 
 @pytest.mark.parametrize("role", ["Azure Migrate Owner", "Azure Local Migrate Owner"])

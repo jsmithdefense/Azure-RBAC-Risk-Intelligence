@@ -484,6 +484,17 @@ def test_n16_first_ordering_source_names_the_condition() -> None:
     assert len(risk_model.ORDERING_SOURCES) == 3 and risk_model.ORDERING_SOURCES[0]["url"] == risk_model.TIER_SOURCE
 
 
+def test_n35_first_ordering_source_separates_microsoft_and_arri() -> None:
+    from arri import risk_model
+
+    claim = risk_model.ORDERING_SOURCES[0]["claim"]
+    sentences = re.split(r"(?<=[.])\s+", claim)
+    assert any("Microsoft" in s and "write" in s and "delete" in s for s in sentences), f"N35: the Microsoft definition: {claim}"
+    assert any(
+        "ARRI" in s and re.search(r"\bonly\b", s) and "write" in s and "elevateaccess" in s.lower() for s in sentences
+    ), f"N35: the claim does not say what ARRI uses: {claim}"
+
+
 def test_n16_mcp_texts() -> None:
     from arri import mcp_server
 
@@ -658,6 +669,20 @@ def test_n27_readme() -> None:
     assert "Microsoft.Authorization" in text and re.search(r"\block(s)?\b", text), "N27: Known limits does not state the strict rule"
     readme = cs.one_line((_ROOT / "README.md").read_text(encoding="utf-8"))
     assert "also has full control, the tier is full control" not in readme, "N27: the README still states N9"
+
+
+def test_n31_readme_names_the_three_namespaces() -> None:
+    text = _section("Known limits")
+    missing = [n for n in ("Microsoft.Authorization", "Microsoft.Management", "Microsoft.ManagedServices") if not re.search(rf"{re.escape(n)}\b", text)]
+    assert not missing, f"N31: Known limits does not name {missing}"
+
+
+def test_n34_readme() -> None:
+    text = cs.one_line(_section("Known limits"))
+    assert not re.search(r"\b(9|nine)\b[^.]{0,120}\bha(ve|s) no condition\b", text, re.I), "N34: the README says that the 9 roles have no condition"
+    assert "Azure Sphere Owner" in text, "N34: Known limits does not give the example"
+    (model,) = [line for line in _section("AI model (optional)").splitlines() if "What ARRI sends" in line]
+    assert re.search(r"\brole definition\b", model), "N34: 'What ARRI sends' does not say where the condition is"
 
 
 def test_n20_other_places() -> None:

@@ -1,6 +1,7 @@
 """
 Judge tests for v0.3.0, CR-21: private report files (Q2) and the tenant ID in
-the results of the MCP server (Q3). The prompt rule Q1 is in
+the results of the MCP server (Q3), and long names and failed writes (Q4). The
+prompt rule Q1 is in
 tests/test_v030_cr20_outputs.py, with the rule N17.
 
 No test calls Azure, Microsoft Graph or a model.
@@ -229,6 +230,185 @@ def test_q2_gui_export(ctx, old_mode) -> None:
     assert not open_files, f"Q2: others could read the exported PDF during the write: {open_files}"
     for path in ctx.reports.iterdir():
         assert _mode(path) == 0o600, f"Q2: {path.suffix} of the GUI scan has mode {_mode(path):o}"
+
+
+# ===========================================================================
+# Q4. Long file names, and a write that fails
+# ===========================================================================
+
+# The letter of a long name. The second one has 2 bytes in UTF-8.
+LONG = {"ascii": "j", "two_bytes": "\u00f8"}
+
+
+def _long_name(kind: str, start: str, end: str) -> str:
+    """Give a file name of 250 bytes."""
+    letter = LONG[kind]
+    free = 250 - len(start) - len(end)
+    size = len(letter.encode("utf-8"))
+    name = start + "j" * (free % size) + letter * (free // size) + end
+    assert len(name.encode("utf-8")) == 250, f"judge: {len(name.encode('utf-8'))} bytes"
+    return name
+
+
+@contextmanager
+def _disk_full(limit: int):
+    """Each write after this number of bytes of a file fails with OSError."""
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
+def _names(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+
+_AI = {pid("21"): "Capability Summary:\n- judge text"}
+
+
+@posix_only
+@pytest.mark.parametrize("kind", list(LONG))
+def test_q4_long_name_of_a_report(monkeypatch, tmp_path, kind) -> None:
+    from arri import engine, pdf_report
+
+    run = _scan_for_files(monkeypatch, tmp_path)
+    report = run.report_path.rename(run.report_path.with_name(_long_name(kind, "rbac_risk_", ".json")))
+    engine.save_enrichment(report, _AI, model="judge-model")
+    assert "judge-model" in report.read_text(encoding="utf-8")
+    made = Path(pdf_report.generate_pdf_report(str(report)))
+    assert made == report.with_suffix(".pdf") and made.read_bytes()[:5] == b"%PDF-"
+    assert _mode(report) == _mode(made) == 0o600
+    assert len(_names(report.parent)) == 2, "Q4: a temporary file stays"
+
+
+@posix_only
+@pytest.mark.parametrize("kind", list(LONG))
+def test_q4_long_name_of_the_gui_export(ctx, kind) -> None:
+    target = ctx.tmp / "export" / _long_name(kind, "", ".pdf")
+    target.parent.mkdir()
+    api = ctx.api(demo=True, save_dialog=lambda name: str(target))
+    gui._demo_scan(api)
+    assert api.export_pdf() == {"ok": True, "path": str(target)}
+    assert target.read_bytes()[:5] == b"%PDF-" and _mode(target) == 0o600
+    assert len(_names(target.parent)) == 1, "Q4: a temporary file stays"
+
+
+@pytest.fixture
+def report_args(monkeypatch, tmp_path):
+    """Run one scan. Give its report, and the arguments of its write_report call."""
+    from arri import analysis_api
+
+    real, calls = analysis_api.write_report, []
+    monkeypatch.setattr(analysis_api, "write_report", lambda *a: calls.append(a) or real(*a))
+    run = _scan_for_files(monkeypatch, tmp_path)
+    (args,) = calls
+    return run, args
+
+
+@posix_only
+@pytest.mark.parametrize("limit", [0, 100])
+def test_q4_a_failed_write_of_the_json_report(monkeypatch, tmp_path, report_args, limit) -> None:
+    from arri import report_writer
+
+    _, args = report_args
+    folder = tmp_path / "other-reports"
+    monkeypatch.setenv("ARRI_REPORTS_DIR", str(folder))
+    with pytest.raises(OSError), _disk_full(limit):
+        report_writer.write_report(*args)
+    assert _names(folder) == [], f"Q4: these files stay after a failed write: {_names(folder)}"
+    # The next write is good.
+    path = Path(report_writer.write_report(*args))
+    assert json.loads(path.read_text(encoding="utf-8"))["metadata"]["report_id"] == path.stem
+    assert _names(folder) == [path.name]
+
+
+@posix_only
+def test_q4_a_failed_move_of_the_json_report(monkeypatch, tmp_path, report_args) -> None:
+    from arri import report_writer
+
+    _, args = report_args
+    folder = tmp_path / "other-reports"
+    monkeypatch.setenv("ARRI_REPORTS_DIR", str(folder))
+
+    def fail(*a, **k):
+        raise OSError("judge: the move failed")
+
+    for name in ("replace", "rename", "link"):
+        monkeypatch.setattr(os, name, fail)
+    try:
+        path = Path(report_writer.write_report(*args))
+    except OSError:
+        assert _names(folder) == [], "Q4: a file stays after a failed move"
+    else:  # ARRI does not move the file.
+        json.loads(path.read_text(encoding="utf-8"))
+        assert _names(folder) == [path.name]
+
+
+def _fail_replace(monkeypatch, folder: Path) -> None:
+    """Each os.replace into this folder fails."""
+    real = os.replace
+
+    def replace(src, dst, **kwargs):
+        if Path(dst).resolve().parent == folder.resolve():
+            raise OSError("judge: the move failed")
+        return real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@posix_only
+@pytest.mark.parametrize("failure", ["full_0", "full_100", "move"])
+def test_q4_a_failed_ai_step_and_a_failed_pdf(monkeypatch, tmp_path, report_args, failure) -> None:
+    from arri import engine, pdf_report
+
+    run, _ = report_args
+    folder, before = run.report_path.parent, run.report_path.read_bytes()
+    old_pdf = run.report_path.with_suffix(".pdf")
+    for with_old in (False, True):
+        if with_old:
+            old_pdf.write_bytes(b"judge: an old PDF")
+        names = _names(folder)
+        for step in (
+            lambda: engine.save_enrichment(run.report_path, _AI, model="judge-model"),
+            lambda: pdf_report.generate_pdf_report(str(run.report_path)),
+        ):
+            with monkeypatch.context() as mp, pytest.raises(OSError):
+                if failure == "move":
+                    _fail_replace(mp, folder)
+                    step()
+                else:
+                    with _disk_full(int(failure[5:])):
+                        step()
+            assert _names(folder) == names, f"Q4: {failure}: the files are {_names(folder)}"
+            assert run.report_path.read_bytes() == before, "Q4: the old report changed"
+    assert old_pdf.read_bytes() == b"judge: an old PDF", "Q4: the old PDF changed"
+
+
+@posix_only
+@pytest.mark.parametrize("failure", ["full", "move"])
+@pytest.mark.parametrize("old", [False, True], ids=["no_old_file", "old_file"])
+def test_q4_a_failed_gui_export(ctx, failure, old) -> None:
+    target = ctx.tmp / "export" / "judge.pdf"
+    target.parent.mkdir()
+    if old:
+        target.write_bytes(b"judge: an old PDF")
+    api = ctx.api(demo=True, save_dialog=lambda name: str(target))
+    gui._demo_scan(api)
+    if failure == "move":
+        _fail_replace(ctx.mp, target.parent)
+        result = api.export_pdf()
+    else:
+        with _disk_full(100):
+            result = api.export_pdf()
+        assert [Path(n).suffix for n in _names(ctx.reports)] == [".json"], f"Q4: {_names(ctx.reports)}"
+    assert result["ok"] is False and result["error"], result
+    assert _names(target.parent) == (["judge.pdf"] if old else []), f"Q4: {_names(target.parent)}"
+    if old:
+        assert target.read_bytes() == b"judge: an old PDF", "Q4: the old file changed"
 
 
 # ===========================================================================

@@ -12,7 +12,7 @@ These are the design rules:
    without a window.
 2. Each public method gives JSON-safe data and never raises to the page. An
    error is {"ok": False, "error": "<message>"}.
-3. The sign-in, the scan and the explain step are jobs. A job runs on one
+3. The sign-in, the scan and the AI summary are jobs. A job runs on one
    worker thread. One lock makes sure that only one job runs at a time. The
    page polls progress() to see the state of the job.
 4. The API calls ARRI through module attributes (signin.status,
@@ -36,7 +36,7 @@ These are the design rules:
    only to save_api_key(), and no method gives it back. The explain job
    removes the key from each error text.
 8. The stored key is bound to the origin of the endpoint that was set when
-   the user saved it (CR-14 K3). Explain and list_models() send the stored
+   the user saved it (CR-14 K3). The AI summary and list_models() send the stored
    key only to that origin. A key in LLM_API_KEY is not bound.
 """
 
@@ -146,7 +146,7 @@ _BUSY_TEXT = "A job is running. Wait for it to end."
 _NO_RESULTS_TEXT = "No results. Run a scan first."
 _UNKNOWN_PRINCIPAL_TEXT = "Unknown principal id."
 
-# CR-13: the AI model settings and Explain.
+# CR-13: the AI model settings and the AI summary.
 _SETTINGS_TEXT = "Open the AI model settings and set the endpoint URL and the model."
 _NO_ENDPOINT_TEXT = "No AI endpoint is set. " + _SETTINGS_TEXT
 _NO_MODEL_TEXT = "No AI model name is set. " + _SETTINGS_TEXT
@@ -450,7 +450,7 @@ class _GuiCore:
             with self._lock:
                 job = dict(self._job)
             # A scan message can name a scope with the tenant ID, and an
-            # Explain message names the principal. Thus clean the texts (G5).
+            # AI summary message names the principal. Thus clean the texts (G5).
             out = {
                 "ok": True,
                 "state": job["state"],
@@ -494,7 +494,7 @@ class _GuiCore:
     def principal(self, principal_id: Any) -> dict[str, Any]:
         """
         Give one principal of the last scan, its assignments, and its AI
-        result (null before an Explain).
+        result (null before an AI summary).
         """
         try:
             with self._lock:
@@ -567,7 +567,7 @@ class _GuiCore:
             return _error(self._clean(f"ARRI cannot export the PDF: {_text(exc)}"))
 
     # -----------------------------------------------------------------
-    # The seven methods of CR-13: the AI model settings and Explain
+    # The seven methods of CR-13: the AI model settings and the AI summary
     # -----------------------------------------------------------------
 
     def model_settings(self) -> dict[str, Any]:
@@ -670,8 +670,8 @@ class _GuiCore:
 
     def explain_plan(self, principal_id: Any) -> dict[str, Any]:
         """
-        Tell what Explain sends for one principal, and where. Do not call the
-        model. needs_confirm is true for the first Explain to an endpoint in
+        Tell what the AI summary sends for one principal, and where. Do not call
+        the model. needs_confirm is true for the first one to an endpoint in
         this window session.
         """
         try:
@@ -702,11 +702,11 @@ class _GuiCore:
                 value["key_endpoint"] = llm_client.endpoint_origin(prepared["base_url"])
             return self._clean_value(value)
         except Exception as exc:  # noqa: BLE001
-            return _error(self._clean(f"ARRI cannot make the Explain plan: {_text(exc)}"))
+            return _error(self._clean(f"ARRI cannot make the plan for the AI summary: {_text(exc)}"))
 
     def explain(self, principal_id: Any, confirm: Any) -> dict[str, Any]:
         """
-        Start Explain for one principal on the worker thread. Return at once.
+        Start the AI summary of one principal on the worker thread. Return at once.
 
         For an endpoint that is not confirmed in this window session, confirm
         must be exactly true, and the endpoint must be the endpoint of the
@@ -732,11 +732,11 @@ class _GuiCore:
                     # The confirm step showed an other endpoint, or no
                     # endpoint (lead ruling E15).
                     return _error(
-                        "The AI model endpoint changed after the confirm step. Click Explain again "
-                        "to see where the data goes. ARRI sent nothing."
+                        "The AI model endpoint changed after the confirm step. Click Summarize with AI "
+                        "again to see where the data goes. ARRI sent nothing."
                     )
             args = (principal_id, prepared["report_path"], prepared["file_defaults"], prepared["env"], base_url)
-            started = self._start_job("explaining", "Starting Explain", self._explain_job, args)
+            started = self._start_job("explaining", "Starting the AI summary", self._explain_job, args)
             if started.get("ok") is True and confirm is True:
                 with self._lock:
                     self._confirmed.add(base_url)
@@ -811,7 +811,7 @@ class _GuiCore:
     def sign_out(self) -> dict[str, Any]:
         """
         Sign out: the same function as `arri logout`. Clear the results, the
-        subscription list and the Explain plans of this window.
+        subscription list and the AI summary plans of this window.
         """
         try:
             if self._demo:
@@ -841,7 +841,7 @@ class _GuiCore:
             return _error(self._clean(f"ARRI cannot sign out: {_text(exc)}"))
 
     # -----------------------------------------------------------------
-    # The AI model settings and the Explain checks
+    # The AI model settings and the AI summary checks
     # -----------------------------------------------------------------
 
     def _key_source(self) -> Optional[str]:
@@ -1044,7 +1044,7 @@ class _GuiCore:
         if state == "explaining":
             if isinstance(exc, (keystore.KeyStoreError, llm_client.LLMError)):
                 return _text(exc)
-            return f"Explain did not complete: {_text(exc)}"
+            return f"The AI summary did not complete: {_text(exc)}"
         if isinstance(exc, signin.SignInError):
             return f"{_text(exc)} In this window, click Sign in."
         return f"The scan did not complete: {_text(exc)}"
@@ -1119,7 +1119,7 @@ class _GuiCore:
         base_url: str,
     ) -> None:
         """
-        Run Explain for one principal. This runs on the worker thread.
+        Make the AI summary of one principal. This runs on the worker thread.
 
         The key order is the GUI order (Z2d): a non-empty LLM_API_KEY, then
         the stored key when it is bound to this endpoint (K3b), then no key. The job removes the key from each error
@@ -1136,7 +1136,7 @@ class _GuiCore:
             cfg = llm_client.resolve_config(file_defaults, env)
             if cfg.base_url != base_url:
                 # The settings changed after the check. Send nothing.
-                raise llm_client.LLMError("The AI model settings changed. Click Explain again.")
+                raise llm_client.LLMError("The AI model settings changed. Click Summarize with AI again.")
 
             with self._lock:
                 result = self._result
@@ -1147,7 +1147,7 @@ class _GuiCore:
                 self._job = {
                     "state": "explaining",
                     "fraction": 0.1,
-                    "message": f"Waiting for the model ({cfg.model}) to explain {name or 'the principal'}.",
+                    "message": f"Waiting for the model ({cfg.model}) to summarize {name or 'the principal'}.",
                     "error": None,
                 }
 
@@ -1171,7 +1171,7 @@ class _GuiCore:
             with self._lock:
                 if self._result is result and result is not None:
                     result["ai"][principal_id] = _scrub_value(ai, secrets)
-                self._job = {"state": "done", "fraction": 1.0, "message": "Explain complete.", "error": None}
+                self._job = {"state": "done", "fraction": 1.0, "message": "AI summary complete.", "error": None}
         except BaseException as exc:  # noqa: BLE001  (the job must always end)
             message = _scrub(self._job_error_text(exc), secrets)
             with self._lock:
@@ -1221,7 +1221,7 @@ class _GuiCore:
             "unresolved_principal_count": int(result.get("unresolved_principal_count") or 0),
             "report_path": result.get("report_path"),
             "report_error": result.get("report_error"),
-            # principal id -> the AI result of an Explain in this session.
+            # principal id -> the AI result of this session.
             "ai": {},
         }
 
@@ -1470,7 +1470,7 @@ class GuiApi:
     def principal(self, principal_id: Any) -> dict[str, Any]:
         """
         Give one principal of the last scan, its assignments, and its AI
-        result (null before an Explain).
+        result (null before an AI summary).
         """
         raise NotImplementedError
 
@@ -1507,15 +1507,15 @@ class GuiApi:
 
     def explain_plan(self, principal_id: Any) -> dict[str, Any]:
         """
-        Tell what Explain sends for one principal, and where. Do not call the
-        model. needs_confirm is true for the first Explain to an endpoint in
+        Tell what the AI summary sends for one principal, and where. Do not call
+        the model. needs_confirm is true for the first one to an endpoint in
         this window session.
         """
         raise NotImplementedError
 
     def explain(self, principal_id: Any, confirm: Any) -> dict[str, Any]:
         """
-        Start Explain for one principal on the worker thread. Return at once.
+        Start the AI summary of one principal on the worker thread. Return at once.
 
         For an endpoint that is not confirmed in this window session, confirm
         must be exactly true, and the endpoint must be the endpoint of the
@@ -1541,6 +1541,6 @@ class GuiApi:
     def sign_out(self) -> dict[str, Any]:
         """
         Sign out: the same function as `arri logout`. Clear the results, the
-        subscription list and the Explain plans of this window.
+        subscription list and the AI summary plans of this window.
         """
         raise NotImplementedError

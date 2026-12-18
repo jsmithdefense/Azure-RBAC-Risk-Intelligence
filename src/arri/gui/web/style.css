@@ -257,6 +257,19 @@ input:focus-visible {
   outline-offset: 2px;
 }
 
+/* The two AI buttons: the icon of three stars, then the label (CR-19). */
+.ai-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-icon {
+  flex: none;
+  width: 1em;
+  height: 1em;
+}
+
 .link-button {
   border: none;
   background: transparent;
@@ -489,7 +502,7 @@ table.detail-table .tier {
   white-space: normal;
 }
 
-/* Explain: the confirm step and the AI result */
+/* The AI summary: the confirm step and the AI result */
 
 .confirm {
   margin: 12px 0;

@@ -13,7 +13,7 @@
  * - The API key goes only to save_api_key(). The page does not keep it in a
  *   variable and clears the field after the call. No value from the API
  *   holds the key.
- * - The confirm step of Explain is a part of the page (no browser dialog).
+ * - The confirm step of the AI summary is a part of the page (no browser dialog).
  * - The provider list and the Ollama URL come from model_settings(). The
  *   page has no copy of a preset URL (CR-14 K1b).
  * - The page calls list_models() only when the user clicks Load models
@@ -111,11 +111,11 @@
   // stop a run. The page does not look for words in other error texts
   // (CR-16 R5).
   var E15_ENDPOINT_TEXT =
-    "The AI model endpoint changed after the confirm step. Click Explain again to see where the data goes. ARRI sent nothing.";
-  var E15_SETTINGS_TEXT = "The AI model settings changed. Click Explain again.";
+    "The AI model endpoint changed after the confirm step. Click Summarize with AI again to see where the data goes. ARRI sent nothing.";
+  var E15_SETTINGS_TEXT = "The AI model settings changed. Click Summarize with AI again.";
   // The run reads the settings before each principal. A change stops the
   // run with this text (CR-16 R2).
-  var SETTINGS_CHANGED = "The AI settings changed. Explain the ticked principals again to see a new confirm.";
+  var SETTINGS_CHANGED = "The AI settings changed. Summarize the ticked principals again to see a new confirm.";
 
   function $(id) {
     return document.getElementById(id);
@@ -744,7 +744,7 @@
     jobEnd = onEnd || null;
     polling = true;
     refreshControls();
-    $("progress-title").textContent = kind === "signin" ? "Sign-in" : kind === "explain" ? "Explain" : "Scan";
+    $("progress-title").textContent = kind === "signin" ? "Sign-in" : kind === "explain" ? "AI summary" : "Scan";
     $("progress-bar").value = 0;
     $("progress-message").textContent = "";
     show("progress", true);
@@ -963,7 +963,8 @@
   function updateExplainTicked() {
     var count = tickedIds().length;
     var button = $("explain-ticked");
-    button.textContent = "Explain the ticked principals (" + count + ")";
+    // Change only the label. The button also holds the icon (CR-19).
+    $("explain-ticked-label").textContent = "Summarize with AI (" + count + ")";
     button.hidden = aiUsable === false;
     button.disabled = isBusy() || count === 0 || aiUsable === false;
   }
@@ -1085,7 +1086,7 @@
   }
 
   // -------------------------------------------------------------------
-  // Explain: the AI result of one principal
+  // The AI result of one principal
   // -------------------------------------------------------------------
 
   // The headings of the insight text (engine._render_insight_text) and the
@@ -1137,19 +1138,19 @@
     if (!ai || typeof ai !== "object") {
       $("ai-label").textContent = "";
       show("ai-section", false);
-      $("explain").textContent = "Explain";
+      $("explain-label").textContent = "Summarize with AI";
       return;
     }
     $("ai-label").textContent = "AI output from " + (ai.model || "an unknown model") + ". Check it before you act.";
     var parts = splitInsight(ai.summary);
     insightPart(box, "Capability summary", parts.cap.length ? parts.cap : ["The model gave no capability summary."]);
     insightPart(box, "If compromised", parts.comp.length ? parts.comp : ["The model gave no if-compromised analysis."]);
-    $("explain").textContent = "Explain again";
+    $("explain-label").textContent = "Summarize again with AI";
     show("ai-section", true);
   }
 
   // -------------------------------------------------------------------
-  // Explain one principal (the detail) and the confirm step
+  // Summarize one principal (the detail) and the confirm step
   // -------------------------------------------------------------------
 
   function onExplain() {
@@ -1192,7 +1193,7 @@
       sum.sends_key === true
         ? "ARRI sends the API key to " + (sum.key_endpoint || "this endpoint") + "."
         : "ARRI sends no API key to this endpoint.";
-    $("confirm-count").textContent = "Principals to explain: " + count + ".";
+    $("confirm-count").textContent = "Principals to summarize: " + count + ".";
     var cost =
       typeof sum.estimated_cost_usd === "number" && isFinite(sum.estimated_cost_usd)
         ? "about $" + sum.estimated_cost_usd.toFixed(4)
@@ -1201,8 +1202,8 @@
       "Estimated tokens: " + formatNumber(sum.input_tokens) + " in, " + formatNumber(sum.output_tokens) +
       " out. Estimated cost: " + cost + ".";
     $("confirm-note").textContent = batch
-      ? "ARRI shows this step before each run. The run explains one principal at a time."
-      : "ARRI asks once for each endpoint in this window. Later Explain calls to the same endpoint run at once.";
+      ? "ARRI shows this step before each run. The run summarizes one principal at a time."
+      : "ARRI asks once for each endpoint in this window. Later AI summaries with the same endpoint run at once.";
     show("confirm", true);
     $("confirm").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -1245,7 +1246,7 @@
       }
       startPolling("explain", function (p) {
         if (p.state === "error") {
-          showError(p.error || "Explain did not complete.");
+          showError(p.error || "The AI summary did not complete.");
           return;
         }
         delete failures[principalId];
@@ -1264,7 +1265,7 @@
   }
 
   // -------------------------------------------------------------------
-  // Explain the ticked principals (CR-16 W8, W9)
+  // Summarize the ticked principals (CR-16 W8, W9)
   // -------------------------------------------------------------------
 
   // The exact E15 texts of gui/api.py and the R2 text stop the run. Other
@@ -1363,7 +1364,7 @@
     runNext();
   }
 
-  // Explain the next principal of the run. Wait for the end of its job
+  // Summarize the next principal of the run. Wait for the end of its job
   // before the next one starts.
   function runNext() {
     if (!run) {
@@ -1376,7 +1377,7 @@
     var id = run.ids[run.k];
     run.k += 1;
     var name = principalNames[id] || id;
-    $("run-line").textContent = "Explaining " + run.k + " of " + run.ids.length + ": " + name;
+    $("run-line").textContent = "Summarizing " + run.k + " of " + run.ids.length + ": " + name;
     // Read the settings before each principal. A different endpoint or
     // model stops the run before ARRI sends data (CR-16 R2).
     call(api.model_settings()).then(function (st) {
@@ -1398,7 +1399,7 @@
     });
   }
 
-  // Explain one principal of the run.
+  // Summarize one principal of the run.
   function explainInRun(id, name) {
     // The confirm step of this run confirmed the endpoint. Thus each call
     // gives confirm true.
@@ -1409,7 +1410,7 @@
           showError(res.error);
           return;
         }
-        failures[id] = { name: name, error: String(res.error || "Explain did not start.") };
+        failures[id] = { name: name, error: String(res.error || "The AI summary did not start.") };
         runNext();
         return;
       }
@@ -1418,7 +1419,7 @@
           // progress() failed. The state of the job is not known. Stop the
           // run and do not mark the principals that did not run (CR-16 R4).
           endRun(false);
-          showError(p.error || "ARRI cannot read the progress of Explain.");
+          showError(p.error || "ARRI cannot read the progress of the AI summary.");
           return;
         }
         if (p.state === "done") {
@@ -1429,7 +1430,7 @@
           runNext();
           return;
         }
-        failures[id] = { name: name, error: String(p.error || "Explain did not complete.") };
+        failures[id] = { name: name, error: String(p.error || "The AI summary did not complete.") };
         if (stopsTheRun(p.error)) {
           endRun(false);
           showError(p.error);
@@ -1749,7 +1750,7 @@
   // -------------------------------------------------------------------
 
   // List the principals with insight in this report (also the principals
-  // of a click on Explain in the detail), and the principals that failed.
+  // of a click on Summarize with AI in the detail), and the principals that failed.
   function renderReport() {
     return call(api.results()).then(function (res) {
       var done = $("report-done");

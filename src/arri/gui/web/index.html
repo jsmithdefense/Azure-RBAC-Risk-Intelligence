@@ -69,7 +69,7 @@
     </section>
 
     <!--
-      The confirm step of Explain (CR-13) and of the run of the ticked
+      The confirm step of the AI summary (CR-13) and of the run of the ticked
       principals (CR-16 W8). It is part of the page, not a browser dialog.
     -->
     <section id="confirm" class="card confirm" hidden>
@@ -108,7 +108,7 @@
         <h2>AI model settings</h2>
         <button id="settings-close" type="button">Close</button>
       </div>
-      <p class="muted small">Explain sends the data of one principal to this endpoint. Choose Ollama (local), or a custom endpoint with the OpenAI-compatible chat completions protocol. ARRI does not test other providers in this release.</p>
+      <p class="muted small">Summarize with AI sends the data of one principal to this endpoint. Choose Ollama (local), or a custom endpoint with the OpenAI-compatible chat completions protocol. ARRI does not test other providers in this release.</p>
       <div class="form-grid">
         <label for="set-provider">Provider</label>
         <select id="set-provider"></select>
@@ -175,7 +175,7 @@
       </div>
     </section>
 
-    <!-- The progress of the sign-in, the scan or Explain. -->
+    <!-- The progress of the sign-in, the scan or the AI summary. -->
     <section id="progress" class="card" hidden>
       <h2 id="progress-title">Scan</h2>
       <progress id="progress-bar" class="progress-bar" max="1" value="0"></progress>
@@ -210,7 +210,7 @@
       <!-- AI is off: no usable AI model endpoint (CR-16 W5). -->
       <div id="ai-off" class="card notice" hidden>
         <h2>AI is off</h2>
-        <p class="muted">No AI model endpoint is set. Thus ARRI cannot explain the principals. The scan results and the PDF do not need an AI model.</p>
+        <p class="muted">No AI model endpoint is set. Thus ARRI cannot summarize the principals. The scan results and the PDF do not need an AI model.</p>
         <div class="actions">
           <button id="ai-setup" type="button" class="primary">Set up the AI model</button>
           <button id="go-report" type="button">Go to the report</button>
@@ -221,10 +221,21 @@
         <div class="card-head">
           <h2>Principals with the most access</h2>
           <div class="actions">
-            <button id="explain-ticked" type="button" class="primary">Explain the ticked principals (0)</button>
+            <!--
+              The two AI buttons hold an icon of three stars and a label
+              (CR-19). The page changes only the label element.
+            -->
+            <button id="explain-ticked" type="button" class="primary ai-button">
+              <svg class="ai-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
+                <path d="M6.5 2.5Q7.3 8.2 13 9Q7.3 9.8 6.5 15.5Q5.7 9.8 0 9Q5.7 8.2 6.5 2.5Z"></path>
+                <path d="M13 0.5Q13.4 2.6 15.5 3Q13.4 3.4 13 5.5Q12.6 3.4 10.5 3Q12.6 2.6 13 0.5Z"></path>
+                <path d="M13.6 11.6Q13.9 13.3 15.6 13.6Q13.9 13.9 13.6 15.6Q13.3 13.9 11.6 13.6Q13.3 13.3 13.6 11.6Z"></path>
+              </svg>
+              <span id="explain-ticked-label">Summarize with AI (0)</span>
+            </button>
           </div>
         </div>
-        <p class="muted small">Equal rank means the same access by ARRI's keys. Tick the principals to explain. Select a principal to see its assignments and its insight.</p>
+        <p class="muted small">Equal rank means the same access by ARRI's keys. Tick the principals to summarize. Select a principal to see its assignments and its insight.</p>
         <div id="run-box" class="run-box" hidden>
           <p id="run-line" class="run-line"></p>
           <button id="run-stop" type="button">Stop after this principal</button>
@@ -245,7 +256,14 @@
             <p id="detail-meta" class="muted small"></p>
           </div>
           <div class="actions">
-            <button id="explain" type="button" class="primary">Explain</button>
+            <button id="explain" type="button" class="primary ai-button">
+              <svg class="ai-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
+                <path d="M6.5 2.5Q7.3 8.2 13 9Q7.3 9.8 6.5 15.5Q5.7 9.8 0 9Q5.7 8.2 6.5 2.5Z"></path>
+                <path d="M13 0.5Q13.4 2.6 15.5 3Q13.4 3.4 13 5.5Q12.6 3.4 10.5 3Q12.6 2.6 13 0.5Z"></path>
+                <path d="M13.6 11.6Q13.9 13.3 15.6 13.6Q13.9 13.9 13.6 15.6Q13.3 13.9 11.6 13.6Q13.3 13.3 13.6 11.6Z"></path>
+              </svg>
+              <span id="explain-label">Summarize with AI</span>
+            </button>
             <button id="detail-close" type="button">Close</button>
           </div>
         </div>
@@ -263,7 +281,7 @@
         </div>
 
         <!--
-          The AI insight of Explain (CR-15 I5): "Capability summary" and
+          The AI insight of one principal (CR-15 I5): "Capability summary" and
           "If compromised". All text goes in with textContent.
         -->
         <div id="ai-section" class="ai-section" hidden>

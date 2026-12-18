@@ -1,0 +1,206 @@
+{
+ "e47c6f54-e4a2-4754-9501-8e0985b135e1": {
+  "roleName": "Foundry Account Owner",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{53ca6127-db72-4b80-b1b0-d745d6d5456d,3bc748fc-213d-45c1-8d91-9da5725539b9,2a1e307c-b015-4ebd-883e-5b7698a07328,73c42c96-874c-492b-b04d-ab87d138a893})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{53ca6127-db72-4b80-b1b0-d745d6d5456d,3bc748fc-213d-45c1-8d91-9da5725539b9,2a1e307c-b015-4ebd-883e-5b7698a07328,73c42c96-874c-492b-b04d-ab87d138a893}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/ai-machine-learning"
+ },
+ "c883944f-8b7b-4483-af10-35834be79c4a": {
+  "roleName": "Foundry Owner",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{53ca6127-db72-4b80-b1b0-d745d6d5456d,3bc748fc-213d-45c1-8d91-9da5725539b9,2a1e307c-b015-4ebd-883e-5b7698a07328,73c42c96-874c-492b-b04d-ab87d138a893})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{53ca6127-db72-4b80-b1b0-d745d6d5456d,3bc748fc-213d-45c1-8d91-9da5725539b9,2a1e307c-b015-4ebd-883e-5b7698a07328,73c42c96-874c-492b-b04d-ab87d138a893}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/ai-machine-learning"
+ },
+ "eadc314b-1a2d-4efa-be10-5d325db5065e": {
+  "roleName": "Foundry Project Manager",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{53ca6127-db72-4b80-b1b0-d745d6d5456d})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{53ca6127-db72-4b80-b1b0-d745d6d5456d}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/ai-machine-learning"
+ },
+ "66f75aeb-eabe-4b70-9f1e-c350c4c9ad04": {
+  "roleName": "Virtual Machine Data Access Administrator (preview)",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{1c0163c0-47e6-4577-8991-ea5c82e286e4, fb879df8-f326-4884-b1cf-06f3ad86be52})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{1c0163c0-47e6-4577-8991-ea5c82e286e4, fb879df8-f326-4884-b1cf-06f3ad86be52}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/compute"
+ },
+ "95dd08a6-00bd-4661-84bf-f6726f83a4d0": {
+  "roleName": "Azure Container Storage Contributor",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{08d4c71acc634ce4a9c85dd251b4d619})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{08d4c71acc634ce4a9c85dd251b4d619}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/containers"
+ },
+ "95de85bd-744d-4664-9dde-11430bc34793": {
+  "roleName": "Azure Container Storage Owner",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{08d4c71acc634ce4a9c85dd251b4d619})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{08d4c71acc634ce4a9c85dd251b4d619}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/containers"
+ },
+ "4c6569b6-f23e-4295-9b90-bd4cc4ff3292": {
+  "roleName": "DevCenter Owner",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{331c37c6-af14-46d9-b9f4-e1909e1b95a0, 45d50f46-0b78-4001-a660-4198cbe8cd05})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{331c37c6-af14-46d9-b9f4-e1909e1b95a0, 45d50f46-0b78-4001-a660-4198cbe8cd05}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/devops"
+ },
+ "bda0d508-adf1-4af0-9c28-88919fc3ae06": {
+  "roleName": "Azure Stack HCI Administrator",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{f5819b54-e033-4d82-ac66-4fec3cbf3f4c, cd570a14-e51a-42ad-bac8-bafd67325302, b64e21ea-ac4e-4cdf-9dc9-5b892992bee7, 4b3fe76c-f777-4d24-a2d7-b027b0f7b273, 874d1c73-6003-4e60-a13a-cb31ea190a85,865ae368-6a45-4bd1-8fbf-0d5151f56fc1,7b1f81f9-4196-4058-8aae-762e593270df,4633458b-17de-408a-b874-0445c86b69e6,c99c945f-8bd1-4fb1-a903-01460aae6068, b86a8fe4-44ce-4948-aee5-eccb2c155cd7, a4417e6f-fecd-4de8-b567-7b0420556985})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{f5819b54-e033-4d82-ac66-4fec3cbf3f4c, cd570a14-e51a-42ad-bac8-bafd67325302, b64e21ea-ac4e-4cdf-9dc9-5b892992bee7, 4b3fe76c-f777-4d24-a2d7-b027b0f7b273, 874d1c73-6003-4e60-a13a-cb31ea190a85,865ae368-6a45-4bd1-8fbf-0d5151f56fc1,7b1f81f9-4196-4058-8aae-762e593270df,4633458b-17de-408a-b874-0445c86b69e6,c99c945f-8bd1-4fb1-a903-01460aae6068, b86a8fe4-44ce-4948-aee5-eccb2c155cd7, a4417e6f-fecd-4de8-b567-7b0420556985}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/hybrid-multicloud"
+ },
+ "7b7c71ed-33fa-4ed2-a91a-e56d5da260b5": {
+  "roleName": "Azure IoT Operations Onboarding",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {ba92f5b4-2d11-453d-a403-e96b0029c9fe, 12675fd7-7f59-493f-9201-f7944860a2f1}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/internet-of-things"
+ },
+ "4e50c84c-c78e-4e37-b47e-e60ffea0a775": {
+  "roleName": "Service Group Administrator",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{4e50c84cc78e4e37b47ee60ffea0a775,32e6a4ec60954e37b54b12aa350ba81f,de754d53652d4c75a67f1e48d8b49c97})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{4e50c84cc78e4e37b47ee60ffea0a775,32e6a4ec60954e37b54b12aa350ba81f,de754d53652d4c75a67f1e48d8b49c97}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/management-and-governance"
+ },
+ "1cfa4eac-9a23-481c-a793-bfb6958e836b": {
+  "roleName": "Azure Migrate Execute Expert",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/migration"
+ },
+ "fd8ea4d5-6509-4db0-bada-356ab233b4fa": {
+  "roleName": "Azure Migrate Owner",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{7859c0b0-0bb9-4994-bd12-cd529af7d646, 1cfa4eac-9a23-481c-a793-bfb6958e836b, 17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe, ba480ccd-6499-4709-b581-8f38bb215c63})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{7859c0b0-0bb9-4994-bd12-cd529af7d646, 1cfa4eac-9a23-481c-a793-bfb6958e836b, 17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe, ba480ccd-6499-4709-b581-8f38bb215c63}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/migration"
+ },
+ "1cfa4eac-9a23-481c-a793-bfb6958e836c": {
+  "roleName": "Azure Local Migrate Execute Expert",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/migration"
+ },
+ "fd8ea4d5-6509-4db0-bada-356ab233b4fb": {
+  "roleName": "Azure Local Migrate Owner",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{7859c0b0-0bb9-4994-bd12-cd529af7d646, 1cfa4eac-9a23-481c-a793-bfb6958e836c, 17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe, ba480ccd-6499-4709-b581-8f38bb215c63})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{7859c0b0-0bb9-4994-bd12-cd529af7d646, 1cfa4eac-9a23-481c-a793-bfb6958e836c, 17d1049b-9a84-46fb-8f53-869881c3d3ab, ba92f5b4-2d11-453d-a403-e96b0029c9fe, ba480ccd-6499-4709-b581-8f38bb215c63}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/migration"
+ },
+ "8b54135c-b56d-4d72-a534-26097cfdc8d8": {
+  "roleName": "Key Vault Data Access Administrator",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{00482a5a-887f-4fb3-b363-3b7fe8e74483, a4417e6f-fecd-4de8-b567-7b0420556985, 14b46e9e-c2b7-41b4-b07b-48a6ebf60603, e147488a-f6f5-4113-8e2d-b22465e65bf6, 12338af0-0e69-4776-bea7-57ae8d297424, 21090545-7ca7-4776-b22c-e363652d74d2, b86a8fe4-44ce-4948-aee5-eccb2c155cd7, 4633458b-17de-408a-b874-0445c86b69e6})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{00482a5a-887f-4fb3-b363-3b7fe8e74483, a4417e6f-fecd-4de8-b567-7b0420556985, 14b46e9e-c2b7-41b4-b07b-48a6ebf60603, e147488a-f6f5-4113-8e2d-b22465e65bf6, 12338af0-0e69-4776-bea7-57ae8d297424, 21090545-7ca7-4776-b22c-e363652d74d2, b86a8fe4-44ce-4948-aee5-eccb2c155cd7, 4633458b-17de-408a-b874-0445c86b69e6}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/security"
+ },
+ "92b92042-07d9-4307-87f7-36a593fc5850": {
+  "roleName": "Azure File Sync Administrator",
+  "blocks": 1,
+  "conditions": [
+   {
+    "block": 0,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR ((@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {c12c1c16-33a1-487b-954d-41c89c60f349, 69566ab7-960f-475b-8e7c-b3118f30c6bd, 17d1049b-9a84-46fb-8f53-869881c3d3ab}) AND (@Request[Microsoft.Authorization/roleAssignments:PrincipalType] StringEqualsIgnoreCase 'ServicePrincipal')))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/storage"
+ },
+ "77789c21-1643-48a2-8f27-47f858540b51": {
+  "roleName": "Storage Actions Task Assignment Contributor",
+  "blocks": 2,
+  "conditions": [
+   {
+    "block": 1,
+    "condition": "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{4bad4d9e2a13488894bbc8432f6f3040})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals{4bad4d9e2a13488894bbc8432f6f3040}))",
+    "conditionVersion": "2.0"
+   }
+  ],
+  "source": "https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/storage"
+ }
+}

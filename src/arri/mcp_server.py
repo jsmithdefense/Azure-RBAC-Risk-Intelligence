@@ -69,8 +69,9 @@ from .risk_model import (
     TIER_ORDER,
     TIER_SOURCE,
     access_tier,
+    display_orphan,
 )
-from .scope_utils import report_mask_ids
+from .scope_utils import mask_value, report_mask_ids
 
 # The server puts this text in the instructions and in each tool description.
 # Thus the full list goes to the client with each initialize and tools/list.
@@ -218,6 +219,27 @@ def _progress_reporter(ctx: Context):
     return report
 
 
+def _mask_tenant_ids(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    Give a copy of a run_analysis result with "<tenant-id>" in place of each
+    tenant ID (CR-21 Q3).
+
+    The MCP client can send the result to a model provider. run_analysis
+    keeps the full values, because the GUI and the report file need them.
+    """
+    tenant_ids = report_mask_ids(
+        {
+            "metadata": {"tenant_id": (result["summary"].get("signed_in_as") or {}).get("tenant_id")},
+            "principals": result["principals"],
+            "orphaned_assignments": result["orphaned_assignments"],
+        }
+    )
+    # display_orphan reads the full assignment ID. Thus it runs before the
+    # mask of the other data.
+    orphans = [display_orphan(o, tenant_ids) for o in result["orphaned_assignments"]]
+    return mask_value({**result, "orphaned_assignments": orphans}, tenant_ids)
+
+
 @mcp.tool(
     name="azure_rbac_analyze",
     annotations=_ANALYZE_TOOL,
@@ -265,7 +287,7 @@ async def azure_rbac_analyze(
         f"Analyzed {summary['subscriptions_analyzed']} subscription(s), "
         f"{summary['total_assignments']} assignments. Report: {result['report_id']}"
     )
-    return result
+    return _mask_tenant_ids(result)
 
 
 @mcp.tool(
@@ -312,6 +334,7 @@ async def azure_rbac_most_access(
         resolve_names=True,
         progress=_progress_reporter(ctx),
     )
+    result = _mask_tenant_ids(result)
 
     out: dict[str, Any] = {
         "principals": result["principals"],

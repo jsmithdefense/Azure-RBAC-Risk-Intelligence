@@ -282,6 +282,7 @@ Each other condition gets the text "Has a condition, not evaluated." and does no
 - The check costs one to three Graph lookups for each principal. Each lookup that gets a 429 answer is retried one time, so one principal needs at most 6 Graph requests. A group needs one more request for its member count (and one retry of it after a 429). A large tenant needs many requests.
 - `credential_access` counts only the operations in ARRI's own list. A credential operation that is not in the list gets a different class.
 - ARRI does not find privilege escalation paths, and it does not compare the tenant before and after a change.
+- ARRI checks each assignment alone. Two assignments of one principal can together give more access than each one, for example a limited role that assigns roles, plus Management Group Contributor at a management group.
 
 ### See an orphan in your lab
 

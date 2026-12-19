@@ -593,7 +593,7 @@ def access_insight(
     ],
     principal_id: Annotated[
         Optional[str],
-        Field(description="One principal id from the report. Omit for the principals that the report shows first."),
+        Field(description="One principal id from the report. Omit to include the principals that the report shows first (metadata.principals_shown). For a report from azure_rbac_analyze, these are all of them."),
     ] = None,
 ) -> str:
     """

@@ -584,7 +584,7 @@ OWNER_COUNT_NOTE = (
     "principal. A deleted principal (Identity not found) does not count. The "
     "Azure Policy count can be different."
 )
-NO_OWNER_TEXT = "No Owner assignment visible to this sign-in."
+NO_OWNER_TEXT = "No Owner that still exists is visible to this sign-in."
 DIRECT_USER_NOTE = (
     "Direct user assignments: role assignments to a user, not to a group. "
     "Microsoft says: assign roles to groups, not users."

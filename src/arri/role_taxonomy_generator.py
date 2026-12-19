@@ -212,12 +212,15 @@ READ_STYLE_ACTION_PREFIXES = (
 # These operations return or reset a credential: a key, a secret, a SAS, a
 # token, a connection string or an admin credential. A credential or a
 # secret is a key to other resources. A role that can get one is
-# credential_access (contract rule 15).
+# credential_access (contract rule 15). The list also has the operations that
+# attach a managed identity or add a federated credential to it, because the
+# holder can then act as that identity (CR-22 C4).
 #
 # The key is the full operation in lower case. The value is the Learn page
 # that lists the operation. The comment above each entry is its Learn row.
-# Each row was read on its Learn page on 2026-12-13. Add an operation only
-# when its exact name is on a Learn page.
+# Each row was read on its Learn page on 2026-12-13, or on 2026-12-18 for the
+# entries with the mark CR-22. Add an operation only when its exact name is
+# on a Learn page.
 #
 # Some credential-style operations are not here. For each one, the tool did
 # not find a Learn row with the exact name and a credential description.
@@ -229,6 +232,12 @@ READ_STYLE_ACTION_PREFIXES = (
 # Key Vault secrets/readMetadata/action is not here. Its Learn row: "List or
 # view the properties of a secret, but not its value."
 _PERMISSIONS = "https://learn.microsoft.com/azure/role-based-access-control/permissions/"
+
+# Control 03.17.4 of this page: for a user-assigned managed identity, look for
+# anyone who can attach it to compute or add a federated credential to it.
+_MANAGED_IDENTITY_SOURCE = (
+    "https://learn.microsoft.com/security/saf/scenarios/minimize-damage/ai-enabled-attacks-secure-app-identities"
+)
 
 CREDENTIAL_OPERATIONS: Dict[str, str] = {
     # --- Storage ---
@@ -366,6 +375,10 @@ CREDENTIAL_OPERATIONS: Dict[str, str] = {
     "microsoft.web/staticsites/listsecrets/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
     # "View the value of SignalR access keys in the management portal or through API"
     "microsoft.signalrservice/signalr/listkeys/action": _PERMISSIONS + "web-and-mobile#microsoftsignalrservice",
+    # CR-22: "List Web App's security sensitive settings, such as publishing credentials, app settings and connection strings"
+    "microsoft.web/sites/config/list/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
+    # CR-22: "List Web App Slot's security sensitive settings, such as publishing credentials, app settings and connection strings"
+    "microsoft.web/sites/slots/config/list/action": _PERMISSIONS + "web-and-mobile#microsoftweb",
     # --- Migration ---
     # "Lists the unencrypted credentials related to the order."
     "microsoft.databox/jobs/listcredentials/action": _PERMISSIONS + "migration#microsoftdatabox",
@@ -401,6 +414,14 @@ CREDENTIAL_OPERATIONS: Dict[str, str] = {
     "microsoft.communication/communicationservices/listkeys/action": _PERMISSIONS + "integration#microsoftcommunication",
     # "Regenerates the primary or secondary key for a communication service"
     "microsoft.communication/communicationservices/regeneratekey/action": _PERMISSIONS + "integration#microsoftcommunication",
+    # CR-22: "Gets the secret of the named value specified by its identifier."
+    "microsoft.apimanagement/service/namedvalues/listvalue/action": _PERMISSIONS + "integration#microsoftapimanagement",
+    # CR-22: "Get the Connection String to the Namespace"
+    "microsoft.eventhub/namespaces/authorizationrules/listkeys/action": _PERMISSIONS + "integration#microsofteventhub",
+    # CR-22: "Get the Connection String to the Namespace"
+    "microsoft.servicebus/namespaces/authorizationrules/listkeys/action": _PERMISSIONS + "integration#microsoftservicebus",
+    # CR-22: "Get the Connection String to the Namespace"
+    "microsoft.relay/namespaces/authorizationrules/listkeys/action": _PERMISSIONS + "integration#microsoftrelay",
     # --- Monitor ---
     # "Retrieves the shared keys for the workspace."
     "microsoft.operationalinsights/workspaces/sharedkeys/action": _PERMISSIONS + "monitor#microsoftoperationalinsights",
@@ -409,6 +430,17 @@ CREDENTIAL_OPERATIONS: Dict[str, str] = {
     # --- Security (a dataAction; contract rules 14 and 15) ---
     # "Gets the value of a secret."
     "microsoft.keyvault/vaults/secrets/getsecret/action": _PERMISSIONS + "security#microsoftkeyvault",
+    # --- Managed identity (CR-22 C1) ---
+    # These operations return no credential. The holder can act as the
+    # identity: see _MANAGED_IDENTITY_SOURCE. The rows below are from the page
+    # permissions/identity#microsoftmanagedidentity.
+    # "Add or update a Federated Identity Credential"
+    "microsoft.managedidentity/userassignedidentities/federatedidentitycredentials/write": _MANAGED_IDENTITY_SOURCE,
+    # "RBAC action for assigning an existing user assigned identity to a resource"
+    "microsoft.managedidentity/userassignedidentities/assign/action": _MANAGED_IDENTITY_SOURCE,
+    # The spelling of the same action in the built-in role Managed Identity
+    # Operator.
+    "microsoft.managedidentity/userassignedidentities/*/assign/action": _MANAGED_IDENTITY_SOURCE,
 }
 
 # These operations of CREDENTIAL_OPERATIONS are data actions. Learn lists
@@ -423,7 +455,11 @@ CREDENTIAL_DATA_OPERATIONS = frozenset({
 # "/action" with one of these names is never read-style, also for a provider
 # that is not in CREDENTIAL_OPERATIONS. This is tool judgment. It does not
 # make a role credential_access.
-_CREDENTIAL_STYLE_NAMES = frozenset(op.split("/")[-2] for op in CREDENTIAL_OPERATIONS)
+# "list" and "assign" are not here: the names are generic, and tell nothing
+# about a credential of another provider (CR-22 C2).
+_CREDENTIAL_STYLE_NAMES = frozenset(
+    op.split("/")[-2] for op in CREDENTIAL_OPERATIONS if op.endswith("/action")
+) - {"list", "assign"}
 
 
 def _action_name(action: str) -> str | None:

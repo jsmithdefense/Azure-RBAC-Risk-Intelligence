@@ -52,7 +52,10 @@ CAPABILITY_BUCKETS: dict[str, str] = {
         "Can get or reset a credential or a secret: a key, a SAS, a token, a "
         "connection string, an admin credential or a secret value. A "
         "credential or a secret is a key to other resources. With it, a "
-        "caller can get access that the role itself does not show. Microsoft "
+        "caller can get access that the role itself does not show. This "
+        "class includes attaching a managed identity or adding a federated "
+        "credential to it, because the holder can then act as that identity "
+        "(attaching also needs control of a compute resource). Microsoft "
         "Learn documents each operation that this classification counts."
     ),
     "resource_control_narrow": (

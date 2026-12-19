@@ -1106,7 +1106,14 @@ class _GuiCore:
         # The CLI prints the scan lines. The GUI shows only its progress bar
         # (K7a).
         with analysis_api.quiet_output():
-            result = analysis_api.run_analysis(ids, save_report=True, progress=on_progress)
+            # The page can show more than the first principals (CR-22 S5).
+            result = analysis_api.run_analysis(
+                ids,
+                top_n=risk_model.DETAIL_LIMIT,
+                shown=risk_model.SHOWN_FIRST,
+                save_report=True,
+                progress=on_progress,
+            )
         view = self._make_view(result)
         with self._lock:
             self._result = view

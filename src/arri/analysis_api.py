@@ -257,6 +257,7 @@ def run_analysis(
     resolve_names: bool = True,
     progress: Optional[Callable[[float, float, str], None]] = None,
     save_report: bool = False,
+    shown: Optional[int] = None,
 ) -> dict[str, Any]:
     """
     Run the full read-only RBAC analysis and return structured results.
@@ -275,6 +276,9 @@ def run_analysis(
             writer is the same as in the CLI. The result then also has
             report_id and report_path (an absolute path). If the write fails
             with OSError, both are None, and report_error tells why.
+        shown: How many of the top_n principals the PDF of the report shows
+            first. None means all of them. It changes only the report file
+            (CR-22 S4).
 
     Returns:
         A JSON-serializable dict with the tenant summary, the subscriptions,
@@ -345,7 +349,7 @@ def run_analysis(
 
     if save_report:
         try:
-            report_path = Path(write_report(scan, top_principals))
+            report_path = Path(write_report(scan, top_principals, shown))
         except OSError as exc:
             # The analysis is still correct. Thus give it, and tell why no
             # report file exists.

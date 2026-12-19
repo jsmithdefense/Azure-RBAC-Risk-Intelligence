@@ -56,6 +56,9 @@
   var STEP_COUNT = 6;
   // The number of principals that are ticked after a scan (CR-16 W7).
   var FIRST_TICKS = 3;
+  // The number of rows after a scan, and of the new rows for each click on
+  // Show more (CR-22 S5).
+  var ROWS_STEP = 10;
 
   var api = null;
   var started = false;
@@ -102,6 +105,11 @@
   var settingsOpen = false;
   // null: not known yet. false: no usable AI model endpoint (CR-16 W5).
   var aiUsable = null;
+  // The principals of the last results() value, the number of them that show
+  // as rows, and the number that the scan found (CR-22 S5).
+  var principalList = [];
+  var rowsShown = 0;
+  var principalsFound = 0;
   // The principals of the results in ARRI order: [{id, name}].
   var rowOrder = [];
   var principalNames = {};
@@ -298,6 +306,7 @@
     for (var j = 0; j < ticks.length; j += 1) {
       ticks[j].disabled = busy;
     }
+    $("show-more").disabled = busy;
     $("explain").disabled = busy;
     $("confirm-send").disabled = busy;
     $("skip-ai").disabled = busy;
@@ -812,6 +821,10 @@
     show("report-failed-box", false);
     show("export-status", false);
     $("export-status").textContent = "";
+    principalList = [];
+    rowsShown = 0;
+    principalsFound = 0;
+    renderPrincipalCount();
     rowOrder = [];
     principalNames = {};
     ticked = {};
@@ -823,8 +836,52 @@
     show("results", false);
   }
 
+  // Show the number of rows that show, and the button for the next rows.
+  function renderPrincipalCount() {
+    var rest = principalList.length - rowsShown;
+    var text = "";
+    if (principalsFound === 1) {
+      text = "Showing the only principal.";
+    } else if (principalsFound > 0 && rowsShown >= principalsFound) {
+      text = "Showing all " + principalsFound + " principals.";
+    } else if (principalsFound > 0) {
+      text = "Showing " + rowsShown + " of " + principalsFound + " principals.";
+      if (rest <= 0) {
+        // The page has no more rows, but the scan found more principals.
+        text += " The report file lists all of them.";
+      }
+    }
+    $("principal-count").textContent = text;
+    $("show-more").textContent = "Show " + Math.min(ROWS_STEP, Math.max(rest, 0)) + " more";
+    show("show-more", rest > 0);
+  }
+
+  // Add the next rows below the rows that show. The open detail and the
+  // ticks stay (CR-22 S5).
+  function onShowMore() {
+    if (isBusy() || rowsShown >= principalList.length) {
+      return;
+    }
+    var body = $("principal-body");
+    var firstNew = null;
+    principalList.slice(rowsShown, rowsShown + ROWS_STEP).forEach(function (p) {
+      var row = principalRow(p);
+      firstNew = firstNew || row;
+      body.appendChild(row);
+    });
+    rowsShown = Math.min(rowsShown + ROWS_STEP, principalList.length);
+    renderPrincipalCount();
+    // A hidden button cannot keep the keyboard focus.
+    if (rowsShown >= principalList.length) {
+      firstNew.focus();
+    } else {
+      $("show-more").focus();
+    }
+  }
+
   // Read the results and show them. fresh is true after a new scan: then
-  // the first principals are ticked. Else the ticks stay.
+  // the first principals are ticked and the first rows show. Else the ticks
+  // and the rows stay.
   function loadResults(fresh) {
     return call(api.results()).then(function (res) {
       if (!res.ok) {
@@ -870,6 +927,10 @@
       renderOrphans(Array.isArray(res.orphaned_assignments) ? res.orphaned_assignments : [], res.unresolved_principal_count);
 
       var principals = Array.isArray(res.principals) ? res.principals : [];
+      principalList = principals;
+      principalsFound =
+        typeof s.principals_found === "number" && isFinite(s.principals_found) ? s.principals_found : principals.length;
+      rowsShown = Math.min(fresh ? ROWS_STEP : Math.max(rowsShown, ROWS_STEP), principals.length);
       if (fresh) {
         ticked = {};
         principals.slice(0, FIRST_TICKS).forEach(function (p) {
@@ -881,11 +942,14 @@
       var body = $("principal-body");
       clear(body);
       selectedRow = null;
-      principals.forEach(function (p) {
+      principals.forEach(function (p, n) {
         rowOrder.push({ id: p.principal_id, name: p.display_name });
         principalNames[p.principal_id] = p.display_name;
-        body.appendChild(principalRow(p));
+        if (n < rowsShown) {
+          body.appendChild(principalRow(p));
+        }
       });
+      renderPrincipalCount();
       hasResults = true;
       closeDetail();
       showStep();
@@ -1846,6 +1910,7 @@
       hideError();
       loadSubscriptions();
     });
+    $("show-more").addEventListener("click", onShowMore);
     $("export").addEventListener("click", onExport);
     $("groups-source").addEventListener("click", function () {
       openLearn(GROUPS_SOURCE);

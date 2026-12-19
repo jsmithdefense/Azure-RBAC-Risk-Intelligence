@@ -400,6 +400,20 @@ def build_principal_payload(
     return mask_value(payload, tenant_ids)
 
 
+def shown_principals(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Give the principals that the report shows first (CR-22 S6, S7): the first
+    metadata.principals_shown of them. A report without a usable number, for
+    example an older one, gives all.
+    """
+    principals = list(report.get("principals") or [])
+    metadata = report.get("metadata")
+    shown = metadata.get("principals_shown") if isinstance(metadata, dict) else None
+    if isinstance(shown, bool) or not isinstance(shown, int) or shown < 0:
+        return principals
+    return principals[:shown]
+
+
 def select_principals(
     report: dict[str, Any],
     principal_ids: Optional[list[str]],
@@ -407,14 +421,16 @@ def select_principals(
     """
     Give the report principals for a list of ids, in the order of the list.
 
-    None means each principal in the report, in report order. A repeated id
-    counts one time. An id that is not in the report raises ValueError, and
-    the error names the id.
+    None means the principals that the report shows first, in report order
+    (shown_principals). Thus the default sends no more data to a model than
+    the user sees (CR-22 S7). An id can name each principal in "principals".
+    A repeated id counts one time. An id that is not there raises ValueError,
+    and the error names the id.
     """
-    principals = report.get("principals", [])
     if principal_ids is None:
-        return list(principals)
+        return shown_principals(report)
 
+    principals = report.get("principals", [])
     by_id: dict[str, dict[str, Any]] = {}
     for p in principals:
         by_id.setdefault(p.get("id", ""), p)
@@ -571,11 +587,12 @@ def enrich_report(
     """
     Do the AI step for the principals of one report file. Write the result.
 
-    None means each principal in the report. Any error of one principal goes
-    into "errors", and the other principals continue. The function never
-    raises because of one principal. It writes each result into the file
-    before the next model call starts. A principal without a result does not
-    change the file. Each result also stores cfg.model as ai_model.
+    None means the principals that the report shows first (see
+    select_principals). Any error of one principal goes into "errors", and
+    the other principals continue. The function never raises because of one
+    principal. It writes each result into the file before the next model call
+    starts. A principal without a result does not change the file. Each
+    result also stores cfg.model as ai_model.
 
     The only mode is "insight" (CR-18 K1). An other mode (for example
     "full") raises ValueError before the first model call.

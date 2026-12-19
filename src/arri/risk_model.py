@@ -211,6 +211,12 @@ CONDITIONS_NOT_READ_TEXT = (
     "that a condition limits can rank too high."
 )
 
+# The CLI, the GUI and the PDF show this number of principals first. The GUI
+# can show more, up to DETAIL_LIMIT. The report file has the full detail of
+# that many principals, and a short form of each principal (CR-22 S1, S2).
+SHOWN_FIRST = 10
+DETAIL_LIMIT = 50
+
 # The sentence about equal ranks (CR-17 A4).
 EQUAL_RANK_TEXT = "Equal rank means the same access by ARRI's keys."
 
@@ -219,6 +225,32 @@ NOT_CLASSIFIED_TEXT = "Not classified: review the actions"
 
 # The rank keys, in order (CR-17 R1).
 RANKING_KEYS: tuple[str, ...] = ("tier", "breadth", "spread")
+
+
+def shown_line(shown: int, total: int, in_report: bool = True) -> str:
+    """
+    Tell how many of the principals a list shows (CR-22 S3). No principal
+    gives an empty text.
+
+    in_report is False for a report file that does not list all of them.
+    """
+    if total < 1:
+        return ""
+    if total == 1:
+        return "Showing the only principal."
+    if shown >= total:
+        return f"Showing all {total} principals."
+    line = f"Showing {shown} of {total} principals."
+    return f"{line} The report file lists all of them." if in_report else line
+
+
+def found_line(total: int) -> str:
+    """Tell how many principals the scan found, when no list shows (CR-22 S3)."""
+    if total < 1:
+        return ""
+    if total == 1:
+        return "1 principal found. The report file lists it."
+    return f"{total} principals found. The report file lists all of them."
 
 
 def ranking_metadata() -> dict[str, Any]:

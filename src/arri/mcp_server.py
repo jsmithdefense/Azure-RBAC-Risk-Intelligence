@@ -505,7 +505,7 @@ async def azure_rbac_enrich(
     ],
     principal_ids: Annotated[
         Optional[list[str]],
-        Field(description="Principal ids from the report. Omit to select every principal in the report."),
+        Field(description="Principal ids from the report. Omit to select the principals that the report shows first (metadata.principals_shown). For a report from azure_rbac_analyze, these are all of them."),
     ] = None,
     dry_run: Annotated[
         bool,
@@ -560,7 +560,8 @@ _ACCESS_INSIGHT_LINE = (
         "Give the ARRI insight instructions and the data of a saved report to "
         "your own model, so that it describes what each principal can do. It "
         "makes no model call and writes no file. Omit principal_id to include "
-        "every principal in the report."
+        "the principals that the report shows first (metadata.principals_shown). "
+        "For a report from azure_rbac_analyze, these are all of them."
     ),
 )
 def access_insight(
@@ -570,7 +571,7 @@ def access_insight(
     ],
     principal_id: Annotated[
         Optional[str],
-        Field(description="One principal id from the report. Omit for every principal."),
+        Field(description="One principal id from the report. Omit for the principals that the report shows first."),
     ] = None,
 ) -> str:
     """

@@ -30,6 +30,7 @@ from .rbac_collector import (
 from .risk_model import (
     CONDITIONS_NOT_READ_TEXT,
     DEFAULT_BUCKET,
+    DETAIL_LIMIT,
     DIRECT_USER_NOTE,
     DIRECT_USER_SOURCE,
     EQUAL_RANK_TEXT,
@@ -45,6 +46,7 @@ from .risk_model import (
     POLICY_TOO_MANY_OWNERS,
     RANKING_BASIS_TEXT,
     RESOLVED,
+    SHOWN_FIRST,
     TIER_LABELS,
     TIER_ORDER,
     UNRESOLVED,
@@ -57,11 +59,13 @@ from .risk_model import (
     member_count_text,
     order_by_name,
     display_orphan,
+    found_line,
     orphan_lines,
     orphaned_assignments,
     owner_flag_text,
     rank_principals,
     resolution_label,
+    shown_line,
     subscription_summaries,
 )
 from .scope_utils import extract_scope_display_name, guid_group_names, mask_tenant
@@ -1021,15 +1025,24 @@ def _run() -> None:
 
     print_subscription_table(scan.subscriptions)
 
-    top_principals = scan.principals[:10]
+    top_principals = scan.principals[:SHOWN_FIRST]
+    total_principals = len(scan.principals)
 
-    if not args.quiet:
+    if args.quiet:
+        count_line = found_line(total_principals)
+    else:
         print_assigned_role_classifications(scan.taxonomies, scan.actions, scan.role_access)
         print_principals(scan, top_principals)
+        count_line = shown_line(len(top_principals), total_principals)
+    if count_line:
+        print(count_line)
+        print()
 
     print_orphan_section(scan.orphans, scan.unresolved_count, scan.mask_ids())
 
-    report_path = write_report(scan, top_principals)
+    # The report file has the detail of more principals than the terminal
+    # shows (CR-22 S3).
+    report_path = write_report(scan, scan.principals[:DETAIL_LIMIT], shown=SHOWN_FIRST)
     # This line tells the user how ARRI ranks (CR-17 A9). Print it before
     # the AI step, also with --quiet.
     print(RANKING_BASIS_TEXT)

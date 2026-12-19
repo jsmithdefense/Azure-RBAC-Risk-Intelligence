@@ -56,6 +56,21 @@ def report_assignment(a: Any, tenant_id: Optional[str] = None) -> dict[str, Any]
     }
 
 
+# The keys of one item of all_principals (CR-22 S2).
+_SHORT_KEYS = (
+    "rank",
+    "name",
+    "type",
+    "id",
+    "resolution",
+    "access_tier",
+    "breadth",
+    "spread",
+    "assignment_count",
+    "access_summary",
+)
+
+
 def report_principal(scan: Any, principal: Any) -> dict[str, Any]:
     """Make the R3 item of one principal."""
     pid = principal.principal_id
@@ -78,6 +93,12 @@ def report_principal(scan: Any, principal: Any) -> dict[str, Any]:
     }
 
 
+def report_principal_short(scan: Any, principal: Any) -> dict[str, Any]:
+    """Make the short item of one principal for all_principals (CR-22 S2)."""
+    item = report_principal(scan, principal)
+    return {key: item[key] for key in _SHORT_KEYS}
+
+
 def _role_subscriptions(
     selected_subs: list[dict[str, str]],
     all_records: list[Any],
@@ -95,13 +116,17 @@ def _role_subscriptions(
     return {role: sorted(names) for role, names in found.items()}
 
 
-def write_report(scan: Any, top_principals: list[Any]) -> str:
+def write_report(scan: Any, top_principals: list[Any], shown: Optional[int] = None) -> str:
     """
     Write a timestamped JSON report and return its path.
 
     scan is the main.ScanResult of the run. top_principals are the principals
-    of the report, in the final order. The orphan list holds each orphan of
-    the scan, also outside top_principals (CR-17 P4).
+    of the report with the full detail, in the final order. all_principals
+    has a short item of each principal of the scan (CR-22 S2). The orphan list
+    holds each orphan of the scan, also outside top_principals (CR-17 P4).
+
+    shown is the number of principals that the PDF shows and that the AI step
+    selects when the caller names none. None means all of top_principals.
 
     The folder is engine.reports_dir(): ARRI_REPORTS_DIR, or reports/ in the
     working directory. It is not in the package, because an installed package
@@ -127,6 +152,7 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
         "total_assignments": len(scan.records),
         "unique_roles": len(scan.taxonomies),
         "principals_found": len(scan.principals),
+        "principals_shown": len(top_principals) if shown is None else min(shown, len(top_principals)),
         "unresolved_principal_count": scan.unresolved_count,
         "ranking": ranking_metadata(),
         # The notice of CR-20 N5, or None.
@@ -156,6 +182,7 @@ def write_report(scan: Any, top_principals: list[Any]) -> str:
         "metadata": metadata,
         "subscriptions": [dict(s) for s in scan.subscriptions],
         "principals": [report_principal(scan, p) for p in top_principals],
+        "all_principals": [report_principal_short(scan, p) for p in scan.principals],
         "role_classifications": role_classifications,
         "orphaned_assignments": [dict(o) for o in scan.orphans],
     }

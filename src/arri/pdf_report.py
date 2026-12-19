@@ -15,7 +15,7 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from .engine import replace_private_file
+from .engine import replace_private_file, shown_principals
 from .report_writer import check_report_format
 from .risk_model import (
     DEFAULT_BUCKET,
@@ -38,6 +38,7 @@ from .risk_model import (
     orphan_lines,
     report_tenant_ids,
     resolution_label,
+    shown_line,
 )
 from .scope_utils import TENANT_MASK, extract_scope_display_name, mask_value
 
@@ -128,6 +129,11 @@ def _flag_text(sub: dict) -> str:
 
 # The text of a missing or null text field of the report (CR-17 J22).
 UNKNOWN_TEXT = "unknown"
+
+
+# The line before the principals that Section 4 shows only because they have
+# an AI summary (CR-22 S6).
+WITH_AI_TEXT = "The report also shows these principals, because they have an AI summary:"
 
 
 def _text(value: Any) -> str:
@@ -365,7 +371,21 @@ def generate_pdf_report(report_path: str) -> str:
     story.append(_p(EQUAL_RANK_TEXT, note_style))
     story.append(Spacer(1, 0.06 * inch))
     sub_id_to_name = {s.get("id"): _text(s.get("name")) for s in selected_subs}
-    for principal in principals_from_json:
+    # The first principals of the report, then each other principal with an AI
+    # summary, so that its assignments are visible too (CR-22 S6).
+    first = shown_principals({"metadata": metadata, "principals": principals_from_json})
+    others = [p for p in principals_from_json[len(first):] if p.get("capability_summary")]
+    found = metadata.get("principals_found")
+    if isinstance(found, bool) or not isinstance(found, int):
+        found = len(principals_from_json)
+    # A report without principals_shown has no list of all the principals.
+    count_line = shown_line(len(first), found, in_report="principals_shown" in metadata)
+    for position, principal in enumerate(first + others):
+        if position == len(first):
+            story.append(_p(count_line, body))
+            story.append(Spacer(1, 0.12 * inch))
+            story.append(_p(WITH_AI_TEXT, body))
+            story.append(Spacer(1, 0.06 * inch))
         p_name = principal.get("name") or principal.get("id", "")
         story.append(
             Paragraph(
@@ -401,6 +421,8 @@ def generate_pdf_report(report_path: str) -> str:
         # row that is higher than one page stops the export.
         story.append(_table(assign_rows, [1.05, 1.25, 1.25, 1.0, 1.45, 1.0], split_rows=True))
         story.append(Spacer(1, 0.12 * inch))
+    if count_line and not others:
+        story.append(_p(count_line, body))
 
     # The deleted principals are part of Section 4 (CR-17 O3). Section 5
     # stays the AI section.

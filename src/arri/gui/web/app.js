@@ -863,10 +863,13 @@
       text = "Showing all " + principalsFound + " principals.";
     } else if (principalsFound > 0) {
       text = "Showing " + rowsShown + " of " + principalsFound + " principals.";
-      if (rest <= 0) {
+      if (rest <= 0 && reportSaved) {
         // The page has no more rows, but the scan found more principals.
-        text += reportSaved ? " The report file lists all of them." : " ARRI could not write the report file.";
+        text += " The report file lists all of them.";
       }
+    }
+    if (text && !reportSaved) {
+      text += " ARRI could not write the report file.";
     }
     $("principal-count").textContent = text;
     $("show-more").textContent = "Show " + Math.min(ROWS_STEP, Math.max(rest, 0)) + " more";

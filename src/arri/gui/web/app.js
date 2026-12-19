@@ -110,6 +110,8 @@
   var principalList = [];
   var rowsShown = 0;
   var principalsFound = 0;
+  // False when ARRI could not write the report file (CR-22 S10).
+  var reportSaved = true;
   // The principals of the results in ARRI order: [{id, name}].
   var rowOrder = [];
   var principalNames = {};
@@ -863,7 +865,7 @@
       text = "Showing " + rowsShown + " of " + principalsFound + " principals.";
       if (rest <= 0) {
         // The page has no more rows, but the scan found more principals.
-        text += " The report file lists all of them.";
+        text += reportSaved ? " The report file lists all of them." : " ARRI could not write the report file.";
       }
     }
     $("principal-count").textContent = text;
@@ -943,6 +945,7 @@
 
       var principals = Array.isArray(res.principals) ? res.principals : [];
       principalList = principals;
+      reportSaved = res.report_saved !== false;
       principalsFound =
         typeof s.principals_found === "number" && isFinite(s.principals_found) ? s.principals_found : principals.length;
       rowsShown = Math.min(fresh ? ROWS_STEP : Math.max(rowsShown, ROWS_STEP), principals.length);

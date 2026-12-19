@@ -358,6 +358,9 @@ async def azure_rbac_most_access(
 
     out: dict[str, Any] = {
         "principals": result["principals"],
+        # The list can be shorter than the scan (CR-22 S11).
+        "principals_found": result["summary"]["principals_found"],
+        "subscriptions_skipped": result["summary"]["subscriptions_skipped"],
         # The notice of CR-20 N5, or None.
         "condition_note": result["summary"]["condition_note"],
     }

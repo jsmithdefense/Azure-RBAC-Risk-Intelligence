@@ -493,6 +493,8 @@ class _GuiCore:
                     "principals": principals,
                     "orphaned_assignments": copy.deepcopy(result["orphaned_assignments"]),
                     "unresolved_principal_count": result["unresolved_principal_count"],
+                    # False when ARRI could not write the report file (CR-22 S10).
+                    "report_saved": bool(result["report_path"]),
                 }
             )
         except Exception as exc:  # noqa: BLE001

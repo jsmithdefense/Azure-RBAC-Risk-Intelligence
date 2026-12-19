@@ -533,8 +533,11 @@ def access_summary(principal: PrincipalAccess, member_count: Optional[int] = Non
 # The role definition ID of the built-in Owner role.
 OWNER_ROLE_ID = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
 
-# Azure Policy, PCI DSS v3.2.1 requirement 7 (Microsoft Learn L6).
-OWNER_POLICY_SOURCE = "https://learn.microsoft.com/azure/governance/policy/samples/pci-dss-3-2-1#requirement-7"
+# The Defender for Cloud page that names the two Azure Policy rules below
+# (CR-22 O3).
+OWNER_POLICY_SOURCE = (
+    "https://learn.microsoft.com/azure/defender-for-cloud/recommendations-reference-identity-access"
+)
 POLICY_TOO_MANY_OWNERS = "A maximum of 3 owners should be designated for your subscription"
 POLICY_SINGLE_OWNER = "There should be more than one owner assigned to your subscription"
 
@@ -546,7 +549,8 @@ DIRECT_USER_SOURCE = (
 OWNER_COUNT_NOTE = (
     "Owner count: the distinct principals with the built-in Owner role at the "
     "subscription or above it (management group, root). A group counts as one "
-    "principal. The Azure Policy count can be different."
+    "principal. A deleted principal (Identity not found) does not count. The "
+    "Azure Policy count can be different."
 )
 NO_OWNER_TEXT = "No Owner assignment visible to this sign-in."
 DIRECT_USER_NOTE = (
@@ -576,6 +580,7 @@ def owner_flags(owner_count: int) -> list[dict[str, str]]:
 def subscription_summaries(
     classified: list[ClassifiedAssignment],
     selected_subs: list[dict[str, str]],
+    resolutions: Optional[dict[str, str]] = None,
 ) -> list[dict[str, Any]]:
     """
     Give the R2 items of the scanned subscriptions, in name order.
@@ -584,7 +589,12 @@ def subscription_summaries(
     subscription of its found_in_subscriptions (lead ruling J8). A principal
     counts in the tier column of its best tier in that subscription. The
     numbers are columns, not a rank.
+
+    resolutions: principal ID -> resolution. A not_found principal does not
+    count as an owner, because it does not exist (CR-22 O1). An unresolved
+    principal counts. The other columns count each principal.
     """
+    resolutions = resolutions or {}
     out = []
     for sub in selected_subs:
         sid = str(sub["id"])
@@ -600,7 +610,9 @@ def subscription_summaries(
         owners = {
             a.record.principal_id
             for a in mine
-            if _is_owner(a) and a.record.scope_type in _OWNER_SCOPES
+            if _is_owner(a)
+            and a.record.scope_type in _OWNER_SCOPES
+            and resolutions.get(a.record.principal_id) != NOT_FOUND
         }
         count = len(owners)
         out.append(

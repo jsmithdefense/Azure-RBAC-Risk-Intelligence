@@ -668,7 +668,7 @@ def run_scan(
         classified=classified,
         principals=principals,
         facts=facts,
-        subscriptions=subscription_summaries(classified, selected_subs),
+        subscriptions=subscription_summaries(classified, selected_subs, resolutions),
         orphans=orphaned_assignments(principals, resolutions, tenant_id),
         unresolved_count=sum(1 for r in resolutions.values() if r == UNRESOLVED),
         tenant_id=tenant_id,

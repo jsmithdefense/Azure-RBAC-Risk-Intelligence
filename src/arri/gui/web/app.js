@@ -51,7 +51,7 @@
   // The name of the Microsoft Learn page "Assign roles to groups, not
   // users". open_source() in Python knows its URL.
   var GROUPS_SOURCE = "groups_not_users";
-  // The name of the Azure Policy page of the owner flags (CR-17 L6, J26).
+  // The name of the Microsoft page of the owner flags (CR-17 J26, CR-22 O3).
   var OWNER_SOURCE = "owner_count";
   var STEP_COUNT = 6;
   // The number of principals that are ticked after a scan (CR-16 W7).

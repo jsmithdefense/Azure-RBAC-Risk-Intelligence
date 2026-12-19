@@ -475,9 +475,10 @@ _CREDENTIAL_STYLE_NAMES = frozenset(
 
 
 # A "/read" operation can also return a key, a secret or a token. A read
-# action with one of these words does not prove that the role only reads
-# settings (CR-22 R5). The list is tool judgment. A word can match a harmless
-# operation, for example an SSH public key. Then the role only ranks higher.
+# action with one of these words after the provider name does not prove that
+# the role only reads settings (CR-22 R5, R7). The list is tool judgment. A
+# word can match a harmless operation, for example an SSH public key. Then
+# the role only ranks higher.
 _SECRET_READ_WORDS = (
     "key",
     "secret",
@@ -489,41 +490,25 @@ _SECRET_READ_WORDS = (
     "_master",
 )
 
-# Operations that Learn documents as a read of a key, a secret or a token.
-# The test of a wildcard action uses them, because a wildcard can hide the
-# word, for example "microsoft.web/sites/*/read".
-_SECRET_READ_OPERATIONS = (
-    "microsoft.documentdb/databaseaccounts/readonlykeys/read",
-    "microsoft.web/sites/functions/masterkey/read",
-    "microsoft.web/sites/functions/token/read",
-    "microsoft.web/sites/hostruntime/functions/keys/read",
-    "microsoft.web/sites/hostruntime/host/_master/read",
-    "microsoft.web/sites/publishxml/read",
-    "microsoft.web/sites/config/web/connectionstrings/read",
-    "microsoft.operationalinsights/workspaces/sharedkeys/read",
-    "microsoft.operationalinsights/workspaces/listkeys/read",
-    "microsoft.network/connections/sharedkey/read",
-    "microsoft.logic/workflows/accesskeys/read",
-    "microsoft.machinelearningservices/workspaces/listnotebookkeys/read",
-    "microsoft.devtestlab/labs/secrets/read",
-    "microsoft.insights/components/apikeys/read",
-)
+# The wildcard reads that do not move a role out of the read only tier (CR-22
+# R6): the action of the built-in role Reader, and the read of access control.
+_PLAIN_WILDCARD_READS = frozenset({"*/read", "microsoft.authorization/*/read"})
 
 
 def _can_read_secret(action: str) -> bool:
     """
     Return True if a "/read" action can return a key, a secret or a token.
 
-    Exactly "*/read", the action of the built-in role Reader, gives False
-    (CR-22 R5). The README tells this limit.
+    A wildcard can include such an operation. Thus each wildcard gives True,
+    except those in _PLAIN_WILDCARD_READS. The README tells this limit.
     """
-    if action == "*/read":
-        return False
-    if any(word in action for word in _SECRET_READ_WORDS):
+    if "*" in action:
+        return action not in _PLAIN_WILDCARD_READS
+    # The provider name does not count: "microsoft.keyvault" has "key".
+    operation = action.partition("/")[2]
+    if any(word in operation for word in _SECRET_READ_WORDS):
         return True
-    if any(part.endswith("sas") or "sasurl" in part for part in action.split("/")):
-        return True
-    return "*" in action and any(_matches(action, op) for op in _SECRET_READ_OPERATIONS)
+    return any(part.endswith("sas") or "sasurl" in part for part in operation.split("/"))
 
 
 def _action_name(action: str) -> str | None:

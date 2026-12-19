@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-from azure.core.exceptions import AzureError, ClientAuthenticationError
+from azure.core.exceptions import AzureError
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import demo as _demo
@@ -192,9 +192,9 @@ def _resolve_target_subscriptions(
     try:
         with _silenced():
             available = list_subscriptions(credential)
-    except ClientAuthenticationError:
-        raise
     except AzureError as exc:
+        if is_sign_in_failure(exc):
+            raise
         raise SubscriptionListError(exc) from exc
 
     skipped = skipped_count(available)

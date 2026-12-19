@@ -484,26 +484,28 @@ class AzureReadError(RuntimeError):
 
 
 class SubscriptionListError(AzureReadError):
-    """ARRI could not list the subscriptions (CR-22 F5)."""
+    """ARRI could not list the subscriptions (CR-22 F5, F6)."""
 
     def __init__(self, cause: AzureError) -> None:
-        super().__init__(
-            f"ARRI could not list the subscriptions: {_azure_reason(cause)}. "
-            "Check the network connection, or try again later."
-        )
+        if isinstance(cause, ClientAuthenticationError):
+            advice = "Sign in again."
+        else:
+            advice = "Check the network connection, or try again later."
+        super().__init__(f"ARRI could not list the subscriptions: {_azure_reason(cause)}. {advice}")
 
 
 class SubscriptionReadError(AzureReadError):
     """
-    ARRI could not read one subscription (CR-22 F1, F4).
+    ARRI could not read one subscription (CR-22 F1, F4, F6).
 
     in_scan is False for the read of one role, outside a scan (F5).
     """
 
     def __init__(self, sub: dict[str, str], cause: AzureError, in_scan: bool = True) -> None:
+        refused = isinstance(cause, ClientAuthenticationError)
         if not in_scan:
-            advice = "Try again later."
-        elif isinstance(cause, ClientAuthenticationError):
+            advice = "Sign in again, or select a different subscription." if refused else "Try again later."
+        elif refused:
             advice = "The scan stopped and wrote no report. Sign in again, or select other subscriptions."
         else:
             advice = (
@@ -1030,9 +1032,9 @@ def _run() -> None:
         credential = _sign_in_for_scan()
         try:
             available_subs = enumerate_subscriptions(credential)
-        except ClientAuthenticationError as exc:
-            _fail_sign_in(exc)
         except AzureError as exc:
+            if is_sign_in_failure(exc):
+                _fail_sign_in(exc)
             raise SubscriptionListError(exc) from exc
         client_factory = AuthorizationManagementClient
         resolver = resolve_principal

@@ -679,6 +679,15 @@ table.detail-table .tier {
   background-color: var(--sev-unknown-dot);
 }
 
+.tier-read_only {
+  background: var(--sev-low-bg);
+  color: var(--sev-low-text);
+}
+
+.tier-read_only::before {
+  background-color: var(--sev-low-dot);
+}
+
 /* An unresolved principal, or a principal that Graph did not find. */
 .attention {
   color: var(--sev-high-text);

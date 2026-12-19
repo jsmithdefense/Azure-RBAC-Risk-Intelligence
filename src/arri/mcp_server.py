@@ -129,7 +129,7 @@ mcp = FastMCP(
         "roles by what their permissions actually allow, and ranks principals "
         "by their access. The rank keys are the tier (change access, then "
         "full control, then change access that a condition limits, then "
-        "other), the breadth (the widest scope of that tier) and the spread "
+        "other, then read only), the breadth (the widest scope of that tier) and the spread "
         "(the number of scopes at that tier and breadth). "
         "Equal keys give an equal rank. It also lists the assignments of "
         "deleted principals (Identity not found). "
@@ -153,6 +153,8 @@ mcp = FastMCP(
         "The complete set of role capability classifications this server can "
         "return, each with its meaning and its access tier. Also the list of "
         "the tiers, and the Microsoft source of change_access and full_control. "
+        "The classification read_only gets the tier read_only only when each "
+        "action of the role ends with /read; else its tier is other. "
         "Use this to interpret any 'classification' or 'access_tier' field."
     ),
     mime_type="application/json",
@@ -166,7 +168,8 @@ def capability_taxonomy() -> dict[str, Any]:
         ],
         # The tiers, the most access first (CR-17 A1). Each bucket that is
         # not named here is tier "other". The limited tier has no bucket,
-        # because it comes from a condition (CR-20 N14).
+        # because it comes from a condition (CR-20 N14). The tier read_only
+        # has no bucket, because it also needs the basis (CR-22 R3).
         "tiers": [
             {"name": tier, "label": TIER_LABELS[tier], "bucket": TIER_BUCKETS.get(tier)}
             for tier in TIER_ORDER
@@ -297,15 +300,17 @@ async def azure_rbac_analyze(
         "Return the principals with the most access across all accessible "
         "subscriptions, in rank order. The rank keys are the tier (change "
         "access, then full control, then change access that a condition "
-        "limits, then other), then the breadth (the widest "
+        "limits, then other, then read only), then the breadth (the widest "
         "scope of that tier: root, management group, subscription, resource "
         "group, resource), then the spread (the number of scopes at that tier "
         "and breadth). Microsoft defines the tiers change access and full "
-        "control, and the scope hierarchy. The limited tier and tier before "
-        "scope are ARRI's choice. ARRI ranks by a condition only when the "
-        "condition is a list of the roles that the holder can assign. ARRI "
-        "does not expand groups (it does not count group members), and it "
-        "does not read PIM eligible assignments or deny assignments. Use this to "
+        "control, and the scope hierarchy. The limited tier, the read only "
+        "tier and tier before scope are ARRI's choice. ARRI ranks by a "
+        "condition only when the condition is a list of the roles that the "
+        "holder can assign. ARRI ranks standing access that is assigned "
+        "directly: it does not expand groups (it does not count group "
+        "members), and it does not read PIM eligible assignments or deny "
+        "assignments. Use this to "
         "answer 'who has too much access'. Each "
         "returned assignment carries a classification. Read-only. "
         + _VOCABULARY_NOTE

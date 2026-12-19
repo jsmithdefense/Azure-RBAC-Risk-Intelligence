@@ -34,6 +34,7 @@
     full_control: "full control",
     limited_change_access: "change access, limited by a condition",
     other: "other",
+    read_only: "read only",
   };
   var RESOLUTION_LABELS = { resolved: "Resolved", not_found: "Identity not found", unresolved: "Could not check" };
   var NOT_CLASSIFIED_TEXT = "Not classified: review the actions";

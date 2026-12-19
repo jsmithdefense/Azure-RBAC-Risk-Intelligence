@@ -454,7 +454,8 @@ def analyze_subscription(
     role_access: dict = {}
     for role, rd_id in {(r.role_name, r.role_definition_id) for r in records}:
         check = conditions.check(rd_id)
-        access = (checked_tier(runtime_taxonomy[role], check), check.info)
+        basis = runtime_classifications[role]["basis"]
+        access = (checked_tier(runtime_taxonomy[role], check, basis), check.info)
         role_access[role] = higher_access(role_access.get(role, access), access)
     records = [
         replace(r, check=conditions.check(r.role_definition_id, r.condition, r.condition_version)) for r in records
@@ -496,9 +497,14 @@ class ScanResult:
         """
         Give the (tier, condition) of a role from its definition (CR-20 N13).
 
-        Without role_access, the tier comes from the bucket (N33).
+        Without role_access, the tier comes from the bucket and its basis
+        (N33, CR-22 R3).
         """
-        return self.role_access.get(role) or (access_tier(self.taxonomies.get(role, DEFAULT_BUCKET)), None)
+        basis = self.classifications.get(role, {}).get("basis")
+        return self.role_access.get(role) or (
+            checked_tier(self.taxonomies.get(role, DEFAULT_BUCKET), None, basis),
+            None,
+        )
 
     def name(self, principal_id: str) -> str:
         return str(self.facts.get(principal_id, {}).get("name") or principal_id)

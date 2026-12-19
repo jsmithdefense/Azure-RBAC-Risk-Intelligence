@@ -460,7 +460,7 @@ def explain_role(
         "role_name": match.role_name,
         "classification": classification,
         # From the role definition alone (CR-20 N13).
-        "access_tier": checked_tier(classification, check),
+        "access_tier": checked_tier(classification, check, resolved["basis"]),
         "condition": check.info,
         "condition_note": None if conditions_read else CONDITIONS_NOT_READ_TEXT,
         "classification_source": resolved["classification_source"],

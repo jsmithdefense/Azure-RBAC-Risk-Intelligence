@@ -5,7 +5,7 @@ of the principals (v0.3.0, CR-17).
 ARRI ranks principals by their access. It does not compute a score. The rank
 keys are, in this order (CR-17 A3):
 1. the tier: change_access, then full_control, then limited_change_access,
-   then other;
+   then other, then read_only;
 2. the breadth: the widest scope of the assignments of that tier;
 3. the spread: the number of distinct scopes at that tier and breadth.
 The display name and the principal ID give a fixed order inside one rank.
@@ -82,25 +82,33 @@ CAPABILITY_BUCKETS: dict[str, str] = {
 DEFAULT_BUCKET = "custom_or_unknown"
 
 # ---------------------------------------------------------------------------
-# The access tiers (CR-17 A1, CR-20 N6)
+# The access tiers (CR-17 A1, CR-20 N6, CR-22 R1)
 # ---------------------------------------------------------------------------
 
 TIER_CHANGE_ACCESS = "change_access"
 TIER_FULL_CONTROL = "full_control"
 TIER_LIMITED = "limited_change_access"
 TIER_OTHER = "other"
+TIER_READ_ONLY = "read_only"
 
 # The tiers, the most access first. Microsoft defines change_access and
 # full_control as privileged administrator roles (L1). change_access is
 # first: a holder can get more access than the role shows, and no condition
 # that ARRI can check limits that. limited_change_access is ARRI's choice: a
 # condition permits only a list of roles, and no role in the list is in the
-# first two tiers.
-TIER_ORDER: tuple[str, ...] = (TIER_CHANGE_ACCESS, TIER_FULL_CONTROL, TIER_LIMITED, TIER_OTHER)
+# first two tiers. read_only is also ARRI's choice (CR-22 R1).
+TIER_ORDER: tuple[str, ...] = (
+    TIER_CHANGE_ACCESS,
+    TIER_FULL_CONTROL,
+    TIER_LIMITED,
+    TIER_OTHER,
+    TIER_READ_ONLY,
+)
 
 # The bucket of each tier that Microsoft defines. limited_change_access has no
-# bucket: it comes from a condition, not from the actions of the role. Each
-# other bucket is tier "other".
+# bucket: it comes from a condition, not from the actions of the role.
+# read_only has no bucket too: the bucket read_only gets it only with the basis
+# microsoft_rule (see checked_tier). Each other bucket is tier "other".
 TIER_BUCKETS: dict[str, str] = {
     TIER_CHANGE_ACCESS: "privilege_escalation",
     TIER_FULL_CONTROL: "resource_control_broad",
@@ -113,6 +121,7 @@ TIER_LABELS: dict[str, str] = {
     TIER_FULL_CONTROL: "full control",
     TIER_LIMITED: "change access, limited by a condition",
     TIER_OTHER: "other",
+    TIER_READ_ONLY: "read only",
 }
 
 # The scope levels, the widest first (CR-17 A2, Microsoft Learn L3).
@@ -180,15 +189,16 @@ ORDERING_SOURCES: tuple[dict[str, str], ...] = (
 RANKING_BASIS_TEXT = (
     "Ranking: principals that can change access come first, then principals "
     "with full control, then principals that can change access only within a "
-    "condition, then the rest. Inside each tier, a wider scope ranks higher, "
-    "then more scopes of that width. Microsoft defines the first two tiers "
-    "(privileged administrator roles) and the scope hierarchy; the limited "
-    "tier and putting the tier before the scope are ARRI's choice. ARRI reads "
-    "Azure RBAC role assignments as assigned: it does not expand group "
-    "members, and it does not read PIM eligible assignments or deny "
-    "assignments. It ranks by a condition only when the condition is a list "
-    "of the roles that the holder can assign. Each other condition gets a "
-    "label and does not change the rank."
+    "condition, then the rest, then principals that can only read. Inside "
+    "each tier, a wider scope ranks higher, then more scopes of that width. "
+    "Microsoft defines the first two tiers (privileged administrator roles) "
+    "and the scope hierarchy; the limited tier, the read only tier and "
+    "putting the tier before the scope are ARRI's choice. ARRI ranks standing "
+    "access that is assigned directly: it does not expand group members, and "
+    "it does not read PIM eligible assignments or deny assignments. It ranks "
+    "by a condition only when the condition is a list of the roles that the "
+    "holder can assign. Each other condition gets a label and does not change "
+    "the rank."
 )
 
 # The notice when the read of the conditions in the role definitions failed
@@ -221,20 +231,32 @@ def ranking_metadata() -> dict[str, Any]:
 
 
 def access_tier(bucket: str) -> str:
-    """Give the access tier of one classification bucket (CR-17 A1)."""
+    """
+    Give the access tier of one classification bucket (CR-17 A1).
+
+    The bucket alone does not prove that a role only reads. Thus the bucket
+    read_only gives "other" here. See checked_tier.
+    """
     return _TIER_OF_BUCKET.get(bucket, TIER_OTHER)
 
 
-def checked_tier(bucket: str, check: Optional[ConditionCheck]) -> str:
+def checked_tier(bucket: str, check: Optional[ConditionCheck], basis: Optional[str] = None) -> str:
     """
     Give the access tier of a bucket after the check of the conditions.
 
     This is the only place where a condition changes a tier. It changes only
     the tier change_access (CR-20 N10).
+
+    basis tells where the bucket comes from. A read_only bucket gets the tier
+    read_only only when a Microsoft rule gives the bucket: each action ends
+    with /read (CR-22 R2). With another basis, or without one, the tier
+    stays "other", because the higher rank is the safe one.
     """
     tier = access_tier(bucket)
     if tier == TIER_CHANGE_ACCESS and check is not None and check.limited_tier:
         return check.limited_tier
+    if bucket == "read_only" and basis == "microsoft_rule":
+        return TIER_READ_ONLY
     return tier
 
 
@@ -275,7 +297,7 @@ class ClassifiedAssignment:
 
     @property
     def access_tier(self) -> str:
-        return checked_tier(self.bucket, self.record.check)
+        return checked_tier(self.bucket, self.record.check, self.basis)
 
     @property
     def condition(self) -> Optional[dict[str, Any]]:

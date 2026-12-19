@@ -247,7 +247,7 @@ ARRI reads the permissions of each role definition. The first class that matches
 | `data_write` | change, delete, send, receive or sign data through the data plane | other |
 | `data_read` | read stored data through the data plane | other |
 | `resource_control_narrow` | write to some resource types, but not to all | other |
-| `read_only` | read the settings of resources. The settings can include sensitive details. Writes to support tickets, classic alert rules and deployments also count as read, in ARRI's judgment, and so does an `/action` operation with a read-style name (for example `list` or `get`). | read only when each action of the role ends with `/read` and none of them can return a key, a secret or a token, else other |
+| `read_only` | read the settings of resources. The settings can include sensitive details. Writes to support tickets, classic alert rules and deployments also count as read, in ARRI's judgment, and so does an `/action` operation with a read-style name (for example `list` or `get`). | read only when each action of the role ends with `/read` and none of them can return a key, a secret or a token, else other. `*/read` is an exception (see [Known limits](#known-limits)). |
 | `custom_or_unknown` | (ARRI found no class for the role: "Not classified: review the actions") | other |
 
 ARRI gives no score. It ranks each principal by three keys, in this order:

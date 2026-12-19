@@ -17,7 +17,9 @@ dependencies = [
     # arri.signin uses msal directly for the sign-out and for the test of
     # the token store. azure-identity also needs it.
     "msal",
-    "azure-mgmt-authorization",
+    # The 5.0.0 betas drop older API versions. ARRI reads the conditions
+    # inside role definitions with one of them. Thus the range stops before 5.
+    "azure-mgmt-authorization>=4.0.0,<5",
     "azure-mgmt-subscription",
     "reportlab",
     # The start of the MCP server uses an option of fastmcp. The range is

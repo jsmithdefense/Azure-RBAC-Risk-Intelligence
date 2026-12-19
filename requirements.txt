@@ -1,6 +1,7 @@
 azure-identity>=1.27.1,<2
 msal
-azure-mgmt-authorization
+# The 5.0.0 betas drop older API versions. ARRI needs one of them.
+azure-mgmt-authorization>=4.0.0,<5
 azure-mgmt-subscription
 reportlab
 fastmcp>=4.2.9,<5

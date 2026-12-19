@@ -33,6 +33,7 @@ from .risk_model import (
     RANKING_BASIS_TEXT,
     TENANT_ID_IN_REPORT_TEXT,
     TIER_LABELS,
+    UNSAFE_ASSIGNMENT_ID_TEXT,
     display_orphan,
     member_count_text,
     orphan_lines,
@@ -188,9 +189,9 @@ def _orphan_scope_cell(orphan: dict, cell: ParagraphStyle, mono: ParagraphStyle)
 
 
 def _orphan_command_cell(orphan: dict, cell: ParagraphStyle, mono: ParagraphStyle) -> Paragraph:
-    """The command cell of one orphan row. The J12 sentence is normal text, not code."""
+    """The command cell of one orphan row. A sentence in place of the command is normal text, not code."""
     command = str(orphan.get("remove_command", ""))
-    if command == TENANT_ID_IN_REPORT_TEXT:
+    if command in (TENANT_ID_IN_REPORT_TEXT, UNSAFE_ASSIGNMENT_ID_TEXT):
         return _p(command, cell)
     return Paragraph(f"<font name='Courier'>{escape(command)}</font>", mono)
 
@@ -397,7 +398,7 @@ def generate_pdf_report(report_path: str) -> str:
         )
         story.append(_p(f"Access: {principal.get('access_summary', '')}", body))
         caps = principal.get("capabilities") or []
-        story.append(_p(f"Capabilities: {', '.join(caps) if caps else 'none'}", body))
+        story.append(_p(f"Other capabilities: {', '.join(caps) if caps else 'none'}", body))
         if principal.get("type") == "Group":
             story.append(_p(f"Members: {member_count_text(principal.get('member_count'))}", body))
         story.append(Paragraph(f"ID: <font name='Courier'>{escape(str(principal.get('id', '')))}</font>", mono))

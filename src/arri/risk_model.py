@@ -73,8 +73,8 @@ CAPABILITY_BUCKETS: dict[str, str] = {
         "Relevant to data exfiltration."
     ),
     "read_only": (
-        "Limited to metadata inspection. Cannot change resources or access "
-        "control."
+        "Can read the settings of resources. Cannot change resources or access "
+        "control. The settings can include sensitive details."
     ),
     "custom_or_unknown": (
         "Could not be classified from its permission set. Treat as unknown and "
@@ -701,15 +701,29 @@ ORPHAN_SOURCE = (
 NO_ASSIGNMENT_ID_TEXT = "Assignment ID not available. Remove the assignment in the Azure portal."
 
 
+# The text of an orphan with an assignment ID that is not safe in a shell
+# command (CR-22 T4). Its remove_command is empty.
+UNSAFE_ASSIGNMENT_ID_TEXT = (
+    "The assignment ID has a character that a shell can read as a command. "
+    "Remove the assignment in the Azure portal."
+)
+# The safe characters other than letters and digits. A name in Azure can have
+# a space or a parenthesis. The quotes of the command make them safe.
+_SAFE_ID_CHARACTERS = frozenset(" /._()@:,+~=#-")
+
+
 def remove_command(assignment_id: str) -> str:
     """
     The removal command of one orphan (CR-17 O2). ARRI never runs it.
 
-    An empty assignment ID gives an empty command (J19).
+    An empty assignment ID gives an empty command (J19). An ID with a
+    character that can start a shell command does the same (CR-22 T4),
+    because a user copies this text into a terminal.
     """
-    if not str(assignment_id or "").strip():
+    text = str(assignment_id or "")
+    if not text.strip() or not all(c.isalnum() or c in _SAFE_ID_CHARACTERS for c in text):
         return ""
-    return f"az role assignment delete --ids {assignment_id}"
+    return f'az role assignment delete --ids "{text}"'
 
 
 # The command text of an orphan with the tenant ID in its assignment ID
@@ -720,11 +734,12 @@ TENANT_ID_IN_REPORT_TEXT = "The full assignment ID is in the report file. It hol
 
 def display_orphan(orphan: dict[str, Any], tenant_ids: Iterable[str]) -> dict[str, Any]:
     """
-    Give a copy of one orphan for the CLI, the PDF or the GUI (CR-17 J12, J19).
+    Give a copy of one orphan for the CLI, the PDF or the GUI (CR-17 J12, J19, CR-22 T4).
 
     The copy has "<tenant-id>" in place of the tenant ID in each text. When
     the assignment ID holds the tenant ID, the command becomes
-    TENANT_ID_IN_REPORT_TEXT. An empty command becomes NO_ASSIGNMENT_ID_TEXT.
+    TENANT_ID_IN_REPORT_TEXT. An ID that is not safe in a shell gives
+    UNSAFE_ASSIGNMENT_ID_TEXT. An empty command becomes NO_ASSIGNMENT_ID_TEXT.
     Each other orphan keeps its full command.
     """
     tenants = [t for t in tenant_ids if t]
@@ -733,7 +748,10 @@ def display_orphan(orphan: dict[str, Any], tenant_ids: Iterable[str]) -> dict[st
     for key, value in orphan.items():
         if isinstance(value, str):
             out[key] = mask_tenant(value, tenants)
-    if in_id or holds_tenant_id(str(orphan.get("remove_command", "")), tenants):
+    assignment_id = str(orphan.get("assignment_id") or "")
+    if assignment_id.strip() and not remove_command(assignment_id):
+        out["remove_command"] = UNSAFE_ASSIGNMENT_ID_TEXT
+    elif in_id or holds_tenant_id(str(orphan.get("remove_command", "")), tenants):
         out["remove_command"] = TENANT_ID_IN_REPORT_TEXT
     elif not str(orphan.get("remove_command") or "").strip():
         out["remove_command"] = NO_ASSIGNMENT_ID_TEXT

@@ -776,7 +776,7 @@ def print_principals(scan: ScanResult, principals: list) -> None:
             member = f" | Members = {member_count_text(scan.member_count(p.principal_id))}"
         print(
             f"  Type = {p.principal_type} | ID = {p.principal_id} | "
-            f"Assignments = {p.assignment_count}{member} | Capabilities = {caps}"
+            f"Assignments = {p.assignment_count}{member} | Other capabilities = {caps}"
         )
         for a in p.assignments:
             r = a.record

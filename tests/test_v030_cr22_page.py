@@ -1,5 +1,5 @@
 """
-Judge tests for v0.3.0, CR-22: the page of the GUI (S5, S10, F3).
+Judge tests for v0.3.0, CR-22: the page of the GUI (S5, S10, S12, F3).
 
 Node.js runs app.js with the fake DOM of tests/gui/cr16_page_harness.js and
 the fake API tests/gui/fake_api.js. No test opens a window or a browser.
@@ -256,27 +256,30 @@ def test_s5_the_button_is_off_only_with_the_table(tmp_path) -> None:
 
 
 # ===========================================================================
-# S10. The report file is not there
+# S10 and S12. The report file is not there
 # ===========================================================================
 
 
-@pytest.mark.parametrize(
-    ("n", "report", "line"),
-    [
-        (51, "unsaved", "Showing 50 of 51 principals. ARRI could not write the report file."),
-        (51, "absent", "Showing 50 of 51 principals. The report file lists all of them."),
-        (50, "unsaved", "Showing all 50 principals."),
-    ],
-)
-def test_s10_the_line_without_a_report_file(tmp_path, n, report, line) -> None:
+def test_s10_an_absent_key_counts_as_true(tmp_path) -> None:
     steps = [_snap("v0")]
     for k in range(1, 5):
         steps += [MORE, _snap(f"v{k}")]
-    snaps = _go(tmp_path, f"&principals={n}&report={report}", steps)
-    assert _count(snaps["v4"]) == line, f"S10: {_count(snaps['v4'])!r}"
-    if report == "unsaved":
-        bad = [k for k, s in snaps.items() if "report file lists" in _count(s)]
-        assert not bad, f"S10: the views {bad} name a report file that is not there"
+    snaps = _go(tmp_path, "&principals=51&report=absent", steps)
+    got = [_count(snaps[f"v{k}"]) for k in range(5)]
+    assert got == [_page_line(shown, 51) for shown in (10, 20, 30, 40, 50)], f"S10: {got}"
+
+
+@pytest.mark.parametrize("n", [0, 1, 3, 11, 50, 51])
+def test_s12_each_view_tells_that_the_report_file_is_not_there(tmp_path, n) -> None:
+    views = list(range(10, min(n, 50), 10)) + [min(n, 50)]
+    steps = [_snap("v0")]
+    for k in range(1, len(views)):
+        steps += [MORE, _snap(f"v{k}")]
+    snaps = _go(tmp_path, f"&principals={n}&report=unsaved", steps)
+    got = [_count(snaps[f"v{k}"]) for k in range(len(views))]
+    lines = [_page_line(shown, n).replace(" The report file lists all of them.", "") for shown in views]
+    want = [f"{line} ARRI could not write the report file." for line in lines] if n else [""]
+    assert got == want, f"S12: {got}"
 
 
 # ===========================================================================

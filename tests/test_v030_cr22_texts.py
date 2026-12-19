@@ -248,7 +248,7 @@ def test_t6_the_limited_tier_is_the_choice_of_arri() -> None:
 
 
 def test_t6_the_tenant_root_group() -> None:
-    _has("the tenant root group ranks as any other management group", r"tenant root (management )?group", r"two\b.*management groups", r"Owner")
+    _has("the tenant root group ranks as any other management group", r"tenant root (management )?group", r"two\b.*management groups.*\b(above|higher)\b", r"Owner")
 
 
 def test_t6_the_limits() -> None:

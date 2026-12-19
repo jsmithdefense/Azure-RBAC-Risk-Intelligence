@@ -1,5 +1,5 @@
 """
-Judge tests for v0.3.0, CR-22, section "Failures" (F1 to F5).
+Judge tests for v0.3.0, CR-22, section "Failures" (F1 to F6).
 
 No test calls Azure, Microsoft Graph or a model. The errors are real
 exceptions of azure-core with a fake HTTP reply. The message of each one
@@ -317,6 +317,63 @@ def test_f5_explain_role(monkeypatch, tmp_path, kind) -> None:
     text = _tool_error("azure_rbac_explain_role", role_name="Reader", subscription_id=S2)
     assert want in text, f"F5: the MCP tool: {text}"
     c22.no_raw_text(text, "azure_rbac_explain_role")
+
+
+# ===========================================================================
+# F6. Azure refuses the token for the subscription list, or for explain_role
+# ===========================================================================
+
+
+@pytest.mark.parametrize("kind", c22.AUTH_KINDS)
+def test_f6_cli_the_subscription_list(monkeypatch, tmp_path, capsys, kind) -> None:
+    run = js.run_cli_fake(monkeypatch, tmp_path, capsys, c22.broken_list(monkeypatch, kind), js.FakeGraph())
+    assert c22.list_error(kind) in c22.flat(run.out + run.err), f"F6: {run.err or run.out}"
+    assert run.code == 1, f"F6: the exit code is {run.code}"
+    assert c22.SIGN_IN_PREFIX not in run.out + run.err and "network connection" not in run.out + run.err, f"F6: {run.err}"
+    c22.no_raw_text(run.out + run.err, "the CLI")
+
+
+@pytest.mark.parametrize("kind", c22.AUTH_KINDS)
+def test_f6_gui_the_subscription_list(ctx, kind) -> None:
+    out = c22.gui_api(ctx, c22.broken_list(ctx.mp, kind), js.FakeGraph()).list_subscriptions()
+    assert out["ok"] is False and out["error"] == c22.list_error(kind), f"F6: {out}"
+
+
+@pytest.mark.parametrize("kind", c22.AUTH_KINDS)
+def test_f6_mcp_the_subscription_list(monkeypatch, tmp_path, kind) -> None:
+    cs.seams(monkeypatch, tmp_path, c22.broken_list(monkeypatch, kind))
+    for tool, args in (("azure_rbac_analyze", {}), ("azure_rbac_most_access", {}), ("azure_rbac_explain_role", {"role_name": "Reader"})):
+        text = _tool_error(tool, **args)
+        assert c22.list_error(kind) in text, f"F6: {tool}: {text}"
+        c22.no_raw_text(text, tool)
+
+
+@pytest.mark.parametrize("kind", c22.AUTH_KINDS)
+def test_f6_explain_role(monkeypatch, tmp_path, kind) -> None:
+    from arri import analysis_api
+
+    cs.seams(monkeypatch, tmp_path, c22.failing(S2, kind, "definitions"))
+    want = c22.role_error("judge-sub-two", S2, kind)
+    with pytest.raises(Exception) as info:
+        analysis_api.explain_role("Reader", S2)
+    assert str(info.value) == want, f"F6: {type(info.value).__name__}"
+    text = _tool_error("azure_rbac_explain_role", role_name="Reader", subscription_id=S2)
+    assert want in text, f"F6: the MCP tool: {text}"
+    c22.no_raw_text(text, "azure_rbac_explain_role")
+
+
+def test_f6_without_a_status_the_texts_stay(ctx, monkeypatch, tmp_path) -> None:
+    """The text of the CLI is in test_f5_a_sign_in_error_of_the_list_keeps_its_text."""
+    from azure.core.exceptions import ClientAuthenticationError
+
+    from arri import analysis_api
+
+    out = c22.gui_api(ctx, c22.broken_list(ctx.mp, "sign_in"), js.FakeGraph()).list_subscriptions()
+    assert out == {"ok": False, "error": "ARRI cannot list the subscriptions: judge: the sign-in expired"}, f"F6: {out}"
+    cs.seams(monkeypatch, tmp_path / "role", c22.failing(S2, "sign_in", "definitions"))
+    with pytest.raises(ClientAuthenticationError) as info:
+        analysis_api.explain_role("Reader", S2)
+    assert "judge: the sign-in expired" in str(info.value), f"F6: {info.value}"
 
 
 # ===========================================================================

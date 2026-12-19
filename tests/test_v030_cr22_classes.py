@@ -176,7 +176,7 @@ def test_c4_meaning_of_credential_access() -> None:
         "attaching a managed identity": r"attach\w*\b.{0,40}managed identity",
         "adding a federated credential": r"federated (identity )?credential",
         "why": r"act as (that|the) identity",
-        "attaching also needs a compute resource": r"compute resource",
+        "attaching also needs a compute resource": r"attach[^.]{0,80}compute resource|compute resource[^.]{0,80}attach",
     }.items():
         assert re.search(pattern, text, re.I), f"C4: the text does not say {label}: {text}"
 

@@ -1,5 +1,5 @@
 """
-Judge tests for v0.3.0, CR-22, section "Rank" (R1 to R5).
+Judge tests for v0.3.0, CR-22, section "Rank" (R1 to R8).
 
 The worst error is a principal with real access that ranks too low. Thus
 these tests look for each way into the new last tier that the contract does
@@ -48,7 +48,7 @@ def _block(*actions, data=(), but=()) -> dict:
 # The roles of the tests: the ID, the permissions, the bucket and the tier.
 ROLES = {
     pid("c0"): ("judge-only-reads", _block("*/read"), "read_only", "read_only"),
-    pid("c1"): ("judge-two-reads", _block("Microsoft.Compute/*/read", "Microsoft.Storage/storageAccounts/read"), "read_only", "read_only"),
+    pid("c1"): ("judge-two-reads", _block("Microsoft.Compute/virtualMachines/read", "Microsoft.Storage/storageAccounts/read"), "read_only", "read_only"),
     pid("c2"): ("judge-read-and-support", _block("*/read", "Microsoft.Support/*"), "read_only", "other"),
     pid("c3"): ("judge-read-and-search", _block("*/read", "Microsoft.OperationalInsights/workspaces/search/action"), "read_only", "other"),
     pid("c4"): ("judge-read-and-data-read", _block("*/read", data=["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"]), "data_read", "other"),
@@ -62,6 +62,28 @@ R5_PACKAGED = {
     "Container Registry Connected Registry Reader",
     "Container Registry Credential Set Reader",
     "SSH PublicKeys Reader Role",
+}
+# R6: these roles, and the packaged roles with a wildcard read.
+R6_PACKAGED = R5_PACKAGED | {
+    "API Management Workspace Reader",
+    "App Configuration Reader",
+    "Azure Center for SAP solutions reader",
+    "Azure File Sync Reader",
+    "Azure Managed Redis Reader",
+    "Azure impact-insight reader",
+    "Connector Namespace Reader",
+    "Container Apps Jobs Reader",
+    "CrossConnectionReader",
+    "Domain Services Reader",
+    "Elastic SAN Reader",
+    "Foundry Local Reader",
+    "Landing Zone Account Reader",
+    "Online Experimentation Reader",
+    "PlayFab Reader",
+    "Playwright Workspace Reader",
+    "ProviderHub Reader",
+    "Relationship Reader",
+    "Template Spec Reader",
 }
 
 
@@ -140,7 +162,7 @@ def test_r2_packaged_reader_roles_by_their_actions() -> None:
             # A NotActions entry can remove the other actions of a role.
             if data or not some or (not reads and not any(b.get("notActions") for b in blocks)):
                 wrong.append(role["roleName"])
-        elif reads and some and not data and role["roleName"] not in R5_PACKAGED:
+        elif reads and some and not data and role["roleName"] not in R6_PACKAGED:
             wrong.append(role["roleName"])
     assert not wrong, f"R2: the tier of these packaged roles is wrong: {wrong}"
     assert "Reader" in last and "Monitoring Reader" not in last, "R2: Reader or Monitoring Reader has the wrong tier"
@@ -311,7 +333,7 @@ def test_r4_no_old_statement_stays(path) -> None:
 
 
 # ===========================================================================
-# R5. A read that can return a secret
+# R5 to R7. A read that can return a secret
 # ===========================================================================
 
 DOCUMENTED_READS = [
@@ -341,25 +363,37 @@ WIDE_READS = [
     "Microsoft.DocumentDB/*/read",
     "Microsoft.Web/*/read",
     "Microsoft.Web/sites/*/read",
-    "Microsoft.Web/sites/functions/*/read",
-    "Microsoft.OperationalInsights/workspaces/*/read",
-    "Microsoft.Network/connections/*/read",
-    "Microsoft.Logic/workflows/*/read",
-    "Microsoft.MachineLearningServices/*/read",
-    "Microsoft.DevTestLab/labs/*/read",
-    "Microsoft.Insights/components/*/read",
-    "Microsoft.*/read",
-    "*/workspaces/*/read",
-]
-HARMLESS_READS = [
-    "*/read",
     "Microsoft.Compute/*/read",
-    "Microsoft.Storage/storageAccounts/read",
     "Microsoft.Network/virtualNetworks/*/read",
+    "Microsoft.JudgeProvider/things/*/parts/read",
+    "Microsoft.JudgeProvider/thi*/read",
+    "Microsoft.*/read",
+    "*/workspaces/read",
+    "*/workspaces/*/read",
+    "*/*/read",
+    "Microsoft.Authorization/roleAssignments/*/read",
+    "Microsoft.Authorization/*/*/read",
+]
+PLAIN_READS = [
+    "*/read",
+    "Microsoft.Authorization/*/read",
+    "Microsoft.Authorization/roleAssignments/read",
+    "Microsoft.Compute/virtualMachines/read",
+    "Microsoft.Storage/storageAccounts/read",
     "Microsoft.Web/sites/read",
     "Microsoft.DocumentDB/databaseAccounts/read",
     "Microsoft.JudgeProvider/sasquatches/read",
     "Microsoft.JudgeProvider/compass/read",
+]
+# R7: the word is in the provider name only.
+PROVIDER_WORD_READS = [
+    "Microsoft.KeyVault/vaults/read",
+    "Microsoft.JudgeSecrets/things/read",
+    "Microsoft.JudgeTokens/things/read",
+    "Microsoft.JudgeCredentials/things/read",
+    "Microsoft.JudgePassword/things/read",
+    "Microsoft.JudgeSas/things/read",
+    "Microsoft.JudgeSasUrl/things/read",
 ]
 
 
@@ -377,41 +411,93 @@ def _check_r5(out: dict, action: str) -> None:
     assert rm.checked_tier(out["bucket"], None, out["basis"]) == "other", f"R5: {action}: {out}"
 
 
-@pytest.mark.parametrize("action", DOCUMENTED_READS + WORD_READS + WIDE_READS)
+@pytest.mark.parametrize("action", DOCUMENTED_READS + WORD_READS)
 def test_r5_a_read_that_can_return_a_secret(action) -> None:
     _check_r5(_basis(action), action)
     # The trigger is that action, also behind harmless reads and behind */read.
-    _check_r5(_basis("*/read", "Microsoft.Compute/*/read", action), action)
+    _check_r5(_basis("*/read", "Microsoft.Compute/virtualMachines/read", action), action)
     _check_r5(_basis("*/read", action.upper()), action)
 
 
-@pytest.mark.parametrize("action", HARMLESS_READS)
-def test_r5_an_other_read_stays_in_the_last_tier(action) -> None:
+def _check_last(*actions, but=()) -> None:
     from arri import risk_model as rm
 
-    out = _basis(action)
-    assert (out["bucket"], out["basis"]) == ("read_only", "microsoft_rule"), f"R5: {action}: {out}"
-    assert rm.checked_tier(out["bucket"], None, out["basis"]) == "read_only"
+    out = _basis(*actions, but=but)
+    assert (out["bucket"], out["basis"]) == ("read_only", "microsoft_rule"), f"{actions}: {out}"
+    assert rm.checked_tier(out["bucket"], None, out["basis"]) == "read_only", f"{actions}: {out}"
+
+
+@pytest.mark.parametrize("action", PLAIN_READS)
+def test_r5_an_other_read_stays_in_the_last_tier(action) -> None:
+    _check_last(action)
+    _check_last(action.upper())
+
+
+@pytest.mark.parametrize("action", WIDE_READS)
+def test_r6_a_wildcard_read_is_not_in_the_last_tier(action) -> None:
+    _check_r5(_basis(action), action)
+    _check_r5(_basis("*/read", "Microsoft.Authorization/*/read", action), action)
+
+
+def test_r6_the_two_wildcards_that_stay_in_the_last_tier() -> None:
+    _check_last("*/read", "Microsoft.Authorization/*/read", "Microsoft.Compute/virtualMachines/read")
+    # The NotActions entry removes the other wildcard.
+    _check_last("Microsoft.Compute/disks/read", "Microsoft.Web/*/read", but=["Microsoft.Web/*"])
+
+
+def _wider(action: str) -> list[str]:
+    """Each wildcard that has * in place of one or more path parts, and includes the operation."""
+    parts = action.split("/")[:-1]
+    found = {"/".join([*parts[:a], "*", *parts[b:], "read"]) for a in range(len(parts)) for b in range(a + 1, len(parts) + 1)}
+    return sorted(found - {"*/read", "microsoft.authorization/*/read"})
+
+
+@pytest.mark.parametrize("action", DOCUMENTED_READS)
+def test_r6_a_wildcard_never_has_a_lower_tier_than_its_operation(action) -> None:
+    from arri import risk_model as rm
+
+    def place(*actions) -> int:
+        out = _basis(*actions)
+        return rm.TIER_ORDER.index(rm.checked_tier(out["bucket"], None, out["basis"]))
+
+    exact = place(action)
+    low = [w for w in _wider(action) if place(w) > exact or place("*/read", w) > exact]
+    assert not low, f"R6: these wildcards have a lower tier than {action}: {low}"
+
+
+@pytest.mark.parametrize("action", PROVIDER_WORD_READS)
+def test_r7_a_word_in_the_provider_name_does_not_count(action) -> None:
+    _check_last(action)
+
+
+@pytest.mark.parametrize("action", ["Microsoft.KeyVault/vaults/secrets/read", "Microsoft.KeyVault/vaults/keys/read", "Microsoft.JudgeSas/listSas/read"])
+def test_r7_a_word_after_the_provider_name_counts(action) -> None:
+    _check_r5(_basis("Microsoft.KeyVault/vaults/read", action), action)
 
 
 def test_r5_only_the_actions_that_stay_count() -> None:
     key = "Microsoft.OperationalInsights/workspaces/sharedKeys/read"
-    assert _basis("Microsoft.Compute/*/read", key, but=[key])["basis"] == "microsoft_rule", "R5: the NotActions entry"
+    assert _basis("Microsoft.Compute/virtualMachines/read", key, but=[key])["basis"] == "microsoft_rule", "R5: the NotActions entry"
     assert _basis("*/read", but=[key])["basis"] == "microsoft_rule", "R5: */read with a NotActions entry"
 
 
-def test_r5_the_packaged_roles() -> None:
+def test_r6_the_packaged_roles() -> None:
+    """The judge finds the roles that only read without the ARRI classifier."""
     from arri import risk_model as rm
     from arri.role_taxonomy_generator import explain_role_basis
 
-    moved = set()
+    tiers = {}
     for role in js.builtin_roles().values():
         blocks = role["permissions"]
         out = explain_role_basis(role)
         reads = all(a.lower().endswith("/read") for b in blocks for a in b.get("actions") or [])
-        if out["bucket"] == "read_only" and reads and rm.checked_tier(out["bucket"], None, out["basis"]) == "other":
-            moved.add(role["roleName"])
-    assert moved == R5_PACKAGED, f"R5: {sorted(moved ^ R5_PACKAGED)}"
+        if out["bucket"] == "read_only" and reads:
+            tiers[role["roleName"]] = rm.checked_tier(out["bucket"], None, out["basis"])
+    moved = {name for name, tier in tiers.items() if tier == "other"}
+    assert len(R6_PACKAGED) == 23, "judge: the list of the contract has 23 roles"
+    assert moved == R6_PACKAGED, f"R6: {sorted(moved ^ R6_PACKAGED)}"
+    last = [name for name, tier in tiers.items() if tier == "read_only"]
+    assert len(last) == 45 and "Reader" in last, f"R6: {len(last)} packaged roles have the tier read only"
 
 
 def _secret_tenant():
@@ -422,7 +508,7 @@ def _secret_tenant():
         {
             secret: cs.custom("judge-cosmos-keys", _block("*/read", "Microsoft.DocumentDB/databaseAccounts/readonlykeys/read")),
             wide: cs.custom("judge-web-reads", _block("Microsoft.Web/*/read")),
-            plain: cs.custom("judge-compute-reads", _block("Microsoft.Compute/*/read")),
+            plain: cs.custom("judge-compute-reads", _block("Microsoft.Compute/virtualMachines/read")),
         },
     )
     t.add(c22.P(1), "User", "Reader", js.mg_scope("judge-mg"), visible_in=[S1])
@@ -451,6 +537,29 @@ def test_r5_rank_at_a_management_group_and_a_resource_group(monkeypatch, tmp_pat
     assert saved == want, f"R5: the report: {saved}"
 
 
+def test_r6_rank_of_a_wildcard_and_of_its_operation(monkeypatch, tmp_path) -> None:
+    """At the same scope, the two roles have the same rank. At a wider scope, the wildcard is above."""
+    exact, wide, reader = pid("d3"), pid("d4"), pid("d5")
+    roles = {
+        exact: cs.custom("judge-exact", _block("Microsoft.Cdn/profiles/secrets/read")),
+        wide: cs.custom("judge-wide", _block("Microsoft.Cdn/*/read")),
+        reader: cs.custom("judge-reader", _block("*/read", "Microsoft.Authorization/*/read")),
+    }
+    t = cs.CondTenant([(S1, "judge-sub-one")], roles)
+    t.add(c22.P(1), "User", "judge-exact", js.sub_scope(S1, "rg-a"), role_guid=exact)
+    t.add(c22.P(2), "User", "judge-wide", js.sub_scope(S1, "rg-a"), role_guid=wide)
+    t.add(c22.P(3), "User", "judge-wide", js.mg_scope("judge-mg"), visible_in=[S1], role_guid=wide)
+    t.add(c22.P(4), "User", "judge-reader", js.mg_scope("judge-mg"), visible_in=[S1], role_guid=reader)
+    run = cs.scan(monkeypatch, tmp_path, t)
+    got = {p["principal_id"]: (p["access_tier"], p["rank"]) for p in run.result["principals"]}
+    assert got == {
+        c22.P(3): ("other", 1),
+        c22.P(1): ("other", 2),
+        c22.P(2): ("other", 2),
+        c22.P(4): ("read_only", 4),
+    }, f"R6: {got}"
+
+
 def test_r5_explain_role_gives_the_action(monkeypatch) -> None:
     out = cs.explain(monkeypatch, _secret_tenant(), "judge-cosmos-keys")
     assert (out["access_tier"], out["basis"]) == ("other", "tool_judgment"), out
@@ -461,3 +570,11 @@ def test_r5_readme_tells_the_limit_of_reader() -> None:
     parts = [c22.flat(p) for p in re.split(r"\n(?=- )|\n\n", c22.readme())]
     hits = [p for p in parts if "`*/read`" in p and re.search(r"\bkeys?\b", p) and re.search(r"not test", p) and "Reader" in p]
     assert hits, "R5: Known limits does not say that */read also matches operations that read keys"
+
+
+def test_r8_readme_tells_the_rule_of_the_wildcards_and_of_the_words() -> None:
+    text = c22.flat(c22.readme())
+    sentences = re.split(r"(?<=[.:]) ", text)
+    wild = [x for x in sentences if re.search(r"wildcard", x, re.I) and re.search(r"\bread", x, re.I) and re.search(r"\bother\b|\bsecret", x, re.I)]
+    assert wild, "R8: no sentence of the README tells the rule of the wildcard reads (R6)"
+    assert re.search(r"\bwords?\b.{0,200}\bmiss\b|\bmiss\b.{0,200}\bwords?\b", text, re.I), "R8: the README does not say that the words can miss a read"

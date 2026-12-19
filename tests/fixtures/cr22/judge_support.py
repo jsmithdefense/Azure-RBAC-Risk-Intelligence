@@ -93,13 +93,15 @@ def read_error(name: str, sub: str, kind: str) -> str:
 
 
 def list_error(kind: str) -> str:
-    """F5: the subscription list."""
-    return f"ARRI could not list the subscriptions: {REASONS[kind]}. Check the network connection, or try again later."
+    """F5, and F6 for an error of the sign-in that has an HTTP status: the subscription list."""
+    end = "Sign in again." if kind in AUTH_KINDS else "Check the network connection, or try again later."
+    return f"ARRI could not list the subscriptions: {REASONS[kind]}. {end}"
 
 
 def role_error(name: str, sub: str, kind: str) -> str:
-    """F5: explain_role."""
-    return f'ARRI could not read the subscription "{name}" ({sub}): {REASONS[kind]}. Try again later.'
+    """F5 and F6: explain_role."""
+    end = "Sign in again, or select a different subscription." if kind in AUTH_KINDS else "Try again later."
+    return f'ARRI could not read the subscription "{name}" ({sub}): {REASONS[kind]}. {end}'
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +213,7 @@ REASONS = {
     "auth_code": "HTTP 401 InvalidAuthenticationTokenTenant",
     "auth_no_code": "HTTP 401",
 }
-# F4: a ClientAuthenticationError that has an HTTP status.
+# F4, F6: a ClientAuthenticationError that has an HTTP status.
 AUTH_KINDS = ("auth_code", "auth_no_code")
 
 

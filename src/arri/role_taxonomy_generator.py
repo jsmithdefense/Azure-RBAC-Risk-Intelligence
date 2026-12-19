@@ -462,6 +462,58 @@ _CREDENTIAL_STYLE_NAMES = frozenset(
 ) - {"list", "assign"}
 
 
+# A "/read" operation can also return a key, a secret or a token. A read
+# action with one of these words does not prove that the role only reads
+# settings (CR-22 R5). The list is tool judgment. A word can match a harmless
+# operation, for example an SSH public key. Then the role only ranks higher.
+_SECRET_READ_WORDS = (
+    "key",
+    "secret",
+    "token",
+    "credential",
+    "password",
+    "connectionstring",
+    "publishxml",
+    "_master",
+)
+
+# Operations that Learn documents as a read of a key, a secret or a token.
+# The test of a wildcard action uses them, because a wildcard can hide the
+# word, for example "microsoft.web/sites/*/read".
+_SECRET_READ_OPERATIONS = (
+    "microsoft.documentdb/databaseaccounts/readonlykeys/read",
+    "microsoft.web/sites/functions/masterkey/read",
+    "microsoft.web/sites/functions/token/read",
+    "microsoft.web/sites/hostruntime/functions/keys/read",
+    "microsoft.web/sites/hostruntime/host/_master/read",
+    "microsoft.web/sites/publishxml/read",
+    "microsoft.web/sites/config/web/connectionstrings/read",
+    "microsoft.operationalinsights/workspaces/sharedkeys/read",
+    "microsoft.operationalinsights/workspaces/listkeys/read",
+    "microsoft.network/connections/sharedkey/read",
+    "microsoft.logic/workflows/accesskeys/read",
+    "microsoft.machinelearningservices/workspaces/listnotebookkeys/read",
+    "microsoft.devtestlab/labs/secrets/read",
+    "microsoft.insights/components/apikeys/read",
+)
+
+
+def _can_read_secret(action: str) -> bool:
+    """
+    Return True if a "/read" action can return a key, a secret or a token.
+
+    Exactly "*/read", the action of the built-in role Reader, gives False
+    (CR-22 R5). The README tells this limit.
+    """
+    if action == "*/read":
+        return False
+    if any(word in action for word in _SECRET_READ_WORDS):
+        return True
+    if any(part.endswith("sas") or "sasurl" in part for part in action.split("/")):
+        return True
+    return "*" in action and any(_matches(action, op) for op in _SECRET_READ_OPERATIONS)
+
+
 def _action_name(action: str) -> str | None:
     """
     Return the name of an "/action" operation, or None for other operations.
@@ -664,8 +716,12 @@ def explain_permissions(blocks: List[PermissionBlock]) -> Dict[str, Any]:
 
     # 7) Read only. No write remains. If every action ends in "/read", the
     #    verb decides. If not, the read-style list or the housekeeping list
-    #    decides.
+    #    decides. A read that can return a secret is tool judgment, so that
+    #    the role does not get the read only tier (CR-22 R5).
     if all(a.endswith("/read") for a in actions):
+        for a in actions:
+            if _can_read_secret(a):
+                return _judgment("read_only", a)
         return _rule("read_only", actions[0])
     return _judgment("read_only", actions[0])
 

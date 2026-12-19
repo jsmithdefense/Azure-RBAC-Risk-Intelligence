@@ -155,7 +155,8 @@ mcp = FastMCP(
         "return, each with its meaning and its access tier. Also the list of "
         "the tiers, and the Microsoft source of change_access and full_control. "
         "The classification read_only gets the tier read_only only when each "
-        "action of the role ends with /read; else its tier is other. "
+        "action of the role ends with /read and no action names a key, a secret "
+        "or a token; else its tier is other. "
         "Use this to interpret any 'classification' or 'access_tier' field."
     ),
     mime_type="application/json",

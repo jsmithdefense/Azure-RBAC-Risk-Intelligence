@@ -617,6 +617,7 @@
     clear($("sub-list"));
     subNames = {};
     show("sub-empty", false);
+    renderSkipped(0);
     maxStep = Math.min(maxStep, 1);
   }
 
@@ -638,10 +639,24 @@
     renderSteps();
   }
 
+  // Tell how many visible subscriptions are not in the list (CR-22 F3).
+  // Python gives the same texts.
+  function renderSkipped(count) {
+    var skipped = typeof count === "number" && isFinite(count) ? count : 0;
+    $("subs-skipped").textContent =
+      skipped === 1
+        ? "1 subscription is not listed, because its state is not Enabled. ARRI does not scan it."
+        : skipped > 1
+          ? skipped + " subscriptions are not listed, because their state is not Enabled. ARRI does not scan them."
+          : "";
+    show("subs-skipped", skipped > 0);
+  }
+
   function loadSubscriptions() {
     return call(api.list_subscriptions()).then(function (res) {
       var list = $("sub-list");
       clear(list);
+      renderSkipped(res.ok ? res.skipped : 0);
       if (!res.ok) {
         showError(res.error);
         refreshControls();

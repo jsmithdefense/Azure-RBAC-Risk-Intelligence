@@ -1,5 +1,5 @@
 import os
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from azure.mgmt.authorization import AuthorizationManagementClient
 
@@ -7,17 +7,43 @@ from .models import UNKNOWN_ROLE, RoleAssignmentRecord
 from .role_taxonomy_generator import _value
 from .scope_utils import classify_scope
 
-def enumerate_subscriptions(credential: Any) -> List[Dict[str, str]]:
+class SubscriptionList(List[Dict[str, str]]):
+    """
+    A list of subscriptions. skipped is the number of visible subscriptions
+    that are not in the list, because their state is not Enabled (CR-22 F3).
+    """
+
+    def __init__(self, items: Iterable[Dict[str, str]] = (), skipped: int = 0) -> None:
+        super().__init__(items)
+        self.skipped = skipped
+
+
+def skipped_count(subscriptions: Any) -> int:
+    """Give the skipped number of a subscription list. A plain list gives 0."""
+    return int(getattr(subscriptions, "skipped", 0) or 0)
+
+
+def skipped_line(count: int) -> str:
+    """Give the text about the skipped subscriptions, or "" with 0 (CR-22 F3)."""
+    if count < 1:
+        return ""
+    if count == 1:
+        return "1 subscription is not listed, because its state is not Enabled. ARRI does not scan it."
+    return f"{count} subscriptions are not listed, because their state is not Enabled. ARRI does not scan them."
+
+
+def enumerate_subscriptions(credential: Any) -> SubscriptionList:
     """
     Enumerate all subscriptions accessible to the credential.
     
     Returns:
-        List of dicts with 'id', 'name', 'state' keys
+        List of dicts with 'id', 'name', 'state' keys. Only the Enabled
+        subscriptions are in it. Its attribute skipped counts the others.
     """
     from azure.mgmt.subscription import SubscriptionClient
     
     sub_client = SubscriptionClient(credential)
-    subscriptions = []
+    subscriptions = SubscriptionList()
     
     for sub in sub_client.subscriptions.list():
         if sub.state == "Enabled":  # Only include active subscriptions
@@ -26,6 +52,8 @@ def enumerate_subscriptions(credential: Any) -> List[Dict[str, str]]:
                 'name': sub.display_name,
                 'state': sub.state
             })
+        else:
+            subscriptions.skipped += 1
     
     return subscriptions
 
@@ -48,6 +76,10 @@ def select_subscriptions_interactive(
     
     print(f"\n[0]    Analyze all subscriptions")
     print()
+    skipped = skipped_line(skipped_count(available_subs))
+    if skipped:
+        print(skipped)
+        print()
     
     choice = input("Select subscriptions to analyze (comma-separated numbers, or 0 for all): ").strip()
     

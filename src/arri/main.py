@@ -5,6 +5,7 @@ import contextlib
 import sys
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -12,7 +13,7 @@ import urllib.request
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, NoReturn, Optional
 
-from azure.core.exceptions import ClientAuthenticationError
+from azure.core.exceptions import AzureError, ClientAuthenticationError
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import signin
@@ -26,6 +27,8 @@ from .rbac_collector import (
     enumerate_subscriptions,
     read_role_definitions,
     select_subscriptions_interactive,
+    skipped_count,
+    skipped_line,
 )
 from .risk_model import (
     CONDITIONS_NOT_READ_TEXT,
@@ -470,6 +473,36 @@ def analyze_subscription(
     return records, runtime_taxonomy, runtime_actions, runtime_classifications, role_access, conditions_read
 
 
+class SubscriptionReadError(RuntimeError):
+    """
+    ARRI could not read one subscription, so the scan stopped (CR-22 F1).
+
+    The text names the subscription and gives only the HTTP status and the
+    error code of Azure. It never has the Azure message, because that message
+    can hold object IDs. The original exception is the __cause__.
+    """
+
+    def __init__(self, sub: dict[str, str], cause: AzureError) -> None:
+        super().__init__(
+            f"ARRI could not read the subscription \"{sub['name']}\" ({sub['id']}): {_azure_reason(cause)}. "
+            "The scan stopped and wrote no report. Select only subscriptions on which the account has "
+            "Reader, or try again later."
+        )
+
+
+def _azure_reason(exc: AzureError) -> str:
+    """Give "HTTP <status> <error code>", or the class name without a status (CR-22 F1)."""
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        return type(exc).__name__
+    code = getattr(getattr(exc, "error", None), "code", None)
+    # An error code is one word, for example AuthorizationFailed. Another
+    # value can be a message, so it does not show.
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]{0,99}", code):
+        return f"HTTP {status} {code}"
+    return f"HTTP {status}"
+
+
 @dataclass
 class ScanResult:
     """
@@ -496,6 +529,8 @@ class ScanResult:
     role_access: dict = field(default_factory=dict)
     # CONDITIONS_NOT_READ_TEXT, or None when all reads were good (CR-20 N5).
     condition_note: Optional[str] = None
+    # The number of visible subscriptions that are not Enabled (CR-22 F3).
+    subscriptions_skipped: int = 0
 
     def role_tier(self, role: str) -> tuple:
         """
@@ -565,6 +600,7 @@ def run_scan(
     tenant_id: Optional[str] = None,
     progress: Optional[Callable[[float, float, str], None]] = None,
     wrap: Optional[Callable[[], Any]] = None,
+    subscriptions_skipped: int = 0,
 ) -> ScanResult:
     """
     Do the scan: collect, keep each assignment once, classify, rank, and
@@ -582,6 +618,12 @@ def run_scan(
       one call per principal ("Checking principals (n of N)", CR-17 P4).
     - wrap() gives a context manager for each step that prints. The
       analysis API uses it to send the printed lines to stderr.
+    - subscriptions_skipped goes to the result. It changes no step.
+
+    When Azure refuses a read of one subscription, the scan stops with
+    SubscriptionReadError (CR-22 F1): a result without that subscription
+    would hide its principals. A ClientAuthenticationError goes to the
+    caller, because it is about the sign-in.
     """
     resolver = resolver or resolve_principal
     member_lookup = member_lookup or get_group_member_count
@@ -603,10 +645,15 @@ def run_scan(
     condition_note: Optional[str] = None
     for sub in selected_subs:
         report(f"Analyzing {sub['name']}")
-        with wrap():
-            records, taxonomy, acts, classes, access, conditions_read = analyze_subscription(
-                sub["id"], sub["name"], credential, cfg, client_factory=client_factory
-            )
+        try:
+            with wrap():
+                records, taxonomy, acts, classes, access, conditions_read = analyze_subscription(
+                    sub["id"], sub["name"], credential, cfg, client_factory=client_factory
+                )
+        except ClientAuthenticationError:
+            raise
+        except AzureError as exc:
+            raise SubscriptionReadError(sub, exc) from exc
         collected.extend(records)
         taxonomies.update(taxonomy)
         actions.update(acts)
@@ -678,6 +725,7 @@ def run_scan(
         tenant_id=tenant_id,
         role_access=role_access,
         condition_note=condition_note,
+        subscriptions_skipped=subscriptions_skipped,
     )
 
 
@@ -758,6 +806,11 @@ def _fail(message: str) -> NoReturn:
     """Print one error message on stderr. Stop with exit code 1."""
     print(f"\nError: {message}", file=sys.stderr)
     sys.exit(1)
+
+
+def _fail_sign_in(exc: ClientAuthenticationError) -> NoReturn:
+    """Stop because Azure refused the sign-in: at the subscription list or in the scan (CR-22 F2)."""
+    _fail(f"Azure did not accept the sign-in: {exc}")
 
 
 def _login_command(tenant: str | None) -> None:
@@ -944,7 +997,7 @@ def _run() -> None:
         try:
             available_subs = enumerate_subscriptions(credential)
         except ClientAuthenticationError as exc:
-            _fail(f"Azure did not accept the sign-in: {exc}")
+            _fail_sign_in(exc)
         client_factory = AuthorizationManagementClient
         resolver = resolve_principal
         member_lookup = get_group_member_count
@@ -961,6 +1014,9 @@ def _run() -> None:
 
     if not available_subs:
         print("No active subscriptions found.")
+        skipped = skipped_line(skipped_count(available_subs))
+        if skipped:
+            print(skipped)
         if not args.demo:
             # A sign-in with no --tenant can go to a tenant that has no
             # subscriptions. The message must tell the user what to do.
@@ -997,16 +1053,20 @@ def _run() -> None:
         if tty and message.startswith("Checking principals"):
             print(f"\r{message}", end="", flush=True)
 
-    scan = run_scan(
-        selected_subs,
-        credential,
-        cfg,
-        client_factory=client_factory,
-        resolver=resolver,
-        member_lookup=member_lookup,
-        tenant_id=tenant_id,
-        progress=on_progress,
-    )
+    try:
+        scan = run_scan(
+            selected_subs,
+            credential,
+            cfg,
+            client_factory=client_factory,
+            resolver=resolver,
+            member_lookup=member_lookup,
+            tenant_id=tenant_id,
+            progress=on_progress,
+            subscriptions_skipped=skipped_count(available_subs),
+        )
+    except ClientAuthenticationError as exc:
+        _fail_sign_in(exc)
     if scan.principals:
         if tty:
             print()

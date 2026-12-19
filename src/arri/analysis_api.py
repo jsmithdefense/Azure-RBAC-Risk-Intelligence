@@ -44,7 +44,13 @@ from .main import (
     resolve_principal,
     run_scan,
 )
-from .rbac_collector import enumerate_subscriptions, read_role_definitions
+from .rbac_collector import (
+    SubscriptionList,
+    enumerate_subscriptions,
+    read_role_definitions,
+    skipped_count,
+    skipped_line,
+)
 from .report_writer import report_assignment, write_report
 from .role_conditions import RoleConditions
 from .risk_model import (
@@ -61,6 +67,8 @@ from .role_taxonomy_generator import permission_lists, resolve_role_classificati
 
 # The error when no subscription is visible. The CLI and the MCP server show
 # this text. The GUI compares with it and shows its own text (CR-14 K6a).
+# When all visible subscriptions are in another state than Enabled, the line
+# of skipped_line comes after it (CR-22 F3).
 NO_SUBSCRIPTIONS_TEXT = (
     "No enabled Azure subscriptions are visible to this sign-in. "
     "Confirm that the account has Reader at subscription scope. To use a "
@@ -180,14 +188,15 @@ def _resolve_target_subscriptions(
     with _silenced():
         available = list_subscriptions(credential)
 
+    skipped = skipped_count(available)
     if not available:
-        raise RuntimeError(NO_SUBSCRIPTIONS_TEXT)
+        raise RuntimeError(f"{NO_SUBSCRIPTIONS_TEXT} {skipped_line(skipped)}".strip())
 
     if not subscription_ids:
         return available
 
     wanted = {s.strip().lower() for s in subscription_ids if s and s.strip()}
-    selected = [sub for sub in available if sub["id"].lower() in wanted]
+    selected = SubscriptionList((sub for sub in available if sub["id"].lower() in wanted), skipped)
 
     if not selected:
         visible = ", ".join(sub["id"] for sub in available)
@@ -305,12 +314,15 @@ def run_analysis(
         tenant_id=tenant_id if isinstance(tenant_id, str) else None,
         progress=progress,
         wrap=_silenced,
+        subscriptions_skipped=skipped_count(selected_subs),
     )
     top_principals = scan.principals[:top_n]
 
     result = {
         "summary": {
             "subscriptions_analyzed": len(selected_subs),
+            # The visible subscriptions that are not Enabled (CR-22 F3).
+            "subscriptions_skipped": scan.subscriptions_skipped,
             "total_assignments": len(scan.records),
             "unique_roles_assigned": len(scan.taxonomies),
             "principals_found": len(scan.principals),

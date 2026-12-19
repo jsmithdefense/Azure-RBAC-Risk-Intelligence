@@ -59,12 +59,14 @@ from .. import (
     keystore,
     llm_client,
     pdf_report,
+    rbac_collector,
     report_writer,
     risk_model,
     scope_utils,
     signin,
 )
 from .. import demo as _demo
+from ..main import SubscriptionReadError
 
 # The keys that the page gets. They are the same as the success shapes of
 # tests/gui/fake_api.js (lead ruling G3).
@@ -386,7 +388,10 @@ class _GuiCore:
             return _error(self._clean(_without_text(_text(exc), typed)))
 
     def list_subscriptions(self) -> dict[str, Any]:
-        """Give the id, name and state of each visible subscription."""
+        """
+        Give the id, name and state of each Enabled subscription, and the
+        number of the visible subscriptions with another state (skipped).
+        """
         try:
             with self._lock:
                 if self._job["state"] in _BUSY_STATES:
@@ -410,13 +415,14 @@ class _GuiCore:
                 )
             with self._lock:
                 self._sub_ids = [s["id"] for s in subs]
-            return {"ok": True, "subscriptions": subs}
+            return {"ok": True, "subscriptions": subs, "skipped": rbac_collector.skipped_count(found)}
         except signin.SignInError as exc:
             return _error(self._clean(f"{_text(exc)} In this window, click Sign in."))
         except Exception as exc:  # noqa: BLE001
-            if isinstance(exc, RuntimeError) and str(exc) == analysis_api.NO_SUBSCRIPTIONS_TEXT:
+            if isinstance(exc, RuntimeError) and str(exc).startswith(analysis_api.NO_SUBSCRIPTIONS_TEXT):
                 # The shared text names CLI commands. Name GUI actions (K6a).
-                return _error(_GUI_NO_SUBS_TEXT)
+                # Keep the line about the skipped subscriptions (CR-22 F3).
+                return _error(_GUI_NO_SUBS_TEXT + str(exc)[len(analysis_api.NO_SUBSCRIPTIONS_TEXT):])
             return _error(self._clean(f"ARRI cannot list the subscriptions: {_text(exc)}"))
 
     def start_scan(self, ids: Any) -> dict[str, Any]:
@@ -1049,6 +1055,9 @@ class _GuiCore:
             return f"The AI summary did not complete: {_text(exc)}"
         if isinstance(exc, signin.SignInError):
             return f"{_text(exc)} In this window, click Sign in."
+        if isinstance(exc, SubscriptionReadError):
+            # The text is for the user (CR-22 F1).
+            return _text(exc)
         return f"The scan did not complete: {_text(exc)}"
 
     def _sign_in_job(self, tenant: Optional[str]) -> None:
@@ -1456,7 +1465,10 @@ class GuiApi:
         raise NotImplementedError
 
     def list_subscriptions(self) -> dict[str, Any]:
-        """Give the id, name and state of each visible subscription."""
+        """
+        Give the id, name and state of each Enabled subscription, and the
+        number of the visible subscriptions with another state (skipped).
+        """
         raise NotImplementedError
 
     def start_scan(self, ids: Any) -> dict[str, Any]:

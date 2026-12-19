@@ -149,6 +149,8 @@ def write_report(scan: Any, top_principals: list[Any], shown: Optional[int] = No
         "subscriptions_analyzed": [
             {"name": sub["name"], "id": sub["id"]} for sub in selected_subs
         ],
+        # The visible subscriptions that are not Enabled (CR-22 F3).
+        "subscriptions_skipped": getattr(scan, "subscriptions_skipped", 0),
         "total_assignments": len(scan.records),
         "unique_roles": len(scan.taxonomies),
         "principals_found": len(scan.principals),

@@ -32,6 +32,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
+from azure.core.exceptions import AzureError, ClientAuthenticationError
 from azure.mgmt.authorization import AuthorizationManagementClient
 
 from . import demo as _demo
@@ -40,7 +41,10 @@ from . import signin
 from .config_loader import load_risk_config, print_weights_notice
 from .main import (
     ScanResult,
+    SubscriptionListError,
+    SubscriptionReadError,
     get_group_member_count,
+    is_sign_in_failure,
     resolve_principal,
     run_scan,
 )
@@ -185,8 +189,13 @@ def _resolve_target_subscriptions(
     ids, the function analyzes each enabled subscription that you can see.
     """
     list_subscriptions = _demo.enumerate_subscriptions if demo_mode() else enumerate_subscriptions
-    with _silenced():
-        available = list_subscriptions(credential)
+    try:
+        with _silenced():
+            available = list_subscriptions(credential)
+    except ClientAuthenticationError:
+        raise
+    except AzureError as exc:
+        raise SubscriptionListError(exc) from exc
 
     skipped = skipped_count(available)
     if not available:
@@ -434,13 +443,18 @@ def explain_role(
     factory = _client_factory()
     authz = factory(credential, target_sub["id"])
     wanted = role_name.lower()
-    definitions, conditions_read = read_role_definitions(
-        factory,
-        credential,
-        target_sub["id"],
-        authz,
-        lambda found: {wanted} - {(getattr(d, "role_name", None) or "").strip().lower() for d in found},
-    )
+    try:
+        definitions, conditions_read = read_role_definitions(
+            factory,
+            credential,
+            target_sub["id"],
+            authz,
+            lambda found: {wanted} - {(getattr(d, "role_name", None) or "").strip().lower() for d in found},
+        )
+    except AzureError as exc:
+        if is_sign_in_failure(exc):
+            raise
+        raise SubscriptionReadError(target_sub, exc, in_scan=False) from exc
 
     match = None
     available: list[str] = []

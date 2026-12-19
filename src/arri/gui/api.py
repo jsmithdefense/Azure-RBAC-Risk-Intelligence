@@ -66,7 +66,7 @@ from .. import (
     signin,
 )
 from .. import demo as _demo
-from ..main import SubscriptionReadError
+from ..main import AzureReadError
 
 # The keys that the page gets. They are the same as the success shapes of
 # tests/gui/fake_api.js (lead ruling G3).
@@ -423,6 +423,8 @@ class _GuiCore:
                 # The shared text names CLI commands. Name GUI actions (K6a).
                 # Keep the line about the skipped subscriptions (CR-22 F3).
                 return _error(_GUI_NO_SUBS_TEXT + str(exc)[len(analysis_api.NO_SUBSCRIPTIONS_TEXT):])
+            if isinstance(exc, AzureReadError):
+                return _error(self._clean(_text(exc)))
             return _error(self._clean(f"ARRI cannot list the subscriptions: {_text(exc)}"))
 
     def start_scan(self, ids: Any) -> dict[str, Any]:
@@ -1057,8 +1059,8 @@ class _GuiCore:
             return f"The AI summary did not complete: {_text(exc)}"
         if isinstance(exc, signin.SignInError):
             return f"{_text(exc)} In this window, click Sign in."
-        if isinstance(exc, SubscriptionReadError):
-            # The text is for the user (CR-22 F1).
+        if isinstance(exc, AzureReadError):
+            # The text is for the user (CR-22 F1, F5).
             return _text(exc)
         return f"The scan did not complete: {_text(exc)}"
 

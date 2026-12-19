@@ -46,7 +46,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Callable, Optional
 
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import PromptError, ToolError
@@ -59,7 +59,7 @@ from .analysis_api import demo_mode as _demo_mode
 from .analysis_api import run_analysis as _run_analysis
 from .config_loader import LLM_CONFIG_ENV, load_llm_defaults
 from .llm_client import LLMConfig, LLMError, operator_base_url, resolve_config
-from .main import SubscriptionReadError
+from .main import AzureReadError
 from .pdf_report import generate_pdf_report
 from .report_writer import OldReportError, check_report_format
 from .risk_model import (
@@ -224,16 +224,16 @@ def _progress_reporter(ctx: Context):
     return report
 
 
-def _analyze(*args: Any, **kwargs: Any) -> dict[str, Any]:
+def _with_clear_errors(function: Callable[..., dict[str, Any]], *args: Any, **kwargs: Any) -> dict[str, Any]:
     """
-    Do run_analysis. Change a SubscriptionReadError to a ToolError (CR-22 F2).
+    Call the function. Change an AzureReadError to a ToolError (CR-22 F2, F5).
 
     For another exception, the MCP library writes the traceback to the log.
     That traceback has the Azure message, which can hold object IDs.
     """
     try:
-        return _run_analysis(*args, **kwargs)
-    except SubscriptionReadError as exc:
+        return function(*args, **kwargs)
+    except AzureReadError as exc:
         raise ToolError(str(exc)) from exc
 
 
@@ -292,7 +292,8 @@ async def azure_rbac_analyze(
     await ctx.info("Starting Azure RBAC analysis")
 
     result = await asyncio.to_thread(
-        _analyze,
+        _with_clear_errors,
+        _run_analysis,
         _default_subscription_ids(subscription_id),
         top_n=top_n,
         resolve_names=resolve_names,
@@ -348,7 +349,8 @@ async def azure_rbac_most_access(
     # This is the analysis of azure_rbac_analyze, with no report file. Thus
     # the two tools always agree on the ranks.
     result = await asyncio.to_thread(
-        _analyze,
+        _with_clear_errors,
+        _run_analysis,
         _default_subscription_ids(subscription_id),
         top_n=limit,
         resolve_names=True,
@@ -396,6 +398,7 @@ async def azure_rbac_explain_role(
 
     subs = _default_subscription_ids(subscription_id)
     return await asyncio.to_thread(
+        _with_clear_errors,
         _explain_role,
         role_name,
         subs[0] if subs else None,

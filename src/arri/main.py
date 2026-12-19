@@ -473,21 +473,55 @@ def analyze_subscription(
     return records, runtime_taxonomy, runtime_actions, runtime_classifications, role_access, conditions_read
 
 
-class SubscriptionReadError(RuntimeError):
+class AzureReadError(RuntimeError):
     """
-    ARRI could not read one subscription, so the scan stopped (CR-22 F1).
+    A read of Azure failed. The text is for the user (CR-22 F1, F5).
 
-    The text names the subscription and gives only the HTTP status and the
-    error code of Azure. It never has the Azure message, because that message
-    can hold object IDs. The original exception is the __cause__.
+    The text gives only the HTTP status and the error code of Azure. It never
+    has the Azure message, because that message can hold object IDs. The
+    original exception is the __cause__.
     """
 
-    def __init__(self, sub: dict[str, str], cause: AzureError) -> None:
+
+class SubscriptionListError(AzureReadError):
+    """ARRI could not list the subscriptions (CR-22 F5)."""
+
+    def __init__(self, cause: AzureError) -> None:
         super().__init__(
-            f"ARRI could not read the subscription \"{sub['name']}\" ({sub['id']}): {_azure_reason(cause)}. "
-            "The scan stopped and wrote no report. Select only subscriptions on which the account has "
-            "Reader, or try again later."
+            f"ARRI could not list the subscriptions: {_azure_reason(cause)}. "
+            "Check the network connection, or try again later."
         )
+
+
+class SubscriptionReadError(AzureReadError):
+    """
+    ARRI could not read one subscription (CR-22 F1, F4).
+
+    in_scan is False for the read of one role, outside a scan (F5).
+    """
+
+    def __init__(self, sub: dict[str, str], cause: AzureError, in_scan: bool = True) -> None:
+        if not in_scan:
+            advice = "Try again later."
+        elif isinstance(cause, ClientAuthenticationError):
+            advice = "The scan stopped and wrote no report. Sign in again, or select other subscriptions."
+        else:
+            advice = (
+                "The scan stopped and wrote no report. Select only subscriptions on which the account has "
+                "Reader, or try again later."
+            )
+        super().__init__(
+            f"ARRI could not read the subscription \"{sub['name']}\" ({sub['id']}): {_azure_reason(cause)}. {advice}"
+        )
+
+
+def is_sign_in_failure(exc: AzureError) -> bool:
+    """
+    Return True if the sign-in itself failed, before an answer of Azure
+    (CR-22 F4). With an HTTP status, Azure refused one read: for example a
+    subscription of a different tenant gives 401.
+    """
+    return isinstance(exc, ClientAuthenticationError) and not isinstance(getattr(exc, "status_code", None), int)
 
 
 def _azure_reason(exc: AzureError) -> str:
@@ -622,8 +656,8 @@ def run_scan(
 
     When Azure refuses a read of one subscription, the scan stops with
     SubscriptionReadError (CR-22 F1): a result without that subscription
-    would hide its principals. A ClientAuthenticationError goes to the
-    caller, because it is about the sign-in.
+    would hide its principals. A failure of the sign-in itself goes to the
+    caller (F4).
     """
     resolver = resolver or resolve_principal
     member_lookup = member_lookup or get_group_member_count
@@ -650,9 +684,9 @@ def run_scan(
                 records, taxonomy, acts, classes, access, conditions_read = analyze_subscription(
                     sub["id"], sub["name"], credential, cfg, client_factory=client_factory
                 )
-        except ClientAuthenticationError:
-            raise
         except AzureError as exc:
+            if is_sign_in_failure(exc):
+                raise
             raise SubscriptionReadError(sub, exc) from exc
         collected.extend(records)
         taxonomies.update(taxonomy)
@@ -998,6 +1032,8 @@ def _run() -> None:
             available_subs = enumerate_subscriptions(credential)
         except ClientAuthenticationError as exc:
             _fail_sign_in(exc)
+        except AzureError as exc:
+            raise SubscriptionListError(exc) from exc
         client_factory = AuthorizationManagementClient
         resolver = resolve_principal
         member_lookup = get_group_member_count

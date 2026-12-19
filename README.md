@@ -37,7 +37,7 @@ The demo reads a demo tenant that is in the package. It needs no Azure account a
 A run has these steps:
 
 1. Select the subscriptions from a numbered list (`0` is all).
-2. ARRI scans them, prints the results and saves a JSON report. If it cannot read one subscription, the scan stops, names the subscription and writes no report. Thus a report never hides a subscription that failed.
+2. ARRI scans them, prints the results and saves a JSON report. If it cannot read one subscription, the scan stops, names the subscription and the HTTP error, and writes no report. Thus a report never hides a subscription that failed. If Azure refuses the sign-in for that subscription (HTTP 401), sign in again or select other subscriptions. If ARRI cannot list the subscriptions, it tells the error and stops.
 3. If you set an AI model, ARRI asks about the AI step.
 4. ARRI asks `Export report as PDF? [y/N]`.
 

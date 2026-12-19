@@ -103,6 +103,17 @@ def _pattern_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(".*".join(parts))
 
 
+# Microsoft writes the action "assign a user-assigned identity" in two ways.
+# The key is the spelling of the built-in role Managed Identity Operator, and
+# the value is the operation on Learn. A notAction that removes the operation
+# also removes the other spelling (CR-22 C6).
+_SAME_OPERATION = {
+    "microsoft.managedidentity/userassignedidentities/*/assign/action": (
+        "microsoft.managedidentity/userassignedidentities/assign/action"
+    ),
+}
+
+
 def _matches(pattern: str, operation: str) -> bool:
     """Return True if the action pattern includes the operation."""
     return _pattern_regex(pattern).fullmatch(operation) is not None
@@ -116,7 +127,8 @@ def _block_grants(block: PermissionBlock, operation: str) -> str | None:
     of its notActions match it. notActions remove operations from the actions
     of the same block. Return None if the block cannot do the operation.
     """
-    if any(_matches(n, operation) for n in block.not_actions):
+    spellings = (operation, _SAME_OPERATION.get(operation, operation))
+    if any(_matches(n, spelling) for n in block.not_actions for spelling in spellings):
         return None
 
     for action in block.actions:

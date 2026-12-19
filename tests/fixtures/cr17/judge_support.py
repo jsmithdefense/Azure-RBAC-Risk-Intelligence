@@ -91,9 +91,10 @@ UNKNOWN_ROLE_GUID = pid("ee")
 
 L1_URL = "https://learn.microsoft.com/azure/role-based-access-control/role-definitions#privileged-administrator-role-definition"
 L5_URL = "https://learn.microsoft.com/azure/role-based-access-control/role-assignments#role-assignments-with-identity-not-found"
-L6_URL = "https://learn.microsoft.com/azure/governance/policy/samples/pci-dss-3-2-1#requirement-7"
 L7_URL = "https://learn.microsoft.com/azure/role-based-access-control/best-practices#assign-roles-to-groups-not-users"
 DEFENDER_URL = "https://learn.microsoft.com/azure/defender-for-cloud/recommendations-reference-identity-access"
+# CR-22 O3: the source of the owner flags is the Defender for Cloud page.
+L6_URL = DEFENDER_URL
 EXPOSURE_URL = "https://learn.microsoft.com/security-exposure-management/predefined-classification-rules-and-levels"
 
 POLICY_TOO_MANY = "A maximum of 3 owners should be designated for your subscription"
@@ -110,7 +111,7 @@ NO_ORPHANS_TEXT = "No assignments of deleted principals found."
 NOT_FOUND_NAME = "Identity not found"
 COULD_NOT_CHECK = "Could not check"
 NOT_CLASSIFIED_TEXT = "Not classified: review the actions"
-NO_OWNER_TEXT = "No Owner assignment visible to this sign-in."
+NO_OWNER_TEXT = "No Owner that still exists is visible to this sign-in."
 OLD_REPORT_TEXT = "This report was made by an older ARRI version. Run a new scan."
 WEIGHTS_LINE = "ARRI_RISK_WEIGHTS is no longer used: ARRI ranks by access, not by a score."
 S3_README = (
@@ -127,8 +128,8 @@ SCOPE_LABELS = {
     "resource": "resource",
 }
 BREADTH_ORDER = ("root", "management_group", "subscription", "resource_group", "resource")
-# CR-20 N6 adds limited_change_access.
-TIER_ORDER = ("change_access", "full_control", "limited_change_access", "other")
+# CR-20 N6 adds limited_change_access. CR-22 R1 adds read_only.
+TIER_ORDER = ("change_access", "full_control", "limited_change_access", "other", "read_only")
 
 
 def unresolved_line_re(count: int) -> re.Pattern:
@@ -142,8 +143,8 @@ def unresolved_line_re(count: int) -> re.Pattern:
 
 
 def remove_command(assignment_id: str) -> str:
-    """The O2 removal command."""
-    return f"az role assignment delete --ids {assignment_id}"
+    """The O2 removal command. CR-22 T4 puts the ID in double quotes."""
+    return f'az role assignment delete --ids "{assignment_id}"'
 
 
 def assert_ranking_basis(text: str, label: str) -> None:
@@ -167,6 +168,8 @@ def assert_ranking_basis(text: str, label: str) -> None:
         # CR-20 N16: ARRI ranks by a condition only when it is a list of roles.
         "which conditions count": r"by a condition only when the condition is a list of the roles",
         "the limited tier": r"only within a condition",
+        # CR-22 R4: the last tier.
+        "the read only tier": r"principals that can only read",
     }
     missing = [name for name, pattern in facts.items() if not re.search(pattern, low)]
     assert not missing, f"{label}: the ranking-basis line has not these A9 facts {missing}: {text!r}"
@@ -706,6 +709,7 @@ def run_cli_fake(
     credential: Any = None,
     model: Optional["FakeModelCalls"] = None,
     prompts: Optional[list] = None,
+    argv: tuple = (),
 ) -> CliRun:
     """
     Run `arri` (not demo mode) in this process on the fakes. The answers are
@@ -716,6 +720,8 @@ def run_cli_fake(
     With model, a loopback model endpoint is set, the AI step selects all
     principals (0) and says yes, and the fake model gives each reply. No
     request goes to an endpoint.
+
+    argv: more arguments of the command, for example ("--quiet",) (CR-22 S3).
     """
     from arri import engine
     from arri import main as main_mod
@@ -724,7 +730,7 @@ def run_cli_fake(
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     monkeypatch.chdir(work)
-    monkeypatch.setattr(sys, "argv", ["arri"])
+    monkeypatch.setattr(sys, "argv", ["arri", *argv])
     cred = credential if credential is not None else FakeCredential()
     monkeypatch.setattr(
         main_mod.signin,

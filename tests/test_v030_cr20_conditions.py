@@ -455,6 +455,7 @@ def test_n6_tier_constants() -> None:
         "full_control": "full control",
         cs.LIMITED: cs.LIMITED_LABEL,
         "other": "other",
+        "read_only": "read only",  # CR-22 R1
     }, rm.TIER_LABELS
     assert rm.TIER_BUCKETS == {"change_access": "privilege_escalation", "full_control": "resource_control_broad"}, rm.TIER_BUCKETS
     assert {rm.access_tier(b) for b in rm.CAPABILITY_BUCKETS} == {"change_access", "full_control", "other"}
@@ -713,7 +714,7 @@ def test_n10_conditions_on_other_roles(monkeypatch, tmp_path) -> None:
         (cs.UAA, "change_access", "privilege_escalation"),
         (cs.CONTRIBUTOR, "full_control", "resource_control_broad"),
         (cs.BLOB_WRITER, "other", "data_write"),
-        (cs.READER, "other", "read_only"),
+        (cs.READER, "read_only", "read_only"),  # CR-22 R2
         ("UNKNOWN", "other", "custom_or_unknown"),
         (pid("c0"), "change_access", "privilege_escalation"),
     ]
@@ -777,7 +778,7 @@ def test_n11_rank_breadth_and_spread(ranked) -> None:
         pid("33"): (cs.LIMITED, "subscription", 2, 5),
         pid("34"): (cs.LIMITED, "subscription", 1, 6),
         pid("35"): (cs.LIMITED, "resource_group", 1, 7),
-        pid("38"): ("other", "root", 1, 8),
+        pid("38"): ("read_only", "root", 1, 8),  # CR-22 R2
     }
     for source, items, key in (("result", ranked.result, "principal_id"), ("report", ranked.report, "id")):
         got = {p[key]: (p["access_tier"], p["breadth"], p["spread"], p["rank"]) for p in items["principals"]}
@@ -790,7 +791,7 @@ def test_n11_assignment_order(ranked) -> None:
         (cs.RBAC_ADMIN, "change_access"),
         (cs.CONTRIBUTOR, "full_control"),
         (cs.KV_ADMIN, cs.LIMITED),
-        (cs.READER, "other"),
+        (cs.READER, "read_only"),  # CR-22 R2
     ], got
 
 

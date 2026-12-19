@@ -686,6 +686,19 @@ def place_demo_report(reports_dir: Path) -> Path:
     return target
 
 
+def shown(report: dict) -> list[dict]:
+    """
+    Give the principals that the CLI shows and that "all" selects.
+
+    CR-22 S2, S3, S7: the report of the CLI has the detail of up to 50
+    principals. metadata.principals_shown gives the number of the first ones.
+    The demo has more than 10 principals, so the number is 10.
+    """
+    assert report["metadata"].get("principals_shown") == 10, f"CR-22 S2: principals_shown: {report['metadata']}"
+    assert len(report["principals"]) > 10, "the CLI report has no principal after the first 10"
+    return report["principals"][:10]
+
+
 def pdf_text(data: bytes) -> str:
     """
     Give the text of the content streams of a ReportLab PDF.

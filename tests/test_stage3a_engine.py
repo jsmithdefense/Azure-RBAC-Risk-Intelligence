@@ -301,7 +301,8 @@ def test_enrichment_plan_all_principals_local(iso) -> None:
     assert plan["data_leaves_machine"] is False
 
     expected = []
-    for p in report["principals"]:
+    # CR-22 S7: None selects the principals that the CLI shows.
+    for p in js.shown(report):
         payload = js.expected_payload(p, names)
         expected.append({"id": p["id"], "name": p["name"], "input_tokens": _input_tokens(payload), "output_tokens": OUTPUT_TOKENS_PER_INSIGHT})
     assert plan["principals"] == expected, f"plan principals: {plan['principals']}"
@@ -519,13 +520,13 @@ def test_enrich_report_selected_principals(iso) -> None:
 def test_enrich_report_error_does_not_stop_others(iso) -> None:
     engine = _engine()
     path, report = _report(iso)
-    all_ids = [p["id"] for p in report["principals"]]
+    all_ids = [p["id"] for p in js.shown(report)]  # CR-22 S7
     with js.FakeModel(fail_ids={js.DEMO_STACKER_ID}) as fake:
         iso.fake = fake
         result = engine.enrich_report(Path(path), None, _fake_cfg(fake))
         called = [r["payload"]["principal_id"] for r in fake.requests]
 
-    assert sorted(called) == sorted(all_ids), "None did not select every principal in the report"
+    assert sorted(called) == sorted(all_ids), "None did not select each principal that the CLI shows"
     assert set(result["errors"]) == {js.DEMO_STACKER_ID}, result["errors"]
     message = result["errors"][js.DEMO_STACKER_ID]
     assert isinstance(message, str) and message.strip(), f"error message: {message!r}"

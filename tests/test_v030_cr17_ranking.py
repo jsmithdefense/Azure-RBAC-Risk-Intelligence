@@ -109,16 +109,17 @@ EXPECTED = {
     GROUP_BIG: ("full_control", "subscription", 1, 10),
     TIE_A: ("full_control", "resource_group", 1, 12),
     TIE_B: ("full_control", "resource_group", 1, 12),
-    READER_ROOT: ("other", "root", 1, 14),
-    READER_MG: ("other", "management_group", 1, 15),
-    READER_SUB: ("other", "subscription", 1, 16),
-    UNKNOWN: ("other", "subscription", 1, 16),
-    READER_MANY: ("other", "resource_group", 10, 18),
-    READER_RG: ("other", "resource_group", 1, 19),
-    GROUP_UNKNOWN: ("other", "resource_group", 1, 19),
-    READER_RES: ("other", "resource", 1, 21),
-    SAME_1: ("other", "resource", 1, 21),
-    SAME_2: ("other", "resource", 1, 21),
+    UNKNOWN: ("other", "subscription", 1, 14),
+    SAME_1: ("other", "resource", 1, 15),
+    SAME_2: ("other", "resource", 1, 15),
+    # CR-22 R1: the last tier. Also Reader at root is below each other tier.
+    READER_ROOT: ("read_only", "root", 1, 17),
+    READER_MG: ("read_only", "management_group", 1, 18),
+    READER_SUB: ("read_only", "subscription", 1, 19),
+    READER_MANY: ("read_only", "resource_group", 10, 20),
+    READER_RG: ("read_only", "resource_group", 1, 21),
+    GROUP_UNKNOWN: ("read_only", "resource_group", 1, 21),
+    READER_RES: ("read_only", "resource", 1, 23),
 }
 
 EXPECTED_SUMMARY = {
@@ -229,6 +230,8 @@ def test_a1_each_assignment_has_the_tier_of_its_bucket(run) -> None:
             for a in p["assignments"]:
                 assert "access_tier" in a, f"A1: a {source} assignment has no access_tier: {a}"
                 want = tier_of.get(a["classification"], "other")
+                if (a["classification"], a["basis"]) == ("read_only", "microsoft_rule"):
+                    want = "read_only"  # CR-22 R2
                 assert a["access_tier"] == want, f"A1: {source} {a[role_key]} ({a['classification']}) has tier {a['access_tier']}, not {want}"
                 seen.add((a[role_key], a["access_tier"]))
     for role, tier in (
@@ -236,7 +239,7 @@ def test_a1_each_assignment_has_the_tier_of_its_bucket(run) -> None:
         ("User Access Administrator", "change_access"),
         ("Role Based Access Control Administrator", "change_access"),
         ("Contributor", "full_control"),
-        ("Reader", "other"),
+        ("Reader", "read_only"),  # CR-22 R2
         ("Key Vault Secrets User", "other"),
     ):
         assert (role, tier) in seen, f"A1: no {role} assignment with tier {tier}: {sorted(seen)}"
@@ -354,9 +357,9 @@ MIX_ORDER = [
     ("Owner", js.sub_scope(S2, "rg-b")),
     ("Contributor", js.sub_scope(S1)),
     ("Contributor", js.sub_scope(S2)),
-    ("Reader", js.sub_scope(S1)),
     ("Storage Blob Data Contributor", js.sub_scope(S3, "rg-c")),
     ("Key Vault Secrets User", js.sub_scope(S1, "rg-k", KV)),
+    ("Reader", js.sub_scope(S1)),  # CR-22 R1, R3: the read only tier is last.
 ]
 
 

@@ -102,10 +102,11 @@ K6_FIRST_LINE = (
     "Describe what each Azure principal below can do. Use these instructions. Do the task one time "
     "for each principal, and give one JSON object for each principal. Do not change Azure."
 )
-K6_DESCRIPTION = (
+# CR-22 S8 changed the last sentence of the description. The start stays.
+K6_DESCRIPTION_START = (
     "Give the ARRI insight instructions and the data of a saved report to your own model, so that it "
     "describes what each principal can do. It makes no model call and writes no file. Omit "
-    "principal_id to include every principal in the report."
+    "principal_id to include "
 )
 K8_SENTENCE = (
     '"Identity not found" also shows for a new principal while Microsoft Entra ID replicates it. '
@@ -506,7 +507,13 @@ def test_k6_prompt_list(report_run) -> None:
     assert "remediation_plan" not in prompts, "K6: the prompt remediation_plan is still there"
     assert "access_insight" in prompts, f"K6: no prompt access_insight: {sorted(prompts)}"
     p = prompts["access_insight"]
-    assert " ".join((p.description or "").split()) == K6_DESCRIPTION, f"K6: the description is {p.description!r}"
+    text = " ".join((p.description or "").split())
+    assert text.startswith(K6_DESCRIPTION_START), f"K6: the description is {text!r}"
+    # CR-22 S8: the default is the principals that the report shows first.
+    end = text[len(K6_DESCRIPTION_START):]
+    for fact in (r"shows? first", r"principals_shown", r"azure_rbac_analyze\b.*\ball\b"):
+        assert re.search(fact, end, re.I), f"K6/S8: the description does not say {fact!r}: {end!r}"
+    assert "every principal" not in end, f"K6/S8: the old text stays: {end!r}"
     args = {a.name: a for a in p.arguments or []}
     assert set(args) == {"report_id", "principal_id"}, sorted(args)
     assert args["report_id"].required is True

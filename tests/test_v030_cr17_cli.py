@@ -63,7 +63,9 @@ def _block(lines: list[str], i: int) -> str:
 def test_c1_principal_lines(cli) -> None:
     report = cli.report()
     lines = cli.out.splitlines()
-    for p in report["principals"]:
+    # CR-22 S3: the terminal prints the first 10 principals.
+    assert report["metadata"]["principals_shown"] == 10, report["metadata"]
+    for p in report["principals"][:10]:
         found = [i for i, line in enumerate(lines) if p["access_summary"] in line and (p["name"] in line or p["id"] in line)]
         assert found, f"C1: no CLI line has {p['name']!r} and {p['access_summary']!r}"
         ok = False

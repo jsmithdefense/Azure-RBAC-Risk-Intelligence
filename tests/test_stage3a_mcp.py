@@ -96,6 +96,7 @@ _ANALYZE_TODAY_KEYS = {
 _SUMMARY_KEYS = {
     "subscriptions_analyzed", "total_assignments", "unique_roles_assigned", "principals_found", "ai_enrichment",
     "condition_note",  # CR-20 N5
+    "subscriptions_skipped",  # CR-22 F3
 }
 # v0.3.0 (CR-17 R3): the access facts replace the score and the severity.
 _HIGH_PRINCIPAL_KEYS = {
@@ -312,6 +313,8 @@ def test_u_unchanged_tools_results(iso) -> None:
     high = call_ok(_HIGH, {"limit": 5})
     # CR-20 N5: the notice can be there. The demo has no failed read.
     assert high.pop("condition_note", None) is None
+    # CR-22 S11: the two counts. The demo has 16 principals.
+    assert (high.pop("principals_found", None), high.pop("subscriptions_skipped", None)) == (16, 0), "S11"
     assert set(high) == {"principals"}, sorted(high)
     for p in high["principals"]:
         assert set(p) == _HIGH_PRINCIPAL_KEYS, sorted(p)
@@ -374,8 +377,10 @@ def test_m1_demo_report_matches_cli(iso) -> None:
     saved = json.loads(_resolve(data["report_path"]).read_text(encoding="utf-8"))
     cli_report = json.loads(js.demo_report_file()[1])
     mcp_ranks = {p["id"]: p["rank"] for p in saved["principals"]}
-    cli_ranks = {p["id"]: p["rank"] for p in cli_report["principals"]}
+    # CR-22 S3: the CLI report has the detail of more principals than top_n.
+    cli_ranks = {p["id"]: p["rank"] for p in js.shown(cli_report)}
     assert mcp_ranks == cli_ranks
+    assert saved["all_principals"] == cli_report["all_principals"], "CR-22 S2: the two full lists differ"
 
 
 def test_m1_two_calls_give_two_reports(iso) -> None:
@@ -438,7 +443,7 @@ def test_m2_enrich_dry_run_is_plan(iso) -> None:
     expected_cost = plan.pop("estimated_cost_usd")
     assert cost == pytest.approx(expected_cost, rel=1e-9)
     assert {k: v for k, v in data.items() if k not in ("dry_run", "report_id")} == plan
-    assert [p["id"] for p in data["principals"]] == [p["id"] for p in report["principals"]]
+    assert [p["id"] for p in data["principals"]] == [p["id"] for p in js.shown(report)]  # CR-22 S7
     assert set(js.snapshot(iso.reports)) == {path.name}, "dry_run wrote a file"
 
 
@@ -471,15 +476,15 @@ def test_m2_enrich_run_error_per_principal(iso) -> None:
     with js.FakeModel(fail_ids={js.DEMO_STACKER_ID}) as fake:
         iso.use_model(fake)
         data = call_ok(_ENRICH, {"report_id": path.stem, "dry_run": False})
-        assert len(fake.requests) == len(report["principals"])
+        assert len(fake.requests) == len(js.shown(report))  # CR-22 S7
     assert set(data["errors"]) == {js.DEMO_STACKER_ID}, data["errors"]
-    assert len(data["enriched"]) == len(report["principals"]) - 1
+    assert len(data["enriched"]) == len(js.shown(report)) - 1
 
 
 def test_m2_enrich_max_principals(iso) -> None:
     path, report = _report(iso)
-    assert len(report["principals"]) == 10
-    ten = [p["id"] for p in report["principals"]]
+    ten = [p["id"] for p in js.shown(report)]  # CR-22 S7
+    assert len(ten) == 10
     with js.FakeModel() as fake:
         iso.use_model(fake)
         iso.mp.setenv("ARRI_MCP_MAX_PRINCIPALS", "9")
@@ -493,7 +498,7 @@ def test_m2_enrich_max_principals(iso) -> None:
         assert len(plan["principals"]) == 9
         iso.mp.delenv("ARRI_MCP_MAX_PRINCIPALS")
         plan = call_ok(_ENRICH, {"report_id": path.stem})
-        assert len(plan["principals"]) == 10, "with no limit, None must select all principals"
+        assert len(plan["principals"]) == 10, "with no limit, None must select the 10 principals that the CLI shows"
 
 
 @pytest.mark.parametrize("value", ["0", "-3", "abc", "2.5"])
@@ -605,7 +610,7 @@ def _check_pdf_text(pdf: bytes, report: dict) -> None:
     assert expected_subs, "the report has no role subscriptions"
     for joined in expected_subs:
         assert f"({joined}) Tj" in text, f"the PDF does not show the role subscriptions {joined!r}"
-    for p in report["principals"]:
+    for p in js.shown(report):  # CR-22 S6
         assert p["name"] in text, f"the PDF does not show {p['name']}"
 
 
@@ -793,7 +798,7 @@ def test_m4_prompt_all_principals(iso) -> None:
     found = js.parse_json_objects(text)
     engine = importlib.import_module("arri.engine")
     names = js.sub_names(report)
-    for p in report["principals"]:
+    for p in js.shown(report):  # CR-22 S7
         payload = engine.build_principal_payload(p, names)
         assert payload == js.expected_payload(p, names)
         assert payload in found, f"the prompt does not hold the payload JSON of {p['name']}"

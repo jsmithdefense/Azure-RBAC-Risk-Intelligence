@@ -197,7 +197,7 @@ def test_n13_explain_role(monkeypatch) -> None:
         "judge-block-role": (cs.LIMITED, "limited"),
         cs.RBAC_ADMIN: ("change_access", None),
         cs.CONTRIBUTOR: ("full_control", None),
-        cs.READER: ("other", None),
+        cs.READER: ("read_only", None),  # CR-22 R3
     }
     for role, (tier, status) in want.items():
         out = cs.explain(monkeypatch, t, role.lower())
@@ -307,7 +307,8 @@ def test_n14_gui_page(tmp_path) -> None:
     snaps = _page(tmp_path, "?fast=1&limited=1", 1)
     text = cs.one_line(snaps["detail"]["page_text"])
     assert _next_to_the_tier(text, cs.LIMITED_LABEL, cs.limited_text([USER, cs.READER])), f"N14: the page: {text}"
-    assert _next_to_the_tier(text, "other", cs.NOT_EVALUATED_TEXT), f"N14: the page: {text}"
+    # CR-22 R2: the second assignment of the fake is Reader.
+    assert _next_to_the_tier(text, "read only", cs.NOT_EVALUATED_TEXT), f"N14: the page: {text}"
     assert cs.limited_text([USER, cs.READER]) not in cs.one_line(snaps["five"]["page_text"])
 
 
@@ -376,6 +377,7 @@ def test_n14_mcp_taxonomy() -> None:
         {"name": "full_control", "label": "full control", "bucket": "resource_control_broad"},
         {"name": cs.LIMITED, "label": cs.LIMITED_LABEL, "bucket": None},
         {"name": "other", "label": "other", "bucket": None},
+        {"name": "read_only", "label": "read only", "bucket": None},  # CR-22 R3
     ], data["tiers"]
     assert data["ranking_basis"] == cs.RANKING_TEXT
     assert {c["name"]: c["access_tier"] for c in data["classifications"]}["privilege_escalation"] == "change_access"
@@ -543,6 +545,21 @@ _TAXONOMY_FILE = _ROOT / "src" / "arri" / "config" / "role_taxonomy.json"
 # the compact JSON text, with the key order of the file.
 _ROLES_DIGEST = "8ba626e1b9a50d3a35bdc5ab25c722b0d3dce5f9b58f0c22f9d0aadb4d62e5e5"
 _TAXONOMY_DIGEST = "16f1a7c8a2e4cd99f08cf3b884e8aa553f32b5e32543821fa58f0c5d06f166e4"
+# CR-22 C3 changes these 11 roles to credential_access. The values are the
+# classes before CR-22.
+C3_OLD_CLASSES = {
+    "API Management Service Contributor": "resource_control_narrow",
+    "Azure Event Hubs Data Owner": "data_write",
+    "Azure Red Hat OpenShift Federated Credential": "resource_control_narrow",
+    "Azure Red Hat OpenShift Machine API Operator": "resource_control_narrow",
+    "Azure Relay Owner": "data_write",
+    "Azure Service Bus Data Owner": "data_write",
+    "Defender Serverless Scanner": "resource_control_narrow",
+    "Logic Apps Standard Developer": "resource_control_narrow",
+    "Managed Identity Contributor": "resource_control_narrow",
+    "Managed Identity Federated Identity Credential Contributor": "resource_control_narrow",
+    "Managed Identity Operator": "resource_control_narrow",
+}
 
 
 def _digest(value) -> str:
@@ -571,7 +588,13 @@ def test_n18_nothing_else_changes() -> None:
             block.pop("condition", None)
             block.pop("conditionVersion", None)
     assert _digest(roles) == _ROLES_DIGEST, "N18: an other part of azure_builtin_roles.json changed"
-    assert hashlib.sha256(_TAXONOMY_FILE.read_bytes()).hexdigest() == _TAXONOMY_DIGEST, "N18: role_taxonomy.json changed"
+    # CR-22 C3: with the old classes of the 11 roles, the file is the old file.
+    text = _TAXONOMY_FILE.read_text(encoding="utf-8")
+    for name, old in C3_OLD_CLASSES.items():
+        line = f'"{name}": "credential_access"'
+        assert text.count(line) == 1, f"C3: role_taxonomy.json does not give credential_access for {name}"
+        text = text.replace(line, f'"{name}": "{old}"')
+    assert hashlib.sha256(text.encode("utf-8")).hexdigest() == _TAXONOMY_DIGEST, "N18/C3: an other part of role_taxonomy.json changed"
 
 
 # ===========================================================================

@@ -36,6 +36,10 @@
  * AI buttons (#explain and #explain-ticked), also when they are hidden, and
  * the text of the progress title, the run line and the confirm count.
  *
+ * CR-22 (S5, F3) adds the step "focus" (the keyboard focus goes to an element
+ * with an id) and the snapshot key "cr22": the text and the visibility of
+ * #principal-count and #subs-skipped, and the place of the keyboard focus.
+ *
  * Usage: node cr16_page_harness.js <app.js> <index.html> <fake_api.js> <config.json>
  */
 "use strict";
@@ -122,11 +126,20 @@ class El {
     this._selected = false;
     this._value = undefined;
     this.valueSets = [];
-    this.tabIndex = 0;
+    this._tabIndex = 0;
+    this.tabIndexSet = false;
     this.indeterminate = false;
     this.fromHtml = !!fromHtml;
     for (const key of Object.keys(attrs || {})) this.setAttribute(key, attrs[key]);
     if (!fromHtml) out.created_tags.push(this.tagName);
+  }
+
+  get tabIndex() {
+    return this._tabIndex;
+  }
+  set tabIndex(v) {
+    this._tabIndex = Number(v);
+    this.tabIndexSet = true;
   }
 
   // Classes ------------------------------------------------------------
@@ -1229,6 +1242,24 @@ function idText(id) {
   return el ? norm(el.textContent) : null;
 }
 
+// CR-22: the place of the keyboard focus. "row" is the index of the row of
+// #principal-body that has or holds the element, or -1.
+function focusState() {
+  const el = doc.activeElement;
+  if (!el || !attached(el)) return { id: null, row: -1, visible: false, focusable: false };
+  return {
+    id: el.id || null,
+    row: principalRows().findIndex((r) => r.contains(el)),
+    visible: visible(el),
+    focusable: ["BUTTON", "INPUT", "A", "SELECT", "TEXTAREA"].indexOf(el.tagName) >= 0 || el.tabIndexSet === true || el.attrs.tabindex !== undefined,
+  };
+}
+
+function watchedText(id) {
+  const el = byId(id);
+  return el ? { text: norm(el.textContent), visible: visible(el) } : null;
+}
+
 function snap() {
   const confirm = byId("confirm");
   const ids = {};
@@ -1269,6 +1300,7 @@ function snap() {
     })(),
     error_text: byId("error") && visible(byId("error")) ? visibleText(byId("error"), false) : "",
     leave_visible: byId("leave") ? visible(byId("leave")) : false,
+    cr22: { count: watchedText("principal-count"), skipped: watchedText("subs-skipped"), focus: focusState() },
     cr19: {
       buttons: {
         explain: byId("explain") ? treeOf(byId("explain")) : null,
@@ -1360,6 +1392,13 @@ async function runStep(step) {
         out.disabled.push(label + " (hidden)");
         out.timeouts.push("hidden control " + label);
       } else fire(el, "click");
+      await flush();
+      break;
+    }
+    case "focus": {
+      const el = byId(step.id);
+      if (!el) out.missing.push("#" + step.id);
+      else el.focus();
       await flush();
       break;
     }

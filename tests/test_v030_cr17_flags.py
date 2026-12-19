@@ -17,7 +17,7 @@ How the judge reads the contract (judge choices, for the builder):
 - The PDF says that a group counts as one ("group counts as one") and
   that Azure Policy can count differently ("Azure Policy"). It names both
   policies of L6, the L6 link and the L7 link. With no Owner it says
-  "No Owner assignment visible to this sign-in."
+  "No Owner that still exists is visible to this sign-in."
 """
 
 from __future__ import annotations

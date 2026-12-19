@@ -7,7 +7,7 @@ principal. No test calls Azure or Graph, and no test runs `az`.
 How the judge reads the contract (judge choices, for the builder):
 - Each item of orphaned_assignments (report and run_analysis) has the O1
   keys and also "remove_command", the O2 text
-  "az role assignment delete --ids <assignment_id>" (O2: "the report ...
+  'az role assignment delete --ids "<assignment_id>"' (O2, CR-22 T4: "the report ...
   give the removal command as text").
 - metadata.unresolved_principal_count (report) and
   unresolved_principal_count (run_analysis result) give the number of

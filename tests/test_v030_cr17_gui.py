@@ -76,13 +76,13 @@ FAKE_ORDER = [
     "demo-group",
     "demo-stacker",
     js.NOT_FOUND_NAME,
-    "demo-auditor",
     "demo-backup-identity",
     "demo-network-team",
     "demo-user-alice",
+    "demo-auditor",  # CR-22 R1: the read only tier is last.
     js.pid("1e"),
 ]
-FAKE_RANKS = [1, 2, 3, 3, 5, 6, 7, 8, 9, 9, 11]
+FAKE_RANKS = [1, 2, 3, 3, 5, 6, 7, 8, 8, 10, 11]
 RES_LABEL = {"resolved": "Resolved", "not_found": js.NOT_FOUND_NAME, "unresolved": js.COULD_NOT_CHECK}
 
 
@@ -132,7 +132,7 @@ def _table(body: str) -> list[str]:
 
 
 def test_g1_principal_table_headers() -> None:
-    want = ["Rank", "Name", "Type", "Resolution", "Access", "Capabilities", "Assignments"]
+    want = ["Rank", "Name", "Type", "Resolution", "Access", "Other capabilities", "Assignments"]  # CR-22 T2
     assert _table("principal-body") == want, f"G1: the principal table headers are {_table('principal-body')}"
 
 
@@ -177,8 +177,9 @@ def test_g1_page_shows_the_ranking_basis(page) -> None:
 
 def test_g1_page_rows_in_rank_order(page) -> None:
     rows = page["snaps"]["five"]["rows"]
-    assert len(rows) == len(FAKE_ORDER), f"G1: the page shows {len(rows)} rows"
-    for i, (name, rank) in enumerate(zip(FAKE_ORDER, FAKE_RANKS)):
+    # CR-22 S5: the page shows the first 10 rows before a click on Show more.
+    assert len(rows) == 10 < len(FAKE_ORDER), f"G1: the page shows {len(rows)} rows"
+    for i, (name, rank) in enumerate(zip(FAKE_ORDER[:10], FAKE_RANKS)):
         text = " ".join(rows[i]["text"].split())
         assert name in text, f"G1: row {i} is not {name}: {text!r}"
         assert re.match(rf"^{rank}\b", text), f"G1: row {i} does not start with the rank {rank}: {text!r}"
@@ -286,7 +287,10 @@ def test_g2_no_orphans_and_none_unresolved(tmp_path) -> None:
 # G4. GuiApi keys (demo mode) and the fake API keys
 # ===========================================================================
 
-G4_RESULT_KEYS = {"ok", "summary", "subscriptions", "ranking_basis", "principals", "orphaned_assignments", "unresolved_principal_count"}
+G4_RESULT_KEYS = {
+    "ok", "summary", "subscriptions", "ranking_basis", "principals", "orphaned_assignments", "unresolved_principal_count",
+    "report_saved",  # CR-22 S10
+}
 G4_SUB_KEYS = {"id", "name", "assignment_count", "principal_count", "change_access_principals", "full_control_principals", "owner_count", "owner_flags", "direct_user_assignments"}
 G4_PRINCIPAL_KEYS = {
     "principal_id",

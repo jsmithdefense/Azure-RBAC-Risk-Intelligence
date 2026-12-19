@@ -303,7 +303,7 @@ def report_args(monkeypatch, tmp_path):
     from arri import analysis_api
 
     real, calls = analysis_api.write_report, []
-    monkeypatch.setattr(analysis_api, "write_report", lambda *a: calls.append(a) or real(*a))
+    monkeypatch.setattr(analysis_api, "write_report", lambda *a, **k: calls.append(a) or real(*a, **k))
     run = _scan_for_files(monkeypatch, tmp_path)
     (args,) = calls
     return run, args

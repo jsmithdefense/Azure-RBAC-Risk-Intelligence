@@ -180,6 +180,7 @@ _EXPLAIN = "azure_rbac_explain_role"
 _SUMMARY_KEYS = {
     "subscriptions_analyzed", "total_assignments", "unique_roles_assigned", "principals_found", "ai_enrichment",
     "condition_note",  # CR-20 N5
+    "subscriptions_skipped",  # CR-22 F3
 }
 # CR-21 Q3: the MCP results show <tenant-id> in place of the tenant ID.
 _SIGNED_IN_AS = {"username": sb.USERNAME, "tenant_id": "<tenant-id>"}
@@ -1119,7 +1120,9 @@ def test_s7_get_high_risk_adds_signed_in_as(azure_env) -> None:
     assert len(data["principals"]) == 3
     # Ruling L2: no summary. signed_in_as is a top-level key.
     # CR-20 N5: condition_note can be there.
-    assert set(data) - {"condition_note"} == {"principals", "signed_in_as"}, sorted(data)
+    assert set(data) - {"condition_note"} == {
+        "principals", "signed_in_as", "principals_found", "subscriptions_skipped",  # CR-22 S11
+    }, sorted(data)
     assert data["signed_in_as"] == _SIGNED_IN_AS, data["signed_in_as"]
     assert env.identity.browser_opens == 1
     assert sb.FAKE_TOKEN not in json.dumps(data)
@@ -1141,7 +1144,8 @@ def test_s7_demo_mode_summary_is_unchanged(demo_env) -> None:
     data = mt.call_ok(_ANALYZE, {"top_n": 3})
     assert set(data["summary"]) == _SUMMARY_KEYS, sorted(data["summary"])
     high = mt.call_ok(_HIGH, {"limit": 3})
-    assert set(high) - {"condition_note"} == {"principals"}, sorted(high)
+    # CR-22 S11 adds the two counts.
+    assert set(high) - {"condition_note"} == {"principals", "principals_found", "subscriptions_skipped"}, sorted(high)
     assert len(env.identity.instances) == built, "demo mode built a credential"
 
 

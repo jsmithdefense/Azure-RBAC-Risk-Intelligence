@@ -409,7 +409,7 @@ def _principals(items: list[dict]) -> list[dict]:
 def test_n32_a_known_role_wins(monkeypatch, tmp_path, unknown_in, order) -> None:
     want = _mg_scan(monkeypatch, tmp_path / "known", order)
     got = _mg_scan(monkeypatch, tmp_path / "unknown", order, unknown_in)
-    tiers = {U1: "change_access", U2: cs.LIMITED, U3: cs.LIMITED, U4: "other"}
+    tiers = {U1: "change_access", U2: cs.LIMITED, U3: cs.LIMITED, U4: "read_only"}  # CR-22 R2
     for user, tier in tiers.items():
         (a,) = got.principal(user)["assignments"]
         assert (a["role_name"], a["access_tier"]) == (MG_ROLES[user][0], tier), f"N32: {a}"
@@ -467,7 +467,7 @@ def test_n33_scan_result_without_role_level_data(monkeypatch, tmp_path) -> None:
         cs.OWNER: ("change_access", None),
         cs.KV_ADMIN: ("change_access", None),
         cs.CONTRIBUTOR: ("full_control", None),
-        cs.READER: ("other", None),
+        cs.READER: ("read_only", None),  # CR-22 R3
     }
     for source, data, key in (("result", run.result, "role_name"), ("report", run.report, "role")):
         got = {r[key]: (r["access_tier"], r["condition"]) for r in data["role_classifications"]}

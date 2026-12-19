@@ -215,7 +215,7 @@ def test_pin_full_ai_block_lines() -> None:
         # v0.3.0 (CR-17 C1): the rank and the access summary replace the
         # severity and the score. The form of the line is a judge choice.
         f"{i}. {p['name']} | Rank = {p['rank']} | {p['access_summary']}"
-        for i, p in enumerate(report["principals"], 1)
+        for i, p in enumerate(js.shown(report), 1)  # CR-22 S3
     ] + [
         "",
         "Select principals to enrich:",
@@ -249,7 +249,7 @@ def test_pin_full_ai_block_lines() -> None:
         f"Updated report with capability summaries: {_saved_path(run.stdout)}",
         "",
     ]
-    assert len(report["principals"]) == 10
+    assert len(js.shown(report)) == 10
     actual = js.ai_block(run.stdout).split("\n")
     expected = selection
     assert actual == expected, (
@@ -344,7 +344,7 @@ def test_pin_local_n_sends_nothing() -> None:
     assert fake.requests == [], f"input n sent {len(fake.requests)} request(s)"
     loop = [e for e in run.events if e["kind"] == "loopback"]
     assert not loop, f"input n opened a connection: {loop[:3]}"
-    ids = [p["id"] for p in run.report()["principals"]]
+    ids = [p["id"] for p in js.shown(run.report())]  # CR-22 S3
     _consent_screen_lines(
         run,
         f"  {js.FAKE_MODEL_NAME} via {fake.base_url} (local address)",

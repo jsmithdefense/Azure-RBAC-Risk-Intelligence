@@ -51,6 +51,15 @@
  *                  number do not change.
  *   ?conditions=unread results() gives the notice of N5 in
  *                  summary.condition_note (CR-20, N5).
+ *   ?principals=N  the scan finds N principals (0 to 99). results() gives
+ *                  at most the first 50 of them, as the real GuiApi. The
+ *                  first 11 are the demo principals; the others are
+ *                  "demo-extra-NN" readers with the last rank (CR-22, S5).
+ *   ?skipped=N     list_subscriptions() gives skipped N (CR-22, F3).
+ *   ?subs=none     list_subscriptions() gives no subscription (CR-22, F3).
+ *   ?command=TEXT  remove_command of the orphaned assignment (CR-22, T4).
+ *   ?report=unsaved results() gives report_saved false (CR-22, S10).
+ *   ?report=absent results() has no key report_saved (CR-22, S10).
  *
  * Success shapes: {ok: true, ...fields}. Error shape: {ok: false, error: "..."}.
  * Lead ruling G3 (CR-12): these success shapes are the contract. The real
@@ -67,7 +76,10 @@
  * ranking_basis (the A9 line), the principals with the rank and the access
  * facts, orphaned_assignments and unresolved_principal_count. CR-20 (N5,
  * N12) adds the key condition of each assignment and the key condition_note
- * of the summary.
+ * of the summary. CR-22 (S5, F3) gives up to 50 principals and adds the key
+ * skipped of list_subscriptions(). It also adds the tier read_only (R1), the
+ * Defender for Cloud source of the owner flags (O3), the double quotes in
+ * the delete command (T4) and the key report_saved of results() (S10).
  */
 (function () {
   "use strict";
@@ -118,13 +130,13 @@
             "flag": "single_owner",
             "policy": "There should be more than one owner assigned to your subscription",
             "basis": "microsoft_rule",
-            "source": "https://learn.microsoft.com/azure/governance/policy/samples/pci-dss-3-2-1#requirement-7"
+            "source": "https://learn.microsoft.com/azure/defender-for-cloud/recommendations-reference-identity-access"
           }
         ],
         "direct_user_assignments": 7
       }
     ],
-    "ranking_basis": "Ranking: principals that can change access come first, then principals with full control, then principals that can change access only within a condition, then the rest. Inside each tier, a wider scope ranks higher, then more scopes of that width. Microsoft defines the first two tiers (privileged administrator roles) and the scope hierarchy; the limited tier and putting the tier before the scope are ARRI's choice. ARRI reads Azure RBAC role assignments as assigned: it does not expand group members, and it does not read PIM eligible assignments or deny assignments. It ranks by a condition only when the condition is a list of the roles that the holder can assign. Each other condition gets a label and does not change the rank.",
+    "ranking_basis": "Ranking: principals that can change access come first, then principals with full control, then principals that can change access only within a condition, then the rest, then principals that can only read. Inside each tier, a wider scope ranks higher, then more scopes of that width. Microsoft defines the first two tiers (privileged administrator roles) and the scope hierarchy; the limited tier, the read only tier and putting the tier before the scope are ARRI's choice. ARRI ranks standing access that is assigned directly: it does not expand group members, and it does not read PIM eligible assignments or deny assignments. It ranks by a condition only when the condition is a list of the roles that the holder can assign. Each other condition gets a label and does not change the rank.",
     "principals": [
       {
         "display_name": "demo-owner",
@@ -420,44 +432,10 @@
         ]
       },
       {
-        "display_name": "demo-auditor",
-        "principal_id": "00000000-0000-0000-0000-00000000001c",
-        "principal_type": "User",
-        "rank": 7,
-        "resolution": "resolved",
-        "group_member_count": null,
-        "access_tier": "other",
-        "breadth": "management_group",
-        "spread": 1,
-        "assignment_count": 1,
-        "access_summary": "Reader at management group scope",
-        "capabilities": [
-          "read_only"
-        ],
-        "assignments": [
-          {
-            "role_name": "Reader",
-            "classification": "read_only",
-            "access_tier": "other",
-            "condition": null,
-            "triggering_action": "*/read",
-            "basis": "microsoft_rule",
-            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
-            "classification_source": "inferred_from_permissions",
-            "scope": "/providers/Microsoft.Management/managementGroups/demo-mg",
-            "scope_type": "management_group",
-            "scope_display_name": "demo-mg",
-            "subscription_id": "00000000-0000-0000-0000-000000000001",
-            "assignment_id": "/providers/Microsoft.Management/managementGroups/demo-mg/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ad",
-            "direct_user": true
-          }
-        ]
-      },
-      {
         "display_name": "demo-backup-identity",
         "principal_id": "00000000-0000-0000-0000-000000000019",
         "principal_type": "ManagedIdentity",
-        "rank": 8,
+        "rank": 7,
         "resolution": "resolved",
         "group_member_count": null,
         "access_tier": "other",
@@ -491,7 +469,7 @@
         "display_name": "demo-network-team",
         "principal_id": "00000000-0000-0000-0000-00000000001a",
         "principal_type": "Group",
-        "rank": 9,
+        "rank": 8,
         "resolution": "resolved",
         "group_member_count": null,
         "access_tier": "other",
@@ -525,7 +503,7 @@
         "display_name": "demo-user-alice",
         "principal_id": "00000000-0000-0000-0000-00000000001b",
         "principal_type": "User",
-        "rank": 9,
+        "rank": 8,
         "resolution": "resolved",
         "group_member_count": null,
         "access_tier": "other",
@@ -556,13 +534,47 @@
         ]
       },
       {
+        "display_name": "demo-auditor",
+        "principal_id": "00000000-0000-0000-0000-00000000001c",
+        "principal_type": "User",
+        "rank": 10,
+        "resolution": "resolved",
+        "group_member_count": null,
+        "access_tier": "read_only",
+        "breadth": "management_group",
+        "spread": 1,
+        "assignment_count": 1,
+        "access_summary": "Reader at management group scope",
+        "capabilities": [
+          "read_only"
+        ],
+        "assignments": [
+          {
+            "role_name": "Reader",
+            "classification": "read_only",
+            "access_tier": "read_only",
+            "condition": null,
+            "triggering_action": "*/read",
+            "basis": "microsoft_rule",
+            "source": "https://learn.microsoft.com/azure/role-based-access-control/role-definitions",
+            "classification_source": "inferred_from_permissions",
+            "scope": "/providers/Microsoft.Management/managementGroups/demo-mg",
+            "scope_type": "management_group",
+            "scope_display_name": "demo-mg",
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "assignment_id": "/providers/Microsoft.Management/managementGroups/demo-mg/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ad",
+            "direct_user": true
+          }
+        ]
+      },
+      {
         "display_name": "00000000-0000-0000-0000-00000000001e",
         "principal_id": "00000000-0000-0000-0000-00000000001e",
         "principal_type": "ServicePrincipal",
         "rank": 11,
         "resolution": "unresolved",
         "group_member_count": null,
-        "access_tier": "other",
+        "access_tier": "read_only",
         "breadth": "resource",
         "spread": 1,
         "assignment_count": 1,
@@ -574,7 +586,7 @@
           {
             "role_name": "Reader",
             "classification": "read_only",
-            "access_tier": "other",
+            "access_tier": "read_only",
             "condition": null,
             "triggering_action": "*/read",
             "basis": "microsoft_rule",
@@ -600,7 +612,7 @@
         "scope": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old",
         "scope_type": "resource_group",
         "subscription_id": "00000000-0000-0000-0000-000000000001",
-        "remove_command": "az role assignment delete --ids /subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ac"
+        "remove_command": "az role assignment delete --ids \"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-old/providers/Microsoft.Authorization/roleAssignments/00000000-0000-0000-0000-0000000000ac\""
       }
     ],
     "unresolved_principal_count": 1
@@ -653,7 +665,7 @@
     };
     ci.assignments[1].role_name = "Reader";
     ci.assignments[1].classification = "read_only";
-    ci.assignments[1].access_tier = "other";
+    ci.assignments[1].access_tier = "read_only";
     ci.assignments[1].triggering_action = "*/read";
     ci.assignments[1].condition = {
       status: "not_evaluated",
@@ -667,6 +679,30 @@
     DATA.summary.condition_note =
       "ARRI could not read the conditions inside role definitions, so a role that a condition limits " +
       "can rank too high.";
+  }
+  // CR-22 (S5): the number of principals that the scan finds.
+  var DETAIL_LIMIT = 50;
+  if (params.get("principals") !== null) {
+    var wanted = Number(params.get("principals"));
+    var last = DATA.principals[DATA.principals.length - 1];
+    for (var extra = DATA.principals.length + 1; extra <= wanted; extra += 1) {
+      var more = JSON.parse(JSON.stringify(last));
+      more.principal_id = "00000000-0000-0000-0000-0000000000" + (0x20 + extra).toString(16);
+      more.display_name = "demo-extra-" + extra;
+      more.resolution = "resolved";
+      DATA.principals.push(more);
+    }
+    DATA.principals = DATA.principals.slice(0, Math.min(wanted, DETAIL_LIMIT));
+    DATA.summary.principals_found = wanted;
+  }
+  // CR-22 (F3): the subscriptions with a state that is not Enabled.
+  var skipped = Number(params.get("skipped") || 0);
+  if (params.get("subs") === "none") {
+    DATA.subscriptions = [];
+  }
+  // CR-22 (T4): the text that the real GuiApi gives for an unsafe ID.
+  if (params.get("command") !== null) {
+    DATA.orphaned_assignments[0].remove_command = params.get("command");
   }
   var failCallText = params.get("fail") === "server_call_endpoint_changed"
     ? "Fake model server: the endpoint changed its address (HTTP 409)."
@@ -896,7 +932,7 @@
       lastSubIds = DATA.subscriptions.map(function (s) {
         return s.id;
       });
-      return later({ ok: true, subscriptions: DATA.subscriptions });
+      return later({ ok: true, subscriptions: DATA.subscriptions, skipped: skipped });
     },
 
     start_scan: function (subscriptionIds) {
@@ -924,7 +960,7 @@
         return [(n + 1) / (subscriptionIds.length + 2), "Analyzing " + sub.name];
       });
       steps.push([(subscriptionIds.length + 1) / (subscriptionIds.length + 2), "Classifying assignments"]);
-      steps.push([1, "Checking principals (" + DATA.principals.length + " of " + DATA.principals.length + ")"]);
+      steps.push([1, "Checking principals (" + DATA.summary.principals_found + " of " + DATA.summary.principals_found + ")"]);
       runSteps(steps, function () {
         if (failScan) {
           job = { state: "error", fraction: job.fraction, message: "", error: "Fake scan failure." };
@@ -959,7 +995,8 @@
       }
       var orphans = noOrphans ? [] : current.orphaned_assignments;
       var unresolved = noUnresolved ? 0 : current.unresolved_principal_count;
-      return later({
+      var saved = params.get("report") === "absent" ? {} : { report_saved: params.get("report") !== "unsaved" };
+      return later(Object.assign(saved, {
         ok: true,
         summary: current.summary,
         subscriptions: current.ranking,
@@ -983,7 +1020,7 @@
         }),
         orphaned_assignments: orphans,
         unresolved_principal_count: unresolved
-      });
+      }));
     },
 
     principal: function (principalId) {
